@@ -1,0 +1,258 @@
+package dev.loglens.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import dev.loglens.data.AiAnalyzer
+import dev.loglens.data.AiConfig
+import dev.loglens.data.LogEntry
+import dev.loglens.data.LogSegment
+import kotlinx.coroutines.launch
+
+/**
+ * AI 设置（BYOK）。
+ *
+ * 这里不写「我们帮你付」这种话：调用走用户自己的 Key，费用也在用户自己账上。
+ * 换来的是 LogLens 不需要托管任何凭据、也不承担任何数据合规责任。
+ */
+@Composable
+fun AiSettingsDialog(
+    cfg: AiConfig,
+    onDismiss: () -> Unit,
+    onReady: () -> Unit
+) {
+    val colors = MaterialTheme.colorScheme
+    var base by remember { mutableStateOf(cfg.baseUrl) }
+    var model by remember { mutableStateOf(cfg.model) }
+    var key by remember { mutableStateOf("") }
+    var enabled by remember { mutableStateOf(cfg.enabled) }
+    var consent by remember { mutableStateOf(cfg.consented) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("AI 日志分析", style = MaterialTheme.typography.titleMedium) },
+        text = {
+            Column(
+                modifier = Modifier
+                    .heightIn(max = 430.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    "默认关闭。端点和 Key 由你自己填，调用费用算你自己账上，LogLens 不代理也不转存。" +
+                        "开启后，只有你点「发送」的那一段日志会离开本机。",
+                    fontSize = 12.sp,
+                    lineHeight = 17.sp,
+                    color = colors.onSurfaceVariant
+                )
+                OutlinedTextField(
+                    value = base,
+                    onValueChange = { base = it },
+                    label = { Text("Base URL") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Text(
+                    "例：https://api.deepseek.com/v1 / https://api.openai.com/v1",
+                    fontSize = 11.sp,
+                    color = colors.onSurfaceVariant
+                )
+                OutlinedTextField(
+                    value = model,
+                    onValueChange = { model = it },
+                    label = { Text("模型") },
+                    singleLine = true,
+                    placeholder = { Text("deepseek-chat / gpt-4o-mini …") },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = key,
+                    onValueChange = { key = it },
+                    label = { Text("API Key") },
+                    singleLine = true,
+                    placeholder = {
+                        Text(if (cfg.hasKey()) "已存 ${cfg.keyHint}，留空表示不修改" else "sk-…")
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Text(
+                    "Key 用系统 Keystore 加密后只存本机，不会进日志，也不会进导出文件。",
+                    fontSize = 11.sp,
+                    lineHeight = 16.sp,
+                    color = colors.onSurfaceVariant
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Switch(checked = enabled, onCheckedChange = { enabled = it })
+                    Spacer(Modifier.width(10.dp))
+                    Text("启用 AI 分析", fontSize = 13.sp)
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Switch(checked = consent, onCheckedChange = { consent = it })
+                    Spacer(Modifier.width(10.dp))
+                    Text("我知道选中的日志会发到我填的服务", fontSize = 13.sp)
+                }
+                if (cfg.hasKey()) {
+                    TextButton(onClick = {
+                        cfg.clearKey()
+                        key = ""
+                    }) { Text("清除已保存的 Key") }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                cfg.baseUrl = base
+                cfg.model = model
+                cfg.enabled = enabled
+                cfg.consented = consent
+                if (key.isNotBlank()) cfg.setApiKey(key)
+                onReady()
+            }) { Text("保存") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
+    )
+}
+
+/**
+ * 发送前先给用户看原文。
+ *
+ * 「点了发送才发现把自己的 token 一起发出去」是这类功能最容易翻车的地方，
+ * 所以预览、脱敏开关、发往哪个 host 三件事必须在发送按钮之前摆出来。
+ */
+@Composable
+fun AiAnalyzeDialog(
+    cfg: AiConfig,
+    lines: List<LogEntry>,
+    picked: Set<Long>,
+    onDismiss: () -> Unit,
+    onOpenSettings: () -> Unit
+) {
+    val colors = MaterialTheme.colorScheme
+    var redactOn by remember { mutableStateOf(true) }
+    val segment = remember(redactOn, picked) {
+        LogSegment.build(lines, picked, 0, redactOn)
+    }
+    var busy by remember { mutableStateOf(false) }
+    var answer by remember { mutableStateOf<String?>(null) }
+    var error by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+
+    val send: () -> Unit = {
+        if (!busy) {
+            busy = true
+            error = null
+            answer = null
+            scope.launch {
+                when (val r = AiAnalyzer.analyze(cfg, segment, "")) {
+                    is AiAnalyzer.Outcome.Ok -> answer = r.answer
+                    is AiAnalyzer.Outcome.Fail -> error = r.message
+                }
+                busy = false
+            }
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = { if (!busy) onDismiss() },
+        title = { Text("AI 分析", style = MaterialTheme.typography.titleMedium) },
+        text = {
+            Column(
+                modifier = Modifier
+                    .heightIn(max = 470.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    "${segment.lines.size} 行 · 约 ${segment.estTokens} token · 发往 ${hostOf(cfg.baseUrl)}",
+                    fontSize = 12.sp,
+                    color = colors.onSurfaceVariant
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Switch(checked = redactOn, onCheckedChange = { redactOn = it })
+                    Spacer(Modifier.width(10.dp))
+                    Text("发送前脱敏（Key / 邮箱 / 手机号 / 长串）", fontSize = 12.sp)
+                }
+
+                Text("将要发送的内容", fontSize = 11.sp, color = colors.onSurfaceVariant)
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(colors.surfaceVariant)
+                        .padding(10.dp)
+                ) {
+                    Text(
+                        segment.text.ifEmpty { "没有选中任何日志" },
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 10.sp,
+                        lineHeight = 14.sp
+                    )
+                }
+
+                if (busy) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                        Spacer(Modifier.width(8.dp))
+                        Text("已发出，等模型回答…", fontSize = 12.sp)
+                    }
+                }
+                answer?.let {
+                    Text("结论", style = MaterialTheme.typography.titleSmall)
+                    Text(it, fontSize = 12.sp, lineHeight = 18.sp)
+                }
+                error?.let {
+                    Text("没成功：$it", fontSize = 12.sp, lineHeight = 17.sp, color = colors.error)
+                }
+            }
+        },
+        confirmButton = {
+            val done = answer != null || error != null
+            TextButton(
+                onClick = { if (done) onDismiss() else send() },
+                enabled = done || (!busy && segment.lines.isNotEmpty())
+            ) {
+                Text(
+                    when {
+                        done -> "关闭"
+                        busy -> "分析中…"
+                        else -> "发送"
+                    }
+                )
+            }
+        },
+        dismissButton = { TextButton(onClick = onOpenSettings) { Text("设置") } }
+    )
+}
+
+private fun hostOf(base: String): String =
+    runCatching { java.net.URL(base).host }.getOrDefault(base)

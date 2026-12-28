@@ -24,6 +24,8 @@ keystore.properties
 *.err
 _test_*
 _perf_*
+__pycache__/
+*.pyc
 
 # 产物
 *.apk

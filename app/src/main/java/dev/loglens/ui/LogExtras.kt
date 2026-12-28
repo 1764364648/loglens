@@ -27,6 +27,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Highlight
@@ -1223,6 +1224,7 @@ fun SelectionBar(
     count: Int,
     onCopy: () -> Unit,
     onShare: () -> Unit,
+    onAi: () -> Unit,
     onSelectAll: () -> Unit,
     onExit: () -> Unit
 ) {
@@ -1239,6 +1241,7 @@ fun SelectionBar(
         ) {
             SelectAction(Icons.Rounded.ContentCopy, "复制 $count", palette.debug, onCopy)
             SelectAction(Icons.Rounded.IosShare, "分享 $count", palette.info, onShare)
+            SelectAction(Icons.Rounded.AutoAwesome, "AI", palette.warn, onAi)
             SelectAction(Icons.Rounded.SelectAll, "全选", colors.secondary, onSelectAll)
             SelectAction(Icons.Rounded.Close, "退出", palette.warn, onExit)
         }

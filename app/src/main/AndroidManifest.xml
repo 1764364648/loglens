@@ -28,6 +28,12 @@
     <!-- 悬浮日志窗：不用切回 App 就能看实时尾巴 -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
 
+    <!--
+      AI 日志分析（BYOK，默认关闭）：只有用户自己点「发送」那一刻才会联网，
+      端点与 Key 由用户填写，LogLens 不代理、不转存。
+    -->
+    <uses-permission android:name="android.permission.INTERNET" />
+
     <application
         android:name=".LogApp"
         android:allowBackup="false"

@@ -109,25 +109,32 @@ object LogcatParser {
     // `-v year` 会在日期前多一个 `yyyy-`；不认它，整行就匹配不上，被当成上一行的续行
     private val DATE_PREFIX = Regex("^(?:\\d{4}-)?\\d{2}-\\d{2}\\s+\\d{2}:\\d{2}:\\d{2}")
 
+    /**
+     * 崩溃标记：只留「出现即说明正在崩」的强信号。
+     *
+     * 这里曾经还有 `Process: `、`Force stopping `、`backtrace:`，三个都会误报——
+     * `Process: ` 任何打印进程信息的行都含它；`Force stopping ` 是用户手动/省电策略主动停应用，
+     * 不是崩溃；`backtrace:` 会被第三方库当调试输出打出来。真崩溃一定伴随 FATAL EXCEPTION /
+     * Fatal signal / ANR in，去掉这三条只会少一堆假阳性，不会漏报。
+     */
     private val CRASH_MARKERS = listOf(
         "FATAL EXCEPTION",
         "ANR in ",
         "Force finishing activity",
-        "Force stopping ",
-        "*** FATAL EXCEPTION",
         "signal 11 (SIGSEGV)",
         "signal 6 (SIGABRT)",
         "signal 7 (SIGBUS)",
         "Fatal signal",
-        "Process: ",
-        "backtrace:",
-        "Native crash"
+        "Native crash",
+        // tombstone 头部与 native abort：native 崩溃原文最先打这两行
+        "*** *** ***",
+        "Abort message"
     )
 
     fun startsWithTimestamp(line: String): Boolean = DATE_PREFIX.containsMatchIn(line)
 
     /**
-     * 逐行关键字匹配：一条异常会贡献好几条（`Process: `、`FATAL EXCEPTION`、`backtrace:` 都算），
+     * 逐行关键字匹配：一条异常会命中多行（`FATAL EXCEPTION`、`Fatal signal`、`ANR in` 各算一条），
      * 所以它的计数是**崩溃行数**，不是崩溃次数。按签名归集的次数在 `CrashStats`。
      */
     fun isCrash(line: String): Boolean = CRASH_MARKERS.any { line.contains(it) }

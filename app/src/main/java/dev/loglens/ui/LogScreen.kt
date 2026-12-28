@@ -216,6 +216,12 @@ internal class LogScreenUi(
     var exportOpen by mutableStateOf(false)
     var exportFormat by mutableStateOf(ExportFormat.of(prefs.exportFormat))
 
+    // ── AI 分析（BYOK）──────────────────────────────────────
+    /** 分析弹窗：预览 → 发送 → 结论 */
+    var aiOpen by mutableStateOf(false)
+    /** 没配好 Key、或还没同意外发时，先落到设置页 */
+    var aiSettingsOpen by mutableStateOf(false)
+
     // ── 高亮 / 预设 / 崩溃归集 ──────────────────────────────
     var highlightRules by mutableStateOf(HighlightStore.load(prefs))
     var highlightOpen by mutableStateOf(false)

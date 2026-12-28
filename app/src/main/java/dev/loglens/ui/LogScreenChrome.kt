@@ -87,6 +87,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.loglens.capture.CaptureController
+import dev.loglens.data.AiConfig
 import dev.loglens.data.CompiledFilter
 import dev.loglens.data.CompiledHighlights
 import dev.loglens.data.CrashAggregate
@@ -210,6 +211,7 @@ internal fun LogBottomBar(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val colors = MaterialTheme.colorScheme
+    val aiCfg = remember(context) { AiConfig(context) }
 
     if (ui.selectMode) {
         SelectionBar(
@@ -229,6 +231,14 @@ internal fun LogBottomBar(
                     Toast.makeText(context, "没选日志", Toast.LENGTH_SHORT).show()
                 } else {
                     Exporter.shareText(context, Exporter.dump(list))
+                }
+            },
+            onAi = {
+                // 配好并同意过才直接进分析；否则先给设置页，把「会外发什么」摆在发送之前
+                if (aiCfg.enabled && aiCfg.consented && aiCfg.isReady) {
+                    ui.aiOpen = true
+                } else {
+                    ui.aiSettingsOpen = true
                 }
             },
             onSelectAll = {
@@ -298,6 +308,31 @@ internal fun LogBottomBar(
                 ui.autoScroll = !ui.autoScroll
                 prefs.autoScroll = ui.autoScroll
                 if (ui.autoScroll) scope.launch { listState.scrollToItem(0) }
+            }
+        )
+    }
+
+    if (ui.aiSettingsOpen) {
+        AiSettingsDialog(
+            cfg = aiCfg,
+            onDismiss = { ui.aiSettingsOpen = false },
+            onReady = {
+                ui.aiSettingsOpen = false
+                if (aiCfg.enabled && aiCfg.consented && aiCfg.isReady) ui.aiOpen = true
+            }
+        )
+    }
+
+    if (ui.aiOpen) {
+        AiAnalyzeDialog(
+            cfg = aiCfg,
+            // visible 是新→旧，发给 AI 要按时间正序
+            lines = visible.asReversed(),
+            picked = ui.picked.toSet(),
+            onDismiss = { ui.aiOpen = false },
+            onOpenSettings = {
+                ui.aiOpen = false
+                ui.aiSettingsOpen = true
             }
         )
     }

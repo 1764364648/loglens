@@ -2,6 +2,7 @@ package dev.loglens.ui
 
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.Intent
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
@@ -46,6 +47,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.net.toUri
 import dev.loglens.capture.CaptureController
 import dev.loglens.data.AppRepository
 import dev.loglens.data.Prefs
@@ -101,6 +103,8 @@ fun HomeScreen(
 
     var alive by remember { mutableStateOf(ShizukuHelper.isBinderAlive()) }
     var granted by remember { mutableStateOf(ShizukuHelper.isPermissionGranted()) }
+    // 「装没装」和「服务起没起」是两件事：前者要引导去下载，后者只要引导去打开
+    var installed by remember { mutableStateOf(ShizukuHelper.isShizukuInstalled(context)) }
     var autoRequested by remember { mutableStateOf(false) }
     var restoredPreRecord by remember { mutableStateOf(false) }
     var lastCrash by remember { mutableStateOf(prefs.lastCrash) }
@@ -114,6 +118,8 @@ fun HomeScreen(
         while (true) {
             alive = ShizukuHelper.isBinderAlive()
             granted = alive && ShizukuHelper.isPermissionGranted()
+            // 用户切出去装完 Shizuku 再回来，这里要能自己认出来
+            if (!alive) installed = ShizukuHelper.isShizukuInstalled(context)
             // 服务一就绪就弹一次授权，免得多点一步
             if (alive && !granted && !autoRequested) {
                 autoRequested = true
@@ -145,6 +151,21 @@ fun HomeScreen(
     fun openShizuku() {
         if (!ShizukuHelper.openShizukuManager(context)) {
             Toast.makeText(context, "没找到 Shizuku，请先装好并用无线调试启动", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    /** 没装时给一条能走的路：直接打开下载页，而不是只弹一句「请先装好」 */
+    fun installShizuku() {
+        val ok = runCatching {
+            context.startActivity(
+                Intent(
+                    Intent.ACTION_VIEW,
+                    "https://shizuku.rikka.app/zh-hans/download/".toUri()
+                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+        }.isSuccess
+        if (!ok) {
+            Toast.makeText(context, "打不开浏览器，请手动搜索 Shizuku 下载", Toast.LENGTH_LONG).show()
         }
     }
 
@@ -190,11 +211,13 @@ fun HomeScreen(
             HomeActionBar(
                 alive = alive,
                 granted = granted,
+                installed = installed,
                 needManualGrant = needManual,
                 selected = selected,
                 capturing = capturing,
                 preparing = preparing,
                 onOpenShizuku = ::openShizuku,
+                onInstallShizuku = ::installShizuku,
                 onRequestPermission = {
                     ShizukuHelper.requestPermission(context) { ok ->
                         granted = ok
@@ -215,6 +238,7 @@ fun HomeScreen(
         HomeContent(
             innerPadding = innerPadding,
             alive = alive,
+            installed = installed,
             ready = ready,
             granted = granted,
             needManual = needManual,
@@ -241,6 +265,7 @@ fun HomeScreen(
 private fun HomeContent(
     innerPadding: androidx.compose.foundation.layout.PaddingValues,
     alive: Boolean,
+    installed: Boolean,
     ready: Boolean,
     granted: Boolean,
     needManual: Boolean,
@@ -300,7 +325,8 @@ private fun HomeContent(
                         Spacer(Modifier.height(2.dp))
                         Text(
                             text = when {
-                                !alive -> "Shizuku 没在运行，先把它打开"
+                                !installed -> "没装 Shizuku。装一个并用无线调试启动服务，才读得到别的应用日志"
+                                !alive -> "Shizuku 已装，但服务没在运行"
                                 !granted -> "已连上，还没拿到 shell 身份"
                                 else -> "就绪，shell 身份可用"
                             },
@@ -311,12 +337,13 @@ private fun HomeContent(
                     Spacer(Modifier.width(8.dp))
                     StatusChip(
                         label = when {
-                            !alive -> "未连接"
+                            !installed -> "未安装"
+                            !alive -> "未启动"
                             granted -> "已就绪"
                             else -> "未授权"
                         },
                         color = when {
-                            !alive -> palette.error
+                            !installed || !alive -> palette.error
                             granted -> palette.info
                             else -> palette.error
                         }
@@ -590,11 +617,13 @@ private fun HomeContent(
 private fun HomeActionBar(
     alive: Boolean,
     granted: Boolean,
+    installed: Boolean,
     needManualGrant: Boolean,
     selected: AppRepository.AppItem?,
     capturing: Boolean,
     preparing: Boolean,
     onOpenShizuku: () -> Unit,
+    onInstallShizuku: () -> Unit,
     onRequestPermission: () -> Unit,
     onStart: () -> Unit,
     onStop: () -> Unit,
@@ -612,6 +641,18 @@ private fun HomeActionBar(
                 .padding(horizontal = 16.dp, vertical = 10.dp)
         ) {
             when {
+                !installed -> Button(
+                    onClick = onInstallShizuku,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(52.dp),
+                    shape = RoundedCornerShape(14.dp)
+                ) {
+                    Icon(Icons.AutoMirrored.Rounded.OpenInNew, null, Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("安装 Shizuku（去下载页）")
+                }
+
                 !alive -> Button(
                     onClick = onOpenShizuku,
                     modifier = Modifier
@@ -621,7 +662,7 @@ private fun HomeActionBar(
                 ) {
                     Icon(Icons.AutoMirrored.Rounded.OpenInNew, null, Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text("打开 Shizuku")
+                    Text("打开 Shizuku，用无线调试启动服务")
                 }
 
                 !granted && needManualGrant -> Button(

@@ -394,3 +394,23 @@ README 的 R8 描述同步改成「自有类名与方法名会被重命名，只
 
 
 
+
+### 18. 本轮四件事：导入不认崩溃、崩溃标记误报、首页四态引导、AI 分析
+
+**A. 离线导入把崩溃行全标成非崩溃。** `OfflineImport.kt` 的五个解析分支（threadTime / logcatTime / timeOnly / brief / RAW 兜底）都把 `isCrash` 写死成 `false`，只有续行分支是 `isCrash = prev.isCrash` 所以看起来「有一半是对的」。后果是「只看崩溃」对导入文件等于失效，崩溃统计也永远为 0——而这恰好是用户拿别人的日志来复盘时最常用的入口。五处全部改成 `LogcatParser.isCrash(raw)`，和实时采集走同一个判定。
+
+**B. 三个崩溃标记会造成误报。** 原 `CRASH_MARKERS` 12 项里有 `"Process: "`、`"Force stopping "`、`"backtrace:"`：第一项任何打印进程信息的行都含它（`dumpsys` 输出、应用自己 `Log.i("Process: ...")`）；第二项是用户手动划掉应用或省电策略停应用，是「应用被停」不是「应用崩了」；第三项大量第三方库当调试输出用。换成 tombstone 头 `*** *** ***` 与 native abort 的 `Abort message`，并删掉被 `FATAL EXCEPTION` 完全覆盖的冗余项 `*** FATAL EXCEPTION`。新列表 10 项，已核实 `CRASH_MARKERS` 只有 `LogcatParser` 内部在用——`DiagRepo` 自己判 `backtrace:`、自己解析 `Process: `，是独立路径、不受影响。
+
+**C. 首页从「一句 Toast」变成四态引导。** 原来只有 `alive` / `granted` / `needManual` 三个布尔，`isShizukuInstalled()` 写好了却全项目零调用，`!alive` 时点按钮只 Toast 一句「没找到 Shizuku，请先装好并用无线调试启动」——**装了但没启动的人会以为自己装错了**。改成先判装没装：没装 → 直接 `ACTION_VIEW` 打开下载页；装了没启动 → 拉起管理器并提示去无线调试启动；连上没授权 → 引导授权；就绪 → 说就绪。同时把「已安装」的判定从单一包名扩成三个（官方 `mo...shizuku`、Shizuku+ `af.shizuku.plus.api`、Sui），已经装了 Shizuku+ 的人不再被催去下载。
+
+**D. AI 分析：为什么不流式、为什么发片段。** 用户要的是「抓到日志后可选发给 AI，让它分析报什么错」。做成持续流式是错的，三组数字就能否掉：中等噪声的应用约 100 行/秒 × 150 字符 ≈ 15 KB/s ≈ 4000–5000 token/s，一小时 1600 万 token；模型输出只有 30–60 token/s，永远追不上输入；而 LLM 无状态，每轮都要把累计上下文重发一遍，成本是平方级。所以发送单位定成「片段」：用户在日志页多选若干行 → 点「AI」，App 把这段按时间正序拼成带 `L12 | ` 行号的文本发出去，AI 的结论必须引行号，用户能直接对回原列表。
+
+安全边界按「用户可能不小心把什么发出去」来定：
+
+- **Key 不明文落盘**：`AiConfig` 用 Android Keystore 的 AES/GCM 加密后存 SharedPreferences，加密不可用时宁可不存也不降级成明文。理由很直接——LogLens 自己就在抓 logcat，Key 一旦被任何一行日志带出去，导出的文件、分享的片段、发给 AI 的正文都会把它一起送出去。`AiAnalyzer` 全程不打日志，同理。
+- **默认关闭 + 首次显式同意**：`enabled` 与 `consented` 两个开关分开，两个都开且三项配置齐了才允许发请求。
+- **发送前可见**：弹窗里先给出「N 行 · 约 X token · 发往 host」和等宽原文预览，脱敏开关默认开。
+- **默认脱敏**：五条正则覆盖 KV 型 `key/token/secret/password/authorization`（保留键名）、`Bearer` 串、邮箱、国内手机号、16 位以上长 hex。
+- **只在选中时联网**：`INTERNET` 权限是这轮新申请的，但只有点「发送」才会真的发请求。
+
+验证：单测 86 → 92（0 失败，新增 `LogSegmentTest` 6 条覆盖裁剪与脱敏）、`assembleDebug` 通过、`check_docs` 125 处引用全绿、`pr_review --selftest` 70 条、`test_pr_audit` 50 条。lint 0 error、新增文件零告警（云主机口径 89 warning / 12 hint，与本机 87 的差来自 SDK 37.0 检查项，不是本轮代码）。

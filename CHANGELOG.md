@@ -6,6 +6,10 @@
 
 ### 用户能感知
 
+- 首页把「Shizuku 没装 / 装了没启动 / 连上没授权 / 就绪」分四种情况说清楚：没装直接给下载页，装了没启动引导去无线调试里启动。以前这几种都只弹同一句「没找到 Shizuku，请先装好并用无线调试启动」，装了但没启动的人会以为装错了。
+- 日志页多选后多一个「AI」：把选中的行（按时间正序、带 `L12 | ` 行号、可加前后文）发给你自己填的 OpenAI 兼容接口，让它指出报的什么错、证据在哪一行、怎么修。默认脱敏（key / token / 邮箱 / 手机号 / 长 hex），发送前有原文预览；Key 用 Keystore 加密存，功能默认关闭，首次要单独同意。
+- 修：离线导入的 txt 里崩溃行全被标成「非崩溃」——导入路径上有 5 处 `isCrash` 写死成 `false`，日志页「只看崩溃」对导入文件等于失效。
+- 修：崩溃标记里的 `Process: `、`Force stopping `、`backtrace:` 会造成误报——任何打印进程信息的行、任何人手动停掉的应用、第三方库自己的调试输出都会被算成崩溃。换成 tombstone 头 `*** *** ***` 与 `Abort message`，并把被 `FATAL EXCEPTION` 覆盖的冗余 `*** FATAL EXCEPTION` 去掉。
 - 日志解析认 `-v year`：行首多一个 `yyyy-` 也能正常解析。修前这种行整份文件会被并成一条巨型堆栈。
 - 崩溃计数口径拆开：通知里是「崩溃行」（一条异常会占 `Process:`、`FATAL EXCEPTION`、`backtrace:` 好几行），按异常签名归集的**次数**在「崩溃统计」面板，两个数不再混着看。
 - 「清空设备日志缓冲（`logcat -b all -c`）」改成两步确认：这一步会清掉整机所有 App 的缓冲，清完无法恢复，之前是一个按钮直接执行。
@@ -16,6 +20,8 @@
 
 ### 内部 / 安全
 
+- 新增 `AiConfig`（Keystore AES/GCM 存 Key）、`LogSegment`（裁片段 + 五条脱敏正则）、`AiAnalyzer`（HttpURLConnection 直连，全程不打日志）、`AiDialogs`（设置与分析两个弹窗）。`LogSegment` 的裁剪与脱敏补了 6 条纯 JVM 单测。
+- `AndroidManifest.xml` 申请 `INTERNET`：只在点「发送」时用到，不发送就不发请求。
 - 依赖 SHA-256 全部钉在 `gradle/verification-metadata.xml`，镜像返回被替换的构件时构建直接中断。
 - 新增 PR 安全审计闸门（14 类规则 + 逐提交复查）与 AI 评审机器人：只留评论、只发 Comment，不 Approve、不给 PR 打分。
 - `LogScreen.kt` 2471 行拆成 6 个文件；`LogRepository` / `ProcNames` 改成可注入实例，补状态机单测。

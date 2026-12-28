@@ -17,7 +17,17 @@ object ShizukuHelper {
     const val PERMISSION_REQUEST_CODE = 4220
 
     private const val SHIZUKU_PKG = "moe.shizuku.privileged.api"
+
+    /**
+     * Shizuku+ 主包：与官方并存，Android 17 / 联发科 / 重启后自启这些修复都在它上面。
+     * 注意它自己的 authority 与官方不同，只认官方包名的 Shizuku API 直连不到；
+     * 能连有两种前置——装它的 Drop-In 版（包名就是官方包名），或装 Compat-Hub。
+     * 这里把它算进「已安装」，是为了不在用户已经装好的情况下还催他去下载。
+     */
+    private const val SHIZUKU_PLUS_PKG = "af.shizuku.plus.api"
     private const val SUI_PKG = "com.rikka.sui"
+
+    private val MANAGER_PKGS = listOf(SHIZUKU_PKG, SHIZUKU_PLUS_PKG, SUI_PKG)
 
     private const val SP_NAME = "shizuku_state"
     private const val KEY_ASKED = "asked_once"
@@ -114,9 +124,9 @@ object ShizukuHelper {
         lastResult = null
     }
 
-    /** 尝试拉起 Shizuku 或 Sui 管理器 */
+    /** 尝试拉起 Shizuku / Shizuku+ / Sui 管理器 */
     fun openShizukuManager(context: Context): Boolean {
-        for (pkg in listOf(SHIZUKU_PKG, SUI_PKG)) {
+        for (pkg in MANAGER_PKGS) {
             val intent = context.packageManager.getLaunchIntentForPackage(pkg) ?: continue
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             runCatching { context.startActivity(intent) }.onSuccess { return true }
@@ -124,10 +134,13 @@ object ShizukuHelper {
         return false
     }
 
+    /** 任一管理器装着就算装了：决定首页是「去下载」还是「去启动」，不再催已经装好的人 */
     fun isShizukuInstalled(context: Context): Boolean {
-        return runCatching {
-            context.packageManager.getPackageInfo(SHIZUKU_PKG, 0)
-            true
-        }.getOrDefault(false)
+        return MANAGER_PKGS.any { pkg ->
+            runCatching {
+                context.packageManager.getPackageInfo(pkg, 0)
+                true
+            }.getOrDefault(false)
+        }
     }
 }

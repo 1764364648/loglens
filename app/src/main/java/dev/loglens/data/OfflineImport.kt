@@ -1,5 +1,6 @@
 package dev.loglens.data
 
+import dev.loglens.logcat.LogcatParser
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
@@ -66,7 +67,7 @@ object OfflineImport {
                         level = levelOf(t.groupValues[4]),
                         tag = t.groupValues[5].trim(),
                         message = t.groupValues[6],
-                        isCrash = false,
+                        isCrash = LogcatParser.isCrash(raw),
                         isContinuation = false,
                         isRaw = false
                     )
@@ -83,7 +84,7 @@ object OfflineImport {
                         level = levelOf(lc.groupValues[2]),
                         tag = lc.groupValues[3].trim(),
                         message = lc.groupValues[5],
-                        isCrash = false,
+                        isCrash = LogcatParser.isCrash(raw),
                         isContinuation = false,
                         isRaw = false
                     )
@@ -100,7 +101,7 @@ object OfflineImport {
                         level = levelOf(o.groupValues[4]),
                         tag = o.groupValues[5].trim(),
                         message = o.groupValues[6],
-                        isCrash = false,
+                        isCrash = LogcatParser.isCrash(raw),
                         isContinuation = false,
                         isRaw = false
                     )
@@ -117,7 +118,7 @@ object OfflineImport {
                         level = levelOf(b.groupValues[1]),
                         tag = b.groupValues[2].trim(),
                         message = b.groupValues[4],
-                        isCrash = false,
+                        isCrash = LogcatParser.isCrash(raw),
                         isContinuation = false,
                         isRaw = false
                     )
@@ -154,7 +155,7 @@ object OfflineImport {
                                 level = LogLevel.RAW,
                                 tag = "",
                                 message = raw,
-                                isCrash = false,
+                                isCrash = LogcatParser.isCrash(raw),
                                 isContinuation = false,
                                 isRaw = true
                             )
