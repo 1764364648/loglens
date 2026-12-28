@@ -222,8 +222,8 @@ internal class LogScreenUi(
     var aiOpen by mutableStateOf(false)
     /** 没配好 Key、或还没同意外发时，先落到设置页 */
     var aiSettingsOpen by mutableStateOf(false)
-    /** 非空表示这次分析的是工具自己切出来的崩溃事件（用户不必知道哪几行是崩溃） */
-    var aiEpisode by mutableStateOf<CrashEpisode?>(null)
+    /** 非空表示这次分析的是工具自己切出来的崩溃事件（可以有多种，用户不必知道哪几行是崩溃） */
+    var aiEpisodes by mutableStateOf<List<CrashEpisode>>(emptyList())
 
     // ── 高亮 / 预设 / 崩溃归集 ──────────────────────────────
     var highlightRules by mutableStateOf(HighlightStore.load(prefs))

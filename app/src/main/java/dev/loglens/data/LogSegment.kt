@@ -96,11 +96,75 @@ object LogSegment {
         return render(lines.subList(from, to + 1), redactOn, dedupe)
     }
 
+    /**
+     * 一次分析多个崩溃事件：不同签名各取最新一次，按时间顺序拼起来，段与段之间插标题行。
+     *
+     * 用户要的往往是「这次崩了几种、分别是什么」，只看最新一条会漏掉别的。
+     * 同一签名只保留最新那一次（标题里会写共出现几次），避免同一件事发多遍。
+     *
+     * @param limit 最多带几个事件，超出只取最近的几个，防止 token 失控
+     */
+    fun buildEpisodes(
+        lines: List<LogEntry>,
+        eps: List<CrashEpisode>,
+        redactOn: Boolean = true,
+        dedupe: Boolean = true,
+        limit: Int = 5
+    ): PreparedSegment {
+        if (lines.isEmpty() || eps.isEmpty()) {
+            return PreparedSegment(emptyList(), "", 0, redactOn, emptyList())
+        }
+        // 同签名只留最新一次
+        val latestBySig = LinkedHashMap<String, CrashEpisode>()
+        eps.forEach { latestBySig[it.sig] = it }
+        val all = latestBySig.values.sortedBy { it.from }
+        val keep = if (all.size <= limit) all else all.takeLast(limit)
+        val droppedKinds = all.size - keep.size
+
+        val ids = ArrayList<Long>()
+        val out = ArrayList<String>()
+        var no = 1
+        var collapsed = 0
+
+        fun line(id: Long, body: String) {
+            ids.add(id)
+            out.add("L$no | " + if (redactOn) redact(body) else body)
+            no++
+        }
+
+        line(
+            lines[keep.first().headIdx].id,
+            "\u27ea本次共 ${keep.size} 种崩溃" +
+                if (droppedKinds > 0) "（另有 $droppedKinds 种更早的未列出）" else "" +
+                "，按发生时间排列\u27eb"
+        )
+
+        keep.forEachIndexed { k, ep ->
+            line(
+                lines[ep.headIdx].id,
+                "\u27ea崩溃 ${k + 1}/${keep.size}：${ep.title} · pid ${ep.pid}" +
+                    " · 本体 ${ep.bodyLines} 行 · 同签名共 ${ep.repeats} 次\u27eb"
+            )
+            val from = ep.from.coerceIn(0, lines.lastIndex)
+            val to = ep.to.coerceIn(0, lines.lastIndex)
+            if (from > to) return@forEachIndexed
+            val seg = render(lines.subList(from, to + 1), redactOn, dedupe, no)
+            ids.addAll(seg.ids)
+            out.addAll(seg.lines)
+            no += seg.lines.size
+            collapsed += seg.collapsedLines
+        }
+
+        val text = out.joinToString("\n")
+        return PreparedSegment(out, text, out.sumOf { it.length }, redactOn, ids, collapsed, keep.size)
+    }
+
     /** 裁好的行 → 折叠 → 编号 → 脱敏。所有入口最后都走这里 */
     private fun render(
         slice: List<LogEntry>,
         redactOn: Boolean,
-        dedupe: Boolean
+        dedupe: Boolean,
+        baseNo: Int = 1
     ): PreparedSegment {
         val chunks = if (dedupe) {
             collapse(slice)
@@ -114,7 +178,7 @@ object LogSegment {
 
         fun emit(idx: Int, id: Long, body: String) {
             ids.add(id)
-            out.add("L$idx | " + if (redactOn) redact(body) else body)
+            out.add("L${baseNo + idx - 1} | " + if (redactOn) redact(body) else body)
         }
 
         for (c in chunks) {

@@ -88,6 +88,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.loglens.capture.CaptureController
 import dev.loglens.data.AiConfig
+import dev.loglens.data.CrashEpisode
 import dev.loglens.data.CrashEpisodes
 import dev.loglens.data.CompiledFilter
 import dev.loglens.data.CompiledHighlights
@@ -237,7 +238,7 @@ internal fun LogBottomBar(
             onAi = {
                 // 配好并同意过才直接进分析；否则先给设置页，把「会外发什么」摆在发送之前
                 if (aiCfg.enabled && aiCfg.consented && aiCfg.isReady) {
-                    ui.aiEpisode = null
+                    ui.aiEpisodes = emptyList()
                     ui.aiOpen = true
                 } else {
                     ui.aiSettingsOpen = true
@@ -331,10 +332,10 @@ internal fun LogBottomBar(
             // visible 是新→旧，发给 AI 要按时间正序
             lines = visible.asReversed(),
             picked = ui.picked.toSet(),
-            episode = ui.aiEpisode,
+            episodes = ui.aiEpisodes,
             onDismiss = {
                 ui.aiOpen = false
-                ui.aiEpisode = null
+                ui.aiEpisodes = emptyList()
             },
             onOpenSettings = {
                 ui.aiOpen = false
@@ -371,6 +372,10 @@ internal fun LogNotices(
 
     if (episodes.isNotEmpty()) {
         val latest = episodes.last()
+        // 一次分析带上所有「不同」的崩溃，同签名只算一种；最多 5 种，防止 token 失控
+        val distinct = LinkedHashMap<String, CrashEpisode>()
+        episodes.forEach { distinct[it.sig] = it }
+        val picks = distinct.values.sortedBy { it.from }.takeLast(5)
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
@@ -385,7 +390,11 @@ internal fun LogNotices(
             ) {
                 Column(Modifier.weight(1f)) {
                     Text(
-                        "检测到 ${episodes.size} 个崩溃 · 最新：${latest.title}",
+                        if (picks.size > 1) {
+                            "检测到 ${picks.size} 种崩溃 · 最新：${latest.title}"
+                        } else {
+                            "检测到崩溃 · ${latest.title}"
+                        },
                         style = MaterialTheme.typography.labelMedium
                     )
                     Text(
@@ -397,7 +406,7 @@ internal fun LogNotices(
                 TextButton(
                     onClick = {
                         if (aiCfg.enabled && aiCfg.consented && aiCfg.isReady) {
-                            ui.aiEpisode = latest
+                            ui.aiEpisodes = picks
                             ui.aiOpen = true
                         } else {
                             ui.aiSettingsOpen = true

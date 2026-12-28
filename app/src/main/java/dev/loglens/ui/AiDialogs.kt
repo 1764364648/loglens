@@ -155,18 +155,18 @@ fun AiAnalyzeDialog(
     cfg: AiConfig,
     lines: List<LogEntry>,
     picked: Set<Long> = emptySet(),
-    episode: CrashEpisode? = null,
+    episodes: List<CrashEpisode> = emptyList(),
     onDismiss: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
     var redactOn by remember { mutableStateOf(true) }
     var dedupe by remember { mutableStateOf(true) }
-    val segment = remember(redactOn, dedupe, picked, episode) {
-        if (episode != null) {
-            LogSegment.buildEpisode(lines, episode, redactOn, dedupe)
-        } else {
-            LogSegment.build(lines, picked, 0, redactOn, dedupe)
+    val segment = remember(redactOn, dedupe, picked, episodes) {
+        when {
+            episodes.size == 1 -> LogSegment.buildEpisode(lines, episodes[0], redactOn, dedupe)
+            episodes.size > 1 -> LogSegment.buildEpisodes(lines, episodes, redactOn, dedupe)
+            else -> LogSegment.build(lines, picked, 0, redactOn, dedupe)
         }
     }
     var busy by remember { mutableStateOf(false) }
@@ -191,7 +191,16 @@ fun AiAnalyzeDialog(
 
     AlertDialog(
         onDismissRequest = { if (!busy) onDismiss() },
-        title = { Text(episode?.title ?: "AI 分析", style = MaterialTheme.typography.titleMedium) },
+        title = {
+            Text(
+                when {
+                    episodes.size == 1 -> episodes[0].title
+                    episodes.size > 1 -> "${episodes.size} 种崩溃"
+                    else -> "AI 分析"
+                },
+                style = MaterialTheme.typography.titleMedium
+            )
+        },
         text = {
             Column(
                 modifier = Modifier
@@ -204,11 +213,19 @@ fun AiAnalyzeDialog(
                     fontSize = 12.sp,
                     color = colors.onSurfaceVariant
                 )
-                if (episode != null) {
+                if (episodes.size == 1) {
+                    val ep = episodes[0]
                     Text(
-                        "崩溃事件 · pid ${episode.pid} · 本体 ${episode.bodyLines} 行" +
-                            " · 前置上下文 ${episode.headIdx - episode.from} 行" +
-                            if (episode.repeats > 1) " · 同签名共 ${episode.repeats} 次" else "",
+                        "崩溃事件 · pid ${ep.pid} · 本体 ${ep.bodyLines} 行" +
+                            " · 前置上下文 ${ep.headIdx - ep.from} 行" +
+                            if (ep.repeats > 1) " · 同签名共 ${ep.repeats} 次" else "",
+                        fontSize = 11.sp,
+                        color = colors.onSurfaceVariant
+                    )
+                } else if (episodes.size > 1) {
+                    Text(
+                        "共 ${episodes.size} 种不同崩溃，按发生时间排列；同签名只保留最新一次" +
+                            "（最近：${episodes.last().title}）",
                         fontSize = 11.sp,
                         color = colors.onSurfaceVariant
                     )

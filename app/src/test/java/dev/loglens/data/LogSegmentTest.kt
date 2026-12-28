@@ -133,6 +133,43 @@ class LogSegmentTest {
         assertEquals(0, seg.collapsedLines)
     }
 
+    // ── 多种崩溃一起发 ───────────────────────────────────────
+
+    @Test
+    fun `一次分析带上多种不同崩溃`() {
+        val lines = crashPair(1, 1, "java.lang.IllegalStateException: a") +
+            crashPair(3, 20, "java.lang.OutOfMemoryError: b")
+        val seg = LogSegment.buildEpisodes(lines, CrashEpisodes.scan(lines), redactOn = false)
+        assertTrue(seg.text.contains("本次共 2 种崩溃"))
+        assertTrue(seg.text.contains("崩溃 1/2"))
+        assertTrue(seg.text.contains("崩溃 2/2"))
+        assertTrue(seg.text.contains("IllegalStateException"))
+        assertTrue(seg.text.contains("OutOfMemoryError"))
+        assertEquals(2, seg.crashKinds)
+        // 段与段之间行号连续，AI 引用的 Lnn 在全文里都能找到
+        assertTrue(seg.lines.first().startsWith("L1 | "))
+        assertTrue(seg.lines.any { it.startsWith("L4 | ") })
+    }
+
+    @Test
+    fun `同一签名只保留最新一次但标注次数`() {
+        val lines = crashPair(1, 1, "java.lang.NullPointerException: boom") +
+            crashPair(3, 30, "java.lang.NullPointerException: boom")
+        val seg = LogSegment.buildEpisodes(lines, CrashEpisodes.scan(lines), redactOn = false)
+        assertTrue(seg.text.contains("本次共 1 种崩溃"))
+        assertEquals(1, seg.crashKinds)
+        assertTrue(seg.text.contains("同签名共 2 次"))
+    }
+
+    /** 造一次崩溃：FATAL 主行 + 异常续行 */
+    private fun crashPair(id: Long, sec: Int, exception: String): List<LogEntry> {
+        val time = "2026-12-29 00:00:" + "%02d".format(sec) + ".000"
+        return listOf(
+            LogEntry(id, time, 100, 1, LogLevel.FATAL, "AndroidRuntime", "FATAL EXCEPTION: main", isCrash = true),
+            LogEntry(id + 1, time, 100, 1, LogLevel.ERROR, "AndroidRuntime", exception, isContinuation = true)
+        )
+    }
+
     private fun c(id: Long, msg: String, cont: Boolean = false, crash: Boolean = false) = LogEntry(
         id = id,
         time = "11-28 10:00:00.000",

@@ -421,4 +421,6 @@ README 的 R8 描述同步改成「自有类名与方法名会被重命名，只
 
 切分器同时收掉了签名识别的重复实现：崩溃签名统一走 `CrashEpisodes.signatureOf()`（整块扫异常类名 → 信号名 → ANR 目标包），`LogSegment` 不再自己判断。
 
-验证：单测 96 → 102（`CrashEpisodeTest` 6 条覆盖上下文边界、两种崩溃不并、同签名计数、ANR/NATIVE 分类、空输入、只点中间一行自动扩段）、`assembleDebug` 通过、`check_docs` 126 处引用全绿、`pr_review --selftest` 70 条、`test_pr_audit` 50 条。lint 0 error、新增文件零告警（云主机口径 89 warning / 12 hint，与本机 87 的差来自 SDK 37.0 检查项，不是本轮代码）。
+还有一条同样重要的补充：一次分析要能带上**多种不同**的报错。只发最新那一个，用户会漏掉别的问题。`LogSegment.buildEpisodes()` 对不同签名各取最新一次（同签名只保留最新，标题里写共出现几次），按发生时间排列，段与段之间插标题行「崩溃 1/2：…」，全局行号连续；最多 5 种，防止 token 失控。横幅的文字也跟着改成「检测到 N 种崩溃」。
+
+验证：单测 96 → 104（`CrashEpisodeTest` 6 条覆盖上下文边界、两种崩溃不并、同签名计数、ANR/NATIVE 分类、空输入、只点中间一行自动扩段；`LogSegmentTest` 再加 2 条覆盖多事件拼接与同签名取最新）、`assembleDebug` 通过、`check_docs` 126 处引用全绿、`pr_review --selftest` 70 条、`test_pr_audit` 50 条。lint 0 error、新增文件零告警（云主机口径 89 warning / 12 hint，与本机 87 的差来自 SDK 37.0 检查项，不是本轮代码）。
