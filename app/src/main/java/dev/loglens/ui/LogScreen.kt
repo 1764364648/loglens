@@ -90,6 +90,7 @@ import dev.loglens.capture.CaptureController
 import dev.loglens.data.CompiledFilter
 import dev.loglens.data.CompiledHighlights
 import dev.loglens.data.CrashAggregate
+import dev.loglens.data.CrashEpisode
 import dev.loglens.data.CrashStats
 import dev.loglens.data.FilterPreset
 import dev.loglens.data.HighlightRule
@@ -221,6 +222,8 @@ internal class LogScreenUi(
     var aiOpen by mutableStateOf(false)
     /** 没配好 Key、或还没同意外发时，先落到设置页 */
     var aiSettingsOpen by mutableStateOf(false)
+    /** 非空表示这次分析的是工具自己切出来的崩溃事件（用户不必知道哪几行是崩溃） */
+    var aiEpisode by mutableStateOf<CrashEpisode?>(null)
 
     // ── 高亮 / 预设 / 崩溃归集 ──────────────────────────────
     var highlightRules by mutableStateOf(HighlightStore.load(prefs))
@@ -653,7 +656,7 @@ fun LogScreen(
                     }
                 }
             )
-            LogNotices(ui = ui, prefs = prefs, blocked = blocked)
+            LogNotices(ui = ui, prefs = prefs, blocked = blocked, visible = visible)
             LogListArea(
                 ui = ui,
                 visible = visible,

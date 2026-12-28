@@ -35,6 +35,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.loglens.data.AiAnalyzer
 import dev.loglens.data.AiConfig
+import dev.loglens.data.CrashEpisode
 import dev.loglens.data.LogEntry
 import dev.loglens.data.LogSegment
 import kotlinx.coroutines.launch
@@ -153,15 +154,20 @@ fun AiSettingsDialog(
 fun AiAnalyzeDialog(
     cfg: AiConfig,
     lines: List<LogEntry>,
-    picked: Set<Long>,
+    picked: Set<Long> = emptySet(),
+    episode: CrashEpisode? = null,
     onDismiss: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
     var redactOn by remember { mutableStateOf(true) }
     var dedupe by remember { mutableStateOf(true) }
-    val segment = remember(redactOn, dedupe, picked) {
-        LogSegment.build(lines, picked, 0, redactOn, dedupe)
+    val segment = remember(redactOn, dedupe, picked, episode) {
+        if (episode != null) {
+            LogSegment.buildEpisode(lines, episode, redactOn, dedupe)
+        } else {
+            LogSegment.build(lines, picked, 0, redactOn, dedupe)
+        }
     }
     var busy by remember { mutableStateOf(false) }
     var answer by remember { mutableStateOf<String?>(null) }
@@ -185,7 +191,7 @@ fun AiAnalyzeDialog(
 
     AlertDialog(
         onDismissRequest = { if (!busy) onDismiss() },
-        title = { Text("AI 分析", style = MaterialTheme.typography.titleMedium) },
+        title = { Text(episode?.title ?: "AI 分析", style = MaterialTheme.typography.titleMedium) },
         text = {
             Column(
                 modifier = Modifier
@@ -198,6 +204,15 @@ fun AiAnalyzeDialog(
                     fontSize = 12.sp,
                     color = colors.onSurfaceVariant
                 )
+                if (episode != null) {
+                    Text(
+                        "崩溃事件 · pid ${episode.pid} · 本体 ${episode.bodyLines} 行" +
+                            " · 前置上下文 ${episode.headIdx - episode.from} 行" +
+                            if (episode.repeats > 1) " · 同签名共 ${episode.repeats} 次" else "",
+                        fontSize = 11.sp,
+                        color = colors.onSurfaceVariant
+                    )
+                }
                 if (segment.collapsedLines > 0) {
                     Text(
                         "已折叠 ${segment.collapsedLines} 行重复" +

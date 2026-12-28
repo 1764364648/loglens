@@ -1,0 +1,161 @@
+package dev.loglens.data
+
+import java.time.LocalDateTime
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+
+/**
+ * 一次崩溃事件：从「崩溃前发生了什么」到「堆栈打完」的整段。
+ *
+ * 之所以要有这一层：`LogEntry.isCrash` 只是行级布尔，它不告诉你「这十几行是一件事、
+ * 属于哪个 pid、从哪到哪」。让用户自己去挑哪几行是崩溃，等于要求他先会看日志——
+ * 而他打开 AI 正是因为不会看。所以由工具切好，用户只点「分析这个崩溃」。
+ */
+data class CrashEpisode(
+    /** 在传入列表里的起始下标（含崩溃前的上下文） */
+    val from: Int,
+    /** 结束下标（含） */
+    val to: Int,
+    /** 崩溃首行下标 */
+    val headIdx: Int,
+    /** 异常签名，如 java.lang.NullPointerException */
+    val sig: String,
+    val kind: Kind,
+    val pid: Int,
+    /** 事件本体行数（不含前置上下文） */
+    val bodyLines: Int,
+    /** 同一签名在整份列表里出现过几次 */
+    val repeats: Int,
+    val time: String
+) {
+    enum class Kind { JAVA, ANR, NATIVE, UNKNOWN }
+
+    /** 给界面用的一句话标题 */
+    val title: String
+        get() = when (kind) {
+            Kind.ANR -> "ANR：$sig"
+            Kind.NATIVE -> "Native 崩溃：$sig"
+            Kind.JAVA -> sig
+            Kind.UNKNOWN -> "崩溃：$sig"
+        }
+}
+
+object CrashEpisodes {
+
+    private const val LOOKAHEAD_MS = 1500L
+    private const val LOOKBEHIND_MS = 2000L
+    private const val NEAR_MS = 500L
+    private const val MAX_TAIL = 40
+    private const val MAX_HEAD = 15
+
+    private val FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss.SSS")
+    private val EXCEPTION = Regex(
+        """([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*\.(?:[A-Za-z_$][\w$]*Exception|[A-Za-z_$][\w$]*Error))"""
+    )
+
+    /**
+     * 从时间正序的列表里切出所有崩溃事件。
+     *
+     * 切法是「向下吸堆栈、向上吸前因」：向下吸收续行与同 pid 的紧邻行，
+     * 向上吸收 2 秒内同 pid 的行（崩溃前的最后几条，通常就是触发点）。
+     */
+    fun scan(lines: List<LogEntry>): List<CrashEpisode> {
+        if (lines.size < 1) return emptyList()
+        val ts = LongArray(lines.size) { parseTime(lines[it].time) }
+        val raw = ArrayList<CrashEpisode>()
+
+        var i = 0
+        while (i < lines.size) {
+            if (!lines[i].isCrash) {
+                i++
+                continue
+            }
+            val pid = lines[i].pid
+            var end = i
+            while (end + 1 < lines.size && end - i < MAX_TAIL) {
+                val n = end + 1
+                val e = lines[n]
+                if (e.isCrash) break
+                val samePid = pid <= 0 || e.pid == pid
+                val cont = e.isContinuation && samePid
+                val near = samePid && within(ts, end, n, LOOKAHEAD_MS)
+                if (cont || near) end = n else break
+            }
+
+            var start = i
+            while (start > 0 && i - start < MAX_HEAD) {
+                val p = lines[start - 1]
+                if (p.isCrash) break
+                val samePid = pid > 0 && p.pid == pid
+                val near = within(ts, start, start - 1, if (samePid) LOOKBEHIND_MS else NEAR_MS)
+                if (near) start-- else break
+            }
+
+            val body = lines.subList(i, end + 1)
+            raw.add(
+                CrashEpisode(
+                    from = start,
+                    to = end,
+                    headIdx = i,
+                    sig = signatureOf(body),
+                    kind = kindOf(body),
+                    pid = pid,
+                    bodyLines = body.size,
+                    repeats = 1,
+                    time = lines[i].time
+                )
+            )
+            i = end + 1
+        }
+
+        if (raw.isEmpty()) return emptyList()
+        val counts = raw.groupingBy { it.sig }.eachCount()
+        return raw.map { it.copy(repeats = counts[it.sig] ?: 1) }
+    }
+
+    /**
+     * 崩溃签名：整块往下扫，取第一个像 `xxxException` / `xxxError` 的。
+     *
+     * 不能只看首行——首行通常是 `FATAL EXCEPTION: main`，里面没有类名，
+     * 两种不同崩溃会被认成同一种（这个错是单测抓出来的）。
+     */
+    fun signatureOf(block: List<LogEntry>): String {
+        block.forEach { e ->
+            EXCEPTION.find(e.message)?.let { return it.value }
+        }
+        // native / ANR 没有 Java 异常名，退回信号名或首行
+        block.forEach { e ->
+            Regex("""signal \d+ \(SIG\w+\)""").find(e.message)?.let { return it.value }
+            if (e.message.startsWith("ANR in ")) return e.message.substringAfter("ANR in ").substringBefore(',').trim()
+        }
+        val head = block.firstOrNull()?.message?.lineSequence()?.firstOrNull()?.trim().orEmpty()
+        return head.take(100)
+    }
+
+    fun kindOf(block: List<LogEntry>): CrashEpisode.Kind {
+        block.forEach { e ->
+            val m = e.message
+            if (m.startsWith("ANR in ")) return CrashEpisode.Kind.ANR
+            if (m.contains("Fatal signal") || m.contains("Native crash") ||
+                m.startsWith("*** *** ***") || m.contains("signal 11 (SIGSEGV)")
+            ) {
+                return CrashEpisode.Kind.NATIVE
+            }
+            if (m.contains("FATAL EXCEPTION")) return CrashEpisode.Kind.JAVA
+        }
+        return CrashEpisode.Kind.UNKNOWN
+    }
+
+    private fun within(ts: LongArray, a: Int, b: Int, limitMs: Long): Boolean {
+        val ta = ts[a]
+        val tb = ts[b]
+        // 时间解析不出来时按「近」处理，行数上限会兜住
+        if (ta <= 0 || tb <= 0) return true
+        return kotlin.math.abs(tb - ta) <= limitMs
+    }
+
+    /** "yyyy-MM-dd HH:mm:ss.SSS" → epoch 毫秒；解析不了返回 -1 */
+    fun parseTime(t: String): Long = runCatching {
+        LocalDateTime.parse(t, FMT).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+    }.getOrDefault(-1L)
+}

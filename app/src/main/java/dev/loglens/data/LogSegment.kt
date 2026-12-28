@@ -67,10 +67,41 @@ object LogSegment {
         if (hit.isEmpty()) {
             return PreparedSegment(emptyList(), "", 0, redactOn, emptyList())
         }
-        val from = (hit.first() - context).coerceAtLeast(0)
-        val to = (hit.last() + context).coerceAtMost(lines.lastIndex)
-        val slice = lines.subList(from, to + 1)
+        var from = hit.first() - context
+        var to = hit.last() + context
+        // 命中范围只要碰到一个崩溃事件，就扩成整个事件：用户不需要知道哪几行是崩溃，
+        // 手动点中堆栈中间那两行，也要拿到「崩溃前因 + 完整堆栈」
+        for (ep in CrashEpisodes.scan(lines)) {
+            if (hit.first() <= ep.to && hit.last() >= ep.from) {
+                from = minOf(from, ep.from)
+                to = maxOf(to, ep.to)
+            }
+        }
+        from = from.coerceAtLeast(0)
+        to = to.coerceAtMost(lines.lastIndex)
+        return render(lines.subList(from, to + 1), redactOn, dedupe)
+    }
 
+    /** 直接按一个已经切好的崩溃事件出片段（界面上的「分析这个崩溃」走这条路） */
+    fun buildEpisode(
+        lines: List<LogEntry>,
+        ep: CrashEpisode,
+        redactOn: Boolean = true,
+        dedupe: Boolean = true
+    ): PreparedSegment {
+        if (lines.isEmpty()) return PreparedSegment(emptyList(), "", 0, redactOn, emptyList())
+        val from = ep.from.coerceIn(0, lines.lastIndex)
+        val to = ep.to.coerceIn(0, lines.lastIndex)
+        if (from > to) return PreparedSegment(emptyList(), "", 0, redactOn, emptyList())
+        return render(lines.subList(from, to + 1), redactOn, dedupe)
+    }
+
+    /** 裁好的行 → 折叠 → 编号 → 脱敏。所有入口最后都走这里 */
+    private fun render(
+        slice: List<LogEntry>,
+        redactOn: Boolean,
+        dedupe: Boolean
+    ): PreparedSegment {
         val chunks = if (dedupe) {
             collapse(slice)
         } else {
@@ -153,16 +184,8 @@ object LogSegment {
     }
 
     private fun sigOf(block: List<LogEntry>): String {
-        // 崩溃按异常签名归并（和「崩溃统计」面板同一套口径），普通行按原文完全相同归并
-        if (block.any { it.isCrash }) {
-            // 首行往往是 "FATAL EXCEPTION: main"，异常类名在它下面几行的堆栈头里，
-            // 只看首行会把两种崩溃认成同一种，所以整块扫一遍取第一个像类名的
-            val cands = block.map { CrashStats.signatureOf(it) }
-            val best = cands.firstOrNull {
-                it.contains('.') && (it.endsWith("Exception") || it.endsWith("Error"))
-            } ?: cands[0]
-            return "c|" + best
-        }
+        // 崩溃按事件签名归并（和「崩溃统计」面板、崩溃事件切分同一套口径）
+        if (block.any { it.isCrash }) return "c|" + CrashEpisodes.signatureOf(block)
         val head = block[0]
         return "l|" + head.level.letter + "|" + head.tag + "|" + head.message
     }
@@ -173,12 +196,14 @@ object LogSegment {
         var cur: ArrayList<LogEntry>? = null
         var start = 0
         slice.forEachIndexed { i, e ->
-            if (cur == null || !e.isContinuation) {
-                cur?.let { blocks.add(Chunk(start, start + it.size - 1, it, sig = sigOf(it))) }
-                cur = ArrayList()
+            var c = cur
+            if (c == null || !e.isContinuation) {
+                c?.let { blocks.add(Chunk(start, start + it.size - 1, it, sig = sigOf(it))) }
+                c = ArrayList()
                 start = i + 1
             }
-            cur!!.add(e)
+            c.add(e)
+            cur = c
         }
         cur?.let { blocks.add(Chunk(start, start + it.size - 1, it, sig = sigOf(it))) }
 

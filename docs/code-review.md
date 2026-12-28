@@ -415,4 +415,10 @@ README 的 R8 描述同步改成「自有类名与方法名会被重命名，只
 
 **重复折叠**：不做去重的话，一个异常刷 200 行就原样发 200 行——token 全花在重复上，模型也容易把注意力放在次数而不是不同错误上。发送前先切块（非续行开新块、续行归上一块），再按签名归并：普通行用「级别 + tag + 原文完全相同」判定，崩溃用异常签名（和「崩溃统计」面板同一套口径）。连续同签名合成一条并标注「又连续出现 N 次」；同一崩溃第二次出现只留一行、指向首次展开的位置；不同签名各自完整保留。有个坑是单测抓出来的：崩溃签名不能只看块首行——`FATAL EXCEPTION: main` 里没有类名，两种不同崩溃会被认成同一种，所以整块往下扫，取第一个像 `xxxException` / `xxxError` 的。
 
-验证：单测 86 → 96（0 失败，`LogSegmentTest` 10 条覆盖裁剪、脱敏与去重）、`assembleDebug` 通过、`check_docs` 125 处引用全绿、`pr_review --selftest` 70 条、`test_pr_audit` 50 条。lint 0 error、新增文件零告警（云主机口径 89 warning / 12 hint，与本机 87 的差来自 SDK 37.0 检查项，不是本轮代码）。
+**E. 让用户自己挑「哪几行是崩溃」是设计错误。** 第一版把 AI 入口放在多选栏：用户先选若干行，再点「AI」。但用户打开 AI 的理由恰恰是他不会看日志——要求他先判断哪几行是崩溃，等于把最需要工具的那部分交回给他。
+
+正确做法是工具切事件，用户只点一下。新增 `CrashEpisodes.scan()`：向下吸收续行与同 pid 的紧邻行（1.5 秒 / 40 行内），向上吸收 2 秒内同 pid 的行（跨 pid 只吃 500 毫秒内的，能带上 `Force finishing` 这类系统行）。结果是 `CrashEpisode(from, to, headIdx, sig, kind, bodyLines, repeats)`，`kind` 分 JAVA / ANR / NATIVE。界面上：日志页检测到崩溃就出横幅「检测到 N 个崩溃 · 最新：NullPointerException」，点「AI 分析」直接发送该事件；`LogSegment.build()` 也改成「命中范围只要碰到一个崩溃事件就扩成整段」，所以手动点中堆栈中间一行仍然拿到完整因果。
+
+切分器同时收掉了签名识别的重复实现：崩溃签名统一走 `CrashEpisodes.signatureOf()`（整块扫异常类名 → 信号名 → ANR 目标包），`LogSegment` 不再自己判断。
+
+验证：单测 96 → 102（`CrashEpisodeTest` 6 条覆盖上下文边界、两种崩溃不并、同签名计数、ANR/NATIVE 分类、空输入、只点中间一行自动扩段）、`assembleDebug` 通过、`check_docs` 126 处引用全绿、`pr_review --selftest` 70 条、`test_pr_audit` 50 条。lint 0 error、新增文件零告警（云主机口径 89 warning / 12 hint，与本机 87 的差来自 SDK 37.0 检查项，不是本轮代码）。

@@ -88,6 +88,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.loglens.capture.CaptureController
 import dev.loglens.data.AiConfig
+import dev.loglens.data.CrashEpisodes
 import dev.loglens.data.CompiledFilter
 import dev.loglens.data.CompiledHighlights
 import dev.loglens.data.CrashAggregate
@@ -236,6 +237,7 @@ internal fun LogBottomBar(
             onAi = {
                 // 配好并同意过才直接进分析；否则先给设置页，把「会外发什么」摆在发送之前
                 if (aiCfg.enabled && aiCfg.consented && aiCfg.isReady) {
+                    ui.aiEpisode = null
                     ui.aiOpen = true
                 } else {
                     ui.aiSettingsOpen = true
@@ -329,7 +331,11 @@ internal fun LogBottomBar(
             // visible 是新→旧，发给 AI 要按时间正序
             lines = visible.asReversed(),
             picked = ui.picked.toSet(),
-            onDismiss = { ui.aiOpen = false },
+            episode = ui.aiEpisode,
+            onDismiss = {
+                ui.aiOpen = false
+                ui.aiEpisode = null
+            },
             onOpenSettings = {
                 ui.aiOpen = false
                 ui.aiSettingsOpen = true
@@ -344,12 +350,63 @@ internal fun LogBottomBar(
 internal fun LogNotices(
     ui: LogScreenUi,
     prefs: Prefs,
-    blocked: Boolean
+    blocked: Boolean,
+    visible: List<LogEntry>
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val colors = MaterialTheme.colorScheme
     val palette = LocalLogPalette.current
+
+    // 崩溃事件由工具自己切，用户不必知道哪几行是崩溃。
+    // 只看最近 600 行：够覆盖「刚崩过」，又不至于每次重组都扫整份缓冲。
+    val episodes = remember(visible) {
+        val recent = visible.take(600)
+        val offset = visible.size - recent.size
+        CrashEpisodes.scan(recent.asReversed()).map {
+            it.copy(from = it.from + offset, to = it.to + offset, headIdx = it.headIdx + offset)
+        }
+    }
+    val aiCfg = remember(context) { AiConfig(context) }
+
+    if (episodes.isNotEmpty()) {
+        val latest = episodes.last()
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 4.dp),
+            shape = RoundedCornerShape(10.dp),
+            color = colors.error.copy(alpha = 0.12f),
+            contentColor = colors.error
+        ) {
+            Row(
+                modifier = Modifier.padding(start = 12.dp, top = 6.dp, bottom = 6.dp, end = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        "检测到 ${episodes.size} 个崩溃 · 最新：${latest.title}",
+                        style = MaterialTheme.typography.labelMedium
+                    )
+                    Text(
+                        "${latest.bodyLines} 行本体 + ${latest.headIdx - latest.from} 行前置上下文" +
+                            if (latest.repeats > 1) " · 同签名共 ${latest.repeats} 次" else "",
+                        style = MaterialTheme.typography.labelSmall
+                    )
+                }
+                TextButton(
+                    onClick = {
+                        if (aiCfg.enabled && aiCfg.consented && aiCfg.isReady) {
+                            ui.aiEpisode = latest
+                            ui.aiOpen = true
+                        } else {
+                            ui.aiSettingsOpen = true
+                        }
+                    }
+                ) { Text("AI 分析") }
+            }
+        }
+    }
 
     ui.jumpHint?.let { hint ->
         Surface(
