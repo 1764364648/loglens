@@ -75,4 +75,73 @@ class LogSegmentTest {
         assertTrue(seg.text.contains("abcd1234efgh5678"))
         assertFalse(seg.text.contains("<已脱敏>"))
     }
+
+    // ── 去重 ─────────────────────────────────────────────────
+
+    @Test
+    fun `连续刷屏折叠成一条并标注次数`() {
+        val lines = (1L..6L).map { e(it, "heartbeat tick") }
+        val seg = LogSegment.build(lines, (1L..6L).toSet(), 0, redactOn = false)
+        // 第一行保留 + 一行折叠说明
+        assertEquals(2, seg.lines.size)
+        assertEquals(5, seg.collapsedLines)
+        assertTrue(seg.text.contains("又连续出现 5 次"))
+        assertTrue(seg.lines[0].startsWith("L1 | "))
+    }
+
+    @Test
+    fun `同一崩溃第二次只留指向首次的引用`() {
+        val boom = "java.lang.NullPointerException: boom"
+        val lines = listOf(
+            c(1, "FATAL EXCEPTION: main", crash = true),
+            c(2, boom, cont = true),
+            c(3, "\tat com.x.Y.z(Y.kt:1)", cont = true),
+            e(4, "别的事情"),
+            c(5, "FATAL EXCEPTION: main", crash = true),
+            c(6, boom, cont = true),
+            c(7, "\tat com.x.Y.z(Y.kt:1)", cont = true)
+        )
+        val seg = LogSegment.build(lines, lines.map { it.id }.toSet(), 0, redactOn = false)
+        // 第一次 3 行 + 普通 1 行 + 引用 1 行
+        assertEquals(5, seg.lines.size)
+        assertTrue(seg.text.contains("同一崩溃第 2 次"))
+        assertTrue(seg.text.contains("与 L1 那次完全相同"))
+        assertEquals(1, seg.crashKinds)
+    }
+
+    @Test
+    fun `不同崩溃各自完整保留`() {
+        val lines = listOf(
+            c(1, "FATAL EXCEPTION: main", crash = true),
+            c(2, "java.lang.IllegalStateException: a", cont = true),
+            c(3, "FATAL EXCEPTION: main", crash = true),
+            c(4, "java.lang.OutOfMemoryError: b", cont = true)
+        )
+        val seg = LogSegment.build(lines, lines.map { it.id }.toSet(), 0, redactOn = false)
+        assertEquals(4, seg.lines.size)
+        assertEquals(0, seg.collapsedLines)
+        assertEquals(2, seg.crashKinds)
+        assertTrue(seg.text.contains("IllegalStateException"))
+        assertTrue(seg.text.contains("OutOfMemoryError"))
+    }
+
+    @Test
+    fun `关掉折叠时原样发送`() {
+        val lines = (1L..6L).map { e(it, "same") }
+        val seg = LogSegment.build(lines, (1L..6L).toSet(), 0, redactOn = false, dedupe = false)
+        assertEquals(6, seg.lines.size)
+        assertEquals(0, seg.collapsedLines)
+    }
+
+    private fun c(id: Long, msg: String, cont: Boolean = false, crash: Boolean = false) = LogEntry(
+        id = id,
+        time = "11-28 10:00:00.000",
+        pid = 100,
+        tid = 1,
+        level = if (crash) LogLevel.FATAL else LogLevel.ERROR,
+        tag = "AndroidRuntime",
+        message = msg,
+        isCrash = crash,
+        isContinuation = cont
+    )
 }

@@ -413,4 +413,6 @@ README 的 R8 描述同步改成「自有类名与方法名会被重命名，只
 - **默认脱敏**：五条正则覆盖 KV 型 `key/token/secret/password/authorization`（保留键名）、`Bearer` 串、邮箱、国内手机号、16 位以上长 hex。
 - **只在选中时联网**：`INTERNET` 权限是这轮新申请的，但只有点「发送」才会真的发请求。
 
-验证：单测 86 → 92（0 失败，新增 `LogSegmentTest` 6 条覆盖裁剪与脱敏）、`assembleDebug` 通过、`check_docs` 125 处引用全绿、`pr_review --selftest` 70 条、`test_pr_audit` 50 条。lint 0 error、新增文件零告警（云主机口径 89 warning / 12 hint，与本机 87 的差来自 SDK 37.0 检查项，不是本轮代码）。
+**重复折叠**：不做去重的话，一个异常刷 200 行就原样发 200 行——token 全花在重复上，模型也容易把注意力放在次数而不是不同错误上。发送前先切块（非续行开新块、续行归上一块），再按签名归并：普通行用「级别 + tag + 原文完全相同」判定，崩溃用异常签名（和「崩溃统计」面板同一套口径）。连续同签名合成一条并标注「又连续出现 N 次」；同一崩溃第二次出现只留一行、指向首次展开的位置；不同签名各自完整保留。有个坑是单测抓出来的：崩溃签名不能只看块首行——`FATAL EXCEPTION: main` 里没有类名，两种不同崩溃会被认成同一种，所以整块往下扫，取第一个像 `xxxException` / `xxxError` 的。
+
+验证：单测 86 → 96（0 失败，`LogSegmentTest` 10 条覆盖裁剪、脱敏与去重）、`assembleDebug` 通过、`check_docs` 125 处引用全绿、`pr_review --selftest` 70 条、`test_pr_audit` 50 条。lint 0 error、新增文件零告警（云主机口径 89 warning / 12 hint，与本机 87 的差来自 SDK 37.0 检查项，不是本轮代码）。

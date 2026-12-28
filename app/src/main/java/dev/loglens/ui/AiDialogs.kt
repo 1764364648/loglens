@@ -159,8 +159,9 @@ fun AiAnalyzeDialog(
 ) {
     val colors = MaterialTheme.colorScheme
     var redactOn by remember { mutableStateOf(true) }
-    val segment = remember(redactOn, picked) {
-        LogSegment.build(lines, picked, 0, redactOn)
+    var dedupe by remember { mutableStateOf(true) }
+    val segment = remember(redactOn, dedupe, picked) {
+        LogSegment.build(lines, picked, 0, redactOn, dedupe)
     }
     var busy by remember { mutableStateOf(false) }
     var answer by remember { mutableStateOf<String?>(null) }
@@ -197,10 +198,23 @@ fun AiAnalyzeDialog(
                     fontSize = 12.sp,
                     color = colors.onSurfaceVariant
                 )
+                if (segment.collapsedLines > 0) {
+                    Text(
+                        "已折叠 ${segment.collapsedLines} 行重复" +
+                            if (segment.crashKinds > 0) "，识别出 ${segment.crashKinds} 种崩溃" else "",
+                        fontSize = 11.sp,
+                        color = colors.primary
+                    )
+                }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Switch(checked = redactOn, onCheckedChange = { redactOn = it })
                     Spacer(Modifier.width(10.dp))
                     Text("发送前脱敏（Key / 邮箱 / 手机号 / 长串）", fontSize = 12.sp)
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Switch(checked = dedupe, onCheckedChange = { dedupe = it })
+                    Spacer(Modifier.width(10.dp))
+                    Text("折叠重复（连续刷屏合成一条 · 同一崩溃只留首次）", fontSize = 12.sp)
                 }
 
                 Text("将要发送的内容", fontSize = 11.sp, color = colors.onSurfaceVariant)
