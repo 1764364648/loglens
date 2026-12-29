@@ -475,7 +475,7 @@ fun SettingsScreen(
 
                     Text(
                         text = "当前通道：" + when (backend) {
-                            ShellRunner.Backend.ROOT -> "root"
+                            ShellRunner.Backend.ROOT -> ShellRunner.rootFlavor()?.let { "root（$it）" } ?: "root"
                             ShellRunner.Backend.SELF_GRANT -> "自授权 READ_LOGS"
                             ShellRunner.Backend.SHIZUKU -> "Shizuku"
                             ShellRunner.Backend.NONE -> "未授权"
@@ -497,30 +497,57 @@ fun SettingsScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.onSurfaceVariant
                     )
-                    if (backend == ShellRunner.Backend.SHIZUKU || backend == ShellRunner.Backend.NONE) {
+                    var lastGrant by remember { mutableStateOf<String?>(null) }
+                    if (backend == ShellRunner.Backend.SHIZUKU || backend == ShellRunner.Backend.NONE ||
+                        backend == ShellRunner.Backend.SELF_GRANT
+                    ) {
                         Spacer(Modifier.height(6.dp))
-                        TextButton(
-                            onClick = {
-                                if (granting) return@TextButton
-                                granting = true
-                                scope.launch {
-                                    val ok = withContext(Dispatchers.IO) {
-                                        ShellRunner.selfGrantReadLogs(context.packageName)
+                        Row {
+                            TextButton(
+                                onClick = {
+                                    if (granting) return@TextButton
+                                    granting = true
+                                    scope.launch {
+                                        val report = withContext(Dispatchers.IO) {
+                                            ShellRunner.selfGrantReadLogs(context.packageName)
+                                        }
+                                        granting = false
+                                        shellTick++
+                                        lastGrant = if (report.ok) "已自授权：之后不再依赖 Shizuku 活着"
+                                        else "没成功：${report.detail}"
+                                        Toast.makeText(context, lastGrant, Toast.LENGTH_LONG).show()
                                     }
-                                    granting = false
+                                },
+                                enabled = !granting
+                            ) {
+                                Text(if (granting) "授权中…" else "自授权 READ_LOGS（不再依赖 Shizuku）")
+                            }
+                            Spacer(Modifier.width(4.dp))
+                            TextButton(
+                                onClick = {
+                                    // 用户可能刚去面具里点了「允许」，清缓存重测，不必重启 App
+                                    ShellRunner.resetProbes()
                                     shellTick++
-                                    Toast.makeText(
-                                        context,
-                                        if (ok) "已自授权：之后不再依赖 Shizuku 活着"
-                                        else "自授权没成功（Shizuku 未授权，或系统拒绝了 pm grant）",
-                                        Toast.LENGTH_LONG
-                                    ).show()
+                                    lastGrant = null
                                 }
-                            },
-                            enabled = !granting
-                        ) {
-                            Text(if (granting) "授权中…" else "自授权 READ_LOGS（不再依赖 Shizuku）")
+                            ) {
+                                Text("重新检测")
+                            }
                         }
+                    }
+                    if (backend == ShellRunner.Backend.NONE) {
+                        val hint = remember(shellTick) { ShellRunner.rootHint() }
+                        if (hint.isNotBlank()) {
+                            Text(
+                                text = hint,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.onSurfaceVariant
+                            )
+                        }
+                    }
+                    lastGrant?.let {
+                        Spacer(Modifier.height(2.dp))
+                        Text(it, style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
                     }
 
                     HorizontalDivider(color = colors.outlineVariant)

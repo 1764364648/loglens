@@ -1,0 +1,57 @@
+package dev.loglens.shizuku
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * `pm grant READ_LOGS` 的失败原因翻译。
+ *
+ * 这几句报错是所有踩坑帖的公共部分，验证的是「每种失败都会被认出来、且给出可执行的下一步」，
+ * 而不是把人打发去重装。
+ */
+class GrantErrorTest {
+
+    @Test
+    fun `清单没声明权限时报声明缺失`() {
+        val stderr = """
+            Exception occurred while executing 'grant':
+            java.lang.SecurityException: Package dev.loglens has not requested permission android.permission.READ_LOGS
+        """.trimIndent()
+        val text = ShellRunner.explainGrantError(255, stderr, "")
+        assertTrue(text, text.contains("没有在清单里声明"))
+    }
+
+    @Test
+    fun `签名级权限被收紧时提示换通道`() {
+        val stderr = "java.lang.SecurityException: Permission android.permission.READ_LOGS is not a changeable permission type"
+        val text = ShellRunner.explainGrantError(255, stderr, "")
+        assertTrue(text, text.contains("不接受 pm grant"))
+        assertTrue(text, text.contains("root 或 Shizuku"))
+    }
+
+    @Test
+    fun `MIUI 缺 GRANT_RUNTIME_PERMISSIONS 时提示开安全设置`() {
+        val stderr = "SecurityException: grantRuntimePermission: Neither user 2000 nor current process has android.permission.GRANT_RUNTIME_PERMISSIONS"
+        val text = ShellRunner.explainGrantError(255, stderr, "")
+        assertTrue(text, text.contains("USB 调试（安全设置）"))
+    }
+
+    @Test
+    fun `命令成功但权限没生效`() {
+        val text = ShellRunner.explainGrantError(0, "", "")
+        assertTrue(text, text.contains("没生效"))
+    }
+
+    @Test
+    fun `未知包名指出包名问题`() {
+        val text = ShellRunner.explainGrantError(255, "java.lang.IllegalArgumentException: Unknown package: dev.nope", "")
+        assertTrue(text, text.contains("找不到这个包名"))
+    }
+
+    @Test
+    fun `其它报错原样取首行`() {
+        val text = ShellRunner.explainGrantError(1, "  something weird happened  \nsecond line", "")
+        assertEquals("something weird happened", text)
+    }
+}

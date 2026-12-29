@@ -5,47 +5,174 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 /**
- * 以 Shizuku 提供的 shell 身份执行一次性命令。
+ * 以 Shizuku / root / 自授权 READ_LOGS 三种身份执行命令。
+ *
+ * 三条通道的取舍见 [Backend]。这里的探测逻辑按各家 root 实现的真实行为写过一遍：
+ * - Magisk：su 是 magisk 二进制的软链，走 socket 问 magiskd；v31.1 起**取消了授权弹窗**，
+ *   没预先授权就立即拒绝（v30.7 及更早才会弹窗等你点）。
+ * - KernelSU / APatch：su 由内核 hook `/system/bin/su`，**默认拒绝**，必须在管理器里授权，
+ *   未授权时 execve 直接返回 ENOENT（表现为「没有 su」）。
+ * 所以探测失败不能当终态缓存：用户去面具里点了允许，必须能马上重新测到。
  */
 object ShellRunner {
 
     data class Result(val code: Int, val stdout: String, val stderr: String)
+
+    /** 一次自授权的结果。detail 是给人看的原因，不是给程序判断用的 */
+    data class GrantReport(val ok: Boolean, val via: Backend, val detail: String)
 
     /** 读日志的权限通道。顺序即优先级，越靠前越独立于 Shizuku 存活 */
     enum class Backend { ROOT, SELF_GRANT, SHIZUKU, NONE }
 
     private const val PERM_READ_LOGS = "android.permission.READ_LOGS"
 
+    /** su 的候选位置：Magisk 在 /sbin 或 /debug_ramdisk（Android 11+），KernelSU/APatch 在 /system/bin，老 SuperSU 在 /system/xbin */
+    private val SU_CANDIDATES = arrayOf(
+        "su", "/system/bin/su", "/system/xbin/su", "/sbin/su",
+        "/debug_ramdisk/su", "/su/bin/su"
+    )
+
     @Volatile
     private var appCtx: android.content.Context? = null
 
+    /** 探测结果。null 表示还没测过；失败也会缓存，但 [resetProbes] 或超时后会重测 */
     @Volatile
     private var rootProbe: Boolean? = null
+
+    @Volatile
+    private var rootProbeAt: Long = 0L
+
+    /** 探测成功时实际能用的那个 su 路径 */
+    @Volatile
+    private var rootSuPath: String? = null
+
+    @Volatile
+    private var rootFlavorCache: String? = null
+
+    @Volatile
+    private var selfProbe: Boolean? = null
+
+    @Volatile
+    private var selfProbeAt: Long = 0L
 
     /** 由 Application 调用。没有 context 时一切判断都退回「只用 Shizuku」 */
     fun init(context: android.content.Context) {
         appCtx = context.applicationContext
     }
 
-    /** 本应用自己是否已拿到 READ_LOGS（用 Shizuku/root 跑过一次 `pm grant` 之后为 true） */
-    fun hasSelfReadLogs(): Boolean {
+    /** 清掉所有探测缓存：在用户去面具里授权、或在设置页点「重新检测」之后调用 */
+    fun resetProbes() {
+        rootProbe = null
+        rootProbeAt = 0L
+        rootSuPath = null
+        rootFlavorCache = null
+        selfProbe = null
+        selfProbeAt = 0L
+    }
+
+    /** 本包是否声明并拿到了 READ_LOGS（权限层面，不代表真的读得到，见 [hasSelfReadLogs]） */
+    private fun permissionGranted(): Boolean {
         val c = appCtx ?: return false
         return runCatching {
             c.checkSelfPermission(PERM_READ_LOGS) == android.content.pm.PackageManager.PERMISSION_GRANTED
         }.getOrDefault(false)
     }
 
-    /** 设备是否给了 root（su 可用且真能取到 uid=0）。探测一次就缓存 */
-    fun rootAvailable(): Boolean {
-        rootProbe?.let { return it }
-        val ok = runCatching {
-            val p = ProcessBuilder("su", "-c", "id").redirectErrorStream(true).start()
-            val text = p.inputStream.bufferedReader().readText()
-            p.waitFor()
-            text.contains("uid=0")
-        }.getOrDefault(false)
-        rootProbe = ok
+    /**
+     * 自授权通道是否**真能用**。
+     *
+     * 只查 `checkSelfPermission` 不够：不少 ROM（Flyme、部分 MIUI/ColorOS）会把权限记成 granted，
+     * 但 logcat 照样被 logd 拒绝，采集会静默收不到任何行。所以这里再拿 `logcat -d` 探一次：
+     * 退出码 0 且 stderr 里没有 denied/permission 才算通过。
+     */
+    fun hasSelfReadLogs(): Boolean {
+        if (!permissionGranted()) return false
+        selfProbe?.let {
+            if (it) return true
+            // 探针失败 30 秒内不重复跑：一次 logcat 探测要半秒到 6 秒，别在界面上反复触发
+            if (System.currentTimeMillis() - selfProbeAt < 30_000L) return false
+        }
+        val r = runProcess(listOf("sh", "-c", "logcat -d -b main -t 1"), 6_000)
+        val denied = r.stderr.lowercase().let {
+            it.contains("denied") || it.contains("not allowed") || it.contains("permission")
+        }
+        val ok = r.code == 0 && !denied
+        selfProbe = ok
+        selfProbeAt = System.currentTimeMillis()
         return ok
+    }
+
+    /**
+     * 设备是否真给了 root：su 能起来且 `id` 输出 uid=0。
+     *
+     * 失败缓存 60 秒后自动重测——面具里刚点完「允许」不该还要重启 App 才认。
+     * 每次探测都带超时：Magisk v30.7 及更早会弹授权框，用户不点就一直等。
+     */
+    fun rootAvailable(): Boolean {
+        rootProbe?.let {
+            val stale = System.currentTimeMillis() - rootProbeAt > 60_000L
+            if (!it && stale) {
+                // 落到下面重测
+            } else {
+                return it
+            }
+        }
+        for (path in SU_CANDIDATES) {
+            val r = runSu(path, "id", 8_000)
+            if (r.code == 0 && r.stdout.contains("uid=0")) {
+                rootProbe = true
+                rootProbeAt = System.currentTimeMillis()
+                rootSuPath = path
+                return true
+            }
+            // 有的 su 会在 stderr 打授权被拒，stdout 空；继续试下一个路径
+        }
+        rootProbe = false
+        rootProbeAt = System.currentTimeMillis()
+        rootSuPath = null
+        return false
+    }
+
+    /**
+     * 识别 root 实现与版本，例如 `Magisk 31.1` / `KernelSU` / `APatch`。
+     * `su -v` 是各家都认的版本查询：Magisk 输出形如 `31.1:MAGISKSU`。
+     */
+    fun rootFlavor(): String? {
+        rootFlavorCache?.let { return it }
+        val su = rootSuPath ?: return null
+        val r = runProcess(listOf(su, "-v"), 6_000)
+        val text = (r.stdout + "\n" + r.stderr).trim()
+        if (text.isEmpty()) return null
+        val first = text.lineSequence().firstOrNull { it.isNotBlank() }?.trim() ?: return null
+        val flavor = when {
+            first.contains("MAGISKSU", true) -> "Magisk " + first.substringBefore(':').trim()
+            first.contains("KernelSU", true) -> "KernelSU"
+            first.contains("APatch", true) -> "APatch"
+            first.contains("SuperSU", true) -> "SuperSU"
+            else -> first.take(24)
+        }.trim()
+        rootFlavorCache = flavor
+        return flavor
+    }
+
+    /** 探测失败时给人看的下一步：不同面具的授权方式差得很远，不能只说「没有 root」 */
+    fun rootHint(): String {
+        if (rootAvailable()) return ""
+        val flavor = rootFlavor()
+        return when {
+            flavor != null && flavor.startsWith("Magisk") -> {
+                val v = flavor.removePrefix("Magisk").trim().substringBefore('.').toIntOrNull()
+                if (v != null && v >= 31) {
+                    "Magisk $v 起取消了 root 授权弹窗，请在 Magisk 的「超级用户」里先给 LogLens 授权，再回来点重新检测"
+                } else {
+                    "Magisk 会弹授权框，请在弹窗里选「允许」；没弹出来就去 Magisk 的「超级用户」里手动授权"
+                }
+            }
+            flavor != null && (flavor.startsWith("KernelSU") || flavor.startsWith("APatch")) ->
+                "KernelSU / APatch 默认拒绝 root 请求，请先在管理器里给 LogLens 打开 root"
+            else ->
+                "没探测到可用的 su。装了 Magisk / KernelSU / APatch 的话，先去管理器里给 LogLens 授权；没装的话这条通道用不上，走自授权或 Shizuku 即可"
+        }
     }
 
     /**
@@ -56,7 +183,6 @@ object ShellRunner {
      * 之后即使 Shizuku 不在，普通 app 进程也能自己读 logcat。
      */
     fun backend(): Backend = when {
-        // root 下即便没有 READ_LOGS 也能抓，排最前
         rootAvailable() -> Backend.ROOT
         hasSelfReadLogs() -> Backend.SELF_GRANT
         ShizukuHelper.isPermissionGranted() -> Backend.SHIZUKU
@@ -64,7 +190,7 @@ object ShellRunner {
     }
 
     fun backendLabel(): String = when (backend()) {
-        Backend.ROOT -> "root"
+        Backend.ROOT -> rootFlavor()?.let { "root（$it）" } ?: "root"
         Backend.SELF_GRANT -> "自授权 READ_LOGS"
         Backend.SHIZUKU -> "Shizuku"
         Backend.NONE -> "未授权"
@@ -74,18 +200,63 @@ object ShellRunner {
     fun canRunLocally(): Boolean = rootAvailable() || hasSelfReadLogs()
 
     /**
-     * 借一次 Shizuku（或 root）把 READ_LOGS 永久授给本包。
+     * 把 READ_LOGS 永久授给本包：先试 root，再试 Shizuku 的 shell 身份。
      *
-     * 幂等：已授予直接返回 true。`pm grant` 对 development 权限有效，
-     * Android 13+ 首次实际读日志时系统还会弹一次「允许访问所有设备日志」，
-     * 同意之后就不再问。
+     * 前提（缺一不可，网上踩坑都踩在这三条）：
+     * 1. AndroidManifest 里必须声明 `<uses-permission android:name="android.permission.READ_LOGS">`，
+     *    否则 `pm grant` 直接报 `Package ... has not requested permission`；
+     * 2. `targetSdkVersion >= 21`；
+     * 3. MIUI 一类 ROM 还要求打开「USB 调试（安全设置）」，否则 shell 没有 GRANT_RUNTIME_PERMISSIONS。
+     *
+     * 授予成功后系统层面立刻生效（`checkSelfPermission` 直接变 true），不需要重启进程；
+     * 但我们自己的 `hasSelfReadLogs()` 还会再跑一次 logcat 探针，避免「记成有权限但读不到」。
      */
-    fun selfGrantReadLogs(packageName: String): Boolean {
-        if (hasSelfReadLogs()) return true
-        val cmd = "pm grant '$packageName' $PERM_READ_LOGS"
-        if (rootAvailable()) localExec("su -c \"$cmd\"", 15_000)
-        shizukuExec(cmd, 15_000)
-        return hasSelfReadLogs()
+    fun selfGrantReadLogs(packageName: String): GrantReport {
+        if (hasSelfReadLogs()) return GrantReport(true, backend(), "已经是自授权状态")
+        resetProbes()
+        val cmd = "pm grant $packageName $PERM_READ_LOGS"
+        var last: Result? = null
+        var via = Backend.NONE
+
+        if (rootAvailable()) {
+            via = Backend.ROOT
+            last = runSu(rootSuPath ?: "su", cmd, 20_000)
+            if (hasSelfReadLogs()) return GrantReport(true, via, "已通过 root 授予")
+        }
+        if (ShizukuHelper.isPermissionGranted()) {
+            via = Backend.SHIZUKU
+            last = shizukuExec(cmd, 20_000)
+            if (hasSelfReadLogs()) return GrantReport(true, via, "已通过 Shizuku 授予")
+        }
+        val detail = last?.let { explainGrantError(it.code, it.stderr, it.stdout) }
+            ?: "没有可用的提权通道（既没有 root，也没有连上 Shizuku）"
+        return GrantReport(false, via, detail)
+    }
+
+    /**
+     * 把 `pm grant` 的报错翻译成人话。纯字符串处理，单独抽出来是为了能单测——
+     * 这几句报错是网上所有踩坑帖的公共部分，写死在这里比散落在 UI 里强。
+     */
+    internal fun explainGrantError(code: Int, stderr: String, stdout: String): String {
+        val text = (stderr + "\n" + stdout).trim()
+        val low = text.lowercase()
+        return when {
+            low.contains("has not requested permission") ->
+                "这个 APK 没有在清单里声明 READ_LOGS，系统拒绝授予（换用 1.3.0 及以后的包）"
+            low.contains("not a changeable permission type") ->
+                "这台 ROM 不接受 pm grant 授予 READ_LOGS（权限被收紧），改用 root 或 Shizuku 通道"
+            low.contains("grant_runtime_permissions") ->
+                "系统禁止 shell 改权限：MIUI 一类 ROM 需要打开开发者选项里的「USB 调试（安全设置）」"
+            low.contains("unknown package") || low.contains("does not exist") ->
+                "找不到这个包名，检查是不是装成了别的包"
+            low.contains("operation not allowed") -> "系统拒绝了这次授权：${
+                text.lineSequence().firstOrNull { it.isNotBlank() }?.trim()?.take(120).orEmpty()
+            }"
+            text.isNotEmpty() -> text.lineSequence().firstOrNull { it.isNotBlank() }?.trim()?.take(160)
+                ?: "授权命令没有返回内容"
+            code == 0 -> "命令执行成功，但权限没生效（ROM 可能把权限记成了假 granted）"
+            else -> "授权命令退出码 $code，没有输出"
+        }
     }
 
     /**
@@ -106,23 +277,29 @@ object ShellRunner {
      * 调用方仍需保证命令自身不以换行结尾、不中途 `exit`。
      */
     fun exec(command: String, timeoutMs: Long = 12_000L): Result {
-        if (canRunLocally()) return localExec(command, timeoutMs)
+        if (rootAvailable()) return runSu(rootSuPath ?: "su", command, timeoutMs)
+        if (hasSelfReadLogs()) return runProcess(listOf("sh", "-c", command), timeoutMs)
         return shizukuExec(command, timeoutMs)
     }
 
+    /** 本地普通 shell（非 root）：只在已有 READ_LOGS 时可用 */
+    private fun localExec(command: String, timeoutMs: Long): Result =
+        runProcess(listOf("sh", "-c", command), timeoutMs)
+
     /**
-     * 本地执行：走本进程自己的 shell（root 或已自授 READ_LOGS 时可用）。
-     * 不需要 Shizuku 那套「尾部 sleep 保活」的补丁，短命令直接读。
+     * 以 root 跑一条命令。
+     *
+     * 只用 `su -c <整条命令>` 一种形式：`-c` 后面的字符串会被 su 原样交给 sh 执行，
+     * 所以这里**不自己拼引号**（拼了反而会被 su 二次解析吃掉）。各实现都支持这种写法：
+     * Magisk `su -c id`、KernelSU / APatch 同形。
      */
-    private fun localExec(command: String, timeoutMs: Long): Result {
-        val process = runCatching {
-            if (command.startsWith("su -c ")) {
-                // root 通道：交给 su 再套一层 sh
-                ProcessBuilder("su", "-c", command.removePrefix("su -c ").trim('"')).start()
-            } else {
-                ProcessBuilder("sh", "-c", command).start()
-            }
-        }.getOrNull() ?: return Result(-1, "", "本地 shell 启动失败")
+    private fun runSu(suPath: String, command: String, timeoutMs: Long): Result =
+        runProcess(listOf(suPath, "-c", command), timeoutMs)
+
+    /** 拉进程 + 双线程读流 + 超时兜底。所有通道共用这一段，避免三份不一致的读流代码 */
+    private fun runProcess(argv: List<String>, timeoutMs: Long): Result {
+        val process = runCatching { ProcessBuilder(argv).start() }.getOrNull()
+            ?: return Result(-1, "", "启动失败：${argv.firstOrNull()}")
 
         val out = StringBuilder()
         val err = StringBuilder()
@@ -225,11 +402,22 @@ object ShellRunner {
      * Shizuku 存活，Shizuku 被系统杀掉后采集仍能继续；否则退回 Shizuku。
      */
     fun spawn(args: Array<String>): Process? {
-        if (canRunLocally()) {
+        // root 通道必须把命令再交给 su 跑一次：直接本进程 exec logcat 依然是普通 uid，
+        // 除了本应用自己的日志什么都看不到。这里把 argv 原样拼成一行送给 su -c。
+        if (rootAvailable()) {
+            val line = args.joinToString(" ") { quote(it) }
+            runCatching { ProcessBuilder(rootSuPath ?: "su", "-c", line).start() }
+                .getOrNull()?.let { return it }
+        }
+        if (hasSelfReadLogs()) {
             runCatching { ProcessBuilder(*args).start() }.getOrNull()?.let { return it }
         }
         return ShizukuProcess.newProcess(args, null, null)
     }
+
+    /** sh 单引号转义：logcat 的参数里只会出现逗号、等号、冒号、包名，包一层单引号足够 */
+    private fun quote(s: String): String =
+        if (s.isNotEmpty() && s.all { it.isLetterOrDigit() || it in "-_.,:=/+@%" }) s else "'" + s.replace("'", "'\\''") + "'"
 
     /** 解析 `pm list packages -U` 得到 包名 -> uid */
     fun listPackageUids(): Map<String, Int> {

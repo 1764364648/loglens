@@ -8,6 +8,17 @@
         tools:ignore="QueryAllPackagesPermission" />
 
     <!--
+      READ_LOGS：signature|privileged|development 级，安装时不会授予，也不会被 Play 认可，
+      但**必须声明**——`pm grant` 只认应用清单里 request 过的权限，没声明就报
+      「Package ... has not requested permission」。声明之后，借 root 或 Shizuku 的 shell 身份
+      跑一次 `pm grant <包名> android.permission.READ_LOGS`，本包就永久持有它，
+      此后采集不再依赖 Shizuku 存活。不授权也不影响其它通道。
+    -->
+    <uses-permission
+        android:name="android.permission.READ_LOGS"
+        tools:ignore="ProtectedPermissions" />
+
+    <!--
       ANR 归因（ApplicationExitInfo.getAnrInfo，API 37）：
       读**别的包**的退出记录需要 DUMP 或「使用情况访问」权限。本应用是普通 uid，
       默认走 Shizuku 的 shell 通道读；这条权限只是给用户在系统设置里手动授予后，

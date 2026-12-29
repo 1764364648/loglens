@@ -6,6 +6,13 @@
 
 ### 用户能感知
 
+- 修：**自授权 READ_LOGS 之前根本授不上**。上一版只在代码里调 `pm grant`，清单里却没声明 `READ_LOGS`，系统必然回一句 `Package ... has not requested permission android.permission.READ_LOGS`，等于这条通道一直是死的。现在清单里补上了声明（`tools:ignore="ProtectedPermissions"`，安装时不会授予，只为了让 `pm grant` 认得出这是本包 request 过的权限）；授权失败也不再只回一句「没成功」，而是把系统原文翻成人话：清单没声明 / 这台 ROM 不接受 pm grant / MIUI 缺「USB 调试（安全设置）」/ 找不到包名 / 命令成功但权限没生效。
+- 修：**授权只校验「权限记成 granted」，不看真能不能读**。Flyme、部分 MIUI/ColorOS 会把权限记成 granted，但 logcat 照样被 logd 拒绝，于是界面显示「已自授权」，采集却一行也收不到。现在拿到权限后还会真跑一次 `logcat -d -b main -t 1`，退出码 0 且 stderr 里没有 denied/permission 才算这一级可用。
+- 修：**面具（Magisk / KernelSU / APatch）适配**。原来只 `su -c id` 试一次 PATH 里的 `su`，失败就把结果永久缓存——用户在面具里点完「允许」还得重启 App 才认。现在：按 `su`、`/system/bin/su`、`/system/xbin/su`、`/sbin/su`、`/debug_ramdisk/su`、`/su/bin/su` 依次试；探测带 8 秒超时（Magisk v30.7 及更早会弹授权框，不点会一直等）；失败缓存 60 秒后自动重测，设置页另有「重新检测」按钮，清完缓存立刻重探。
+- 新增：设置页直接写出**你装的是哪个面具、什么版本**（`su -v` 识别，Magisk 输出形如 `31.1:MAGISKSU`），并按实现给对应的下一步。**Magisk v31.1 起取消了 root 授权弹窗**——没预先授权就立即拒绝，所以提示改成「先去 Magisk 的超级用户里给 LogLens 授权」；v30.7 及更早才会弹框。KernelSU / APatch 默认拒绝，未授权时 execve 直接 ENOENT（表现为「没有 su」），提示改成「先去管理器里打开 root」。
+- 修：**root 通道下采集会一行都收不到**。以前 root 后端只是把 `logcat` 直接在本进程 `ProcessBuilder` 起来，跑的仍是普通 app uid，除了自己的日志什么也读不到；现在 root 通道会把整条命令交给 `su -c` 执行。
+- 修：`su -c` 的参数拼接。以前是把 `su -c "..."` 拼成一个字符串再由内部 `removePrefix` + `trim('"')` 拆回来，命令里一旦出现引号就会错；现在改成显式 `ProcessBuilder(su, "-c", 整条命令)`，不再自己加引号、也不再猜。
+
 - 不用 Shizuku 也能抓日志了：新增「自授权 READ_LOGS」通道，一次性跑 `pm grant <包名> android.permission.READ_LOGS` 之后，抓日志走普通的 `ProcessBuilder` 直接读，Shizuku 挂着还是关掉都不影响采集。读取通道按四级自动选：root → 自授权 → Shizuku → 没有可用通道（设置页新卡片「读取通道与符号化」会把当前实际走的是哪一级写出来，SHIZUKU/NONE 时还带一个「自授权」按钮）。以前 Shizuku 一断（无线调试掉线、重启后服务没起来）采集就全停，现在只要自授权过一次，日志照样在跑。
 - 崩溃堆栈能还原成源码了。设置页可导入 R8/ProGuard 的 `mapping.txt`（单文件）与 native 符号（单个 `.so` 或 Google Play 导出的 `symbols.zip`，zip 里的 `.so` 全部展开），之后 AI 分析、导出、分享出去的文本里，`at a.b.c.a(SourceFile:4)` 会变成 `at com.foo.Bar.run(Bar.kt:12)`，tombstone 的 `#00 pc 0000000000014560 libfoo.so` 会补上「→ Renderer::Run()」。行号按 R8 的区间子块换算（含内联），没有子块的普通方法用成员行自带的 `12:12` 直取；区间外的地址不硬认，宁可留 `libfoo.so+0x14560`。以前 release 包崩出来的堆栈全是 a/b/c，等于没法看。
 - 点任意一行能问「这一行是什么意思」：行操作菜单里多了这一项，弹窗给三段——这是什么、常见原因、先查这里，底部附原文 240 字。内置 14 条规则（FATAL EXCEPTION / native 信号 / ANR / NPE / OOM / UnsatisfiedLinkError / ClassNotFound / 主线程网络 / SQLite / TransactionTooLarge / 权限被拒 / FileNotFound / binder died / 137 被杀）。认不出的 E 行会明确写「普通错误日志（不是崩溃）」——级别 E 只代表组件报了错，进程还活着，不构成崩溃。

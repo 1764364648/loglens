@@ -42,8 +42,11 @@ class LogApp : Application() {
         Thread {
             runCatching {
                 if (!ShellRunner.hasSelfReadLogs()) {
-                    val ok = ShellRunner.selfGrantReadLogs(packageName)
-                    SelfLog.i("perm", "READ_LOGS 自授权：" + if (ok) "成功" else "未成功（仍走 Shizuku）")
+                    val report = ShellRunner.selfGrantReadLogs(packageName)
+                    SelfLog.i(
+                        "perm",
+                        "READ_LOGS 自授权：" + if (report.ok) "成功（经 ${report.via}）" else "未成功：" + report.detail
+                    )
                 }
             }
         }.apply { isDaemon = true; name = "self-grant" }.start()
