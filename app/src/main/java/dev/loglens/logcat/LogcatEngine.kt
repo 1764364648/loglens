@@ -87,6 +87,23 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
     @Volatile
     private var pidSet: Set<Int> = emptySet()
 
+    /** liblog 直读的句柄；0 表示当前没走这条通道 */
+    @Volatile
+    private var nativeHandle: Long = 0L
+
+    /**
+     * 直读一旦被证明不可用（符号缺失、ROM 拒绝、读中途报错），本次进程内就不再重试，
+     * 免得每次看门狗重启都白试一遍。
+     */
+    @Volatile
+    private var nativeDisabled: Boolean = false
+
+    /** 直读用的直接缓冲：每条 log_msg 解码后写进来，一批一次 JNI */
+    private val nativeBuf: java.nio.ByteBuffer by lazy {
+        java.nio.ByteBuffer.allocateDirect(256 * 1024)
+            .also { it.order(java.nio.ByteOrder.LITTLE_ENDIAN) }
+    }
+
     @Volatile
     private var stderrTail: String = ""
 
@@ -356,6 +373,17 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
 
     /** 拉起 logcat 进程及其读线程。返回 false 表示彻底失败。 */
     private fun spawn(gen: Int): Boolean {
+        // 只有「本进程自己就有 READ_LOGS 权限位」时直读才成立；有 root / Shizuku 时，
+        // 它们那条路本来就不弹系统授权窗，没必要为直读把窗弹出来。
+        if (!nativeDisabled) {
+            val direct = ShellRunner.readLogsGranted() &&
+                !ShellRunner.rootAvailable() && !ShellRunner.shizukuReady() &&
+                LiblogReader.probe()
+            if (direct) {
+                if (spawnNative(gen)) return true
+                diag("liblog 直读打不开，改用 logcat 子进程")
+            }
+        }
         val mySpawn = spawnToken.incrementAndGet()
         runCatching { process?.destroy() }
         process = null
@@ -422,6 +450,148 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
         if (includeEvents && !globalMode) spawnEvents(gen)
 
         return true
+    }
+
+    /** 用 logd 的二进制读接口直读：省掉 logcat 子进程与文本格式化两层 */
+    private fun spawnNative(gen: Int): Boolean {
+        var mask = 0
+        if (globalMode) {
+            mask = (1 shl 0) or (1 shl 3) or (1 shl 4)
+        } else {
+            val sel = LogBuffer.mainSources(buffers)
+            for (b in LogBuffer.entries) {
+                if (!sel.contains(b.id)) continue
+                mask = mask or when (b) {
+                    LogBuffer.MAIN -> 1 shl 0
+                    LogBuffer.RADIO -> 1 shl 1
+                    LogBuffer.SYSTEM -> 1 shl 3
+                    LogBuffer.CRASH -> 1 shl 4
+                    LogBuffer.KERNEL -> 1 shl 5
+                    LogBuffer.EVENTS -> 0
+                }
+            }
+            if (mask == 0) mask = 1 shl 0
+        }
+        val handle = LiblogReader.open(mask, 0)
+        if (handle == 0L) return false
+        nativeHandle = handle
+        lastDataAt = System.currentTimeMillis()
+        listener.onStarted(
+            when {
+                globalMode -> "GLOBAL"
+                serverUidFilter -> "UID"
+                else -> "PID"
+            },
+            "liblog 直读 -b ${if (globalMode) "main,system,crash" else LogBuffer.mainSources(buffers)}"
+        )
+        diag("已改用 liblog 直读：跳过 logcat 子进程与 threadtime 文本格式化")
+        outThread = Thread({ readNative(gen, handle) }, "loglib-reader").apply {
+            isDaemon = true
+            start()
+        }
+        if (includeEvents && !globalMode) spawnEvents(gen)
+        return true
+    }
+
+    private fun readNative(gen: Int, handle: Long) {
+        val buf = nativeBuf
+        try {
+            while (true) {
+                if (!running.get() || generation != gen) break
+                val n = LiblogReader.readBatch(handle, buf)
+                if (n == 0) {
+                    // logd 暂时没有新条目：短睡等下一轮，别空转烧 CPU
+                    Thread.sleep(15)
+                    continue
+                }
+                if (n < 0) {
+                    if (!running.get() || generation != gen) break
+                    diag("liblog 直读中断（code=$n），改用 logcat 子进程继续")
+                    break
+                }
+                lastDataAt = System.currentTimeMillis()
+                LiblogReader.decode(buf, n) { prio, pid, tid, nanos, tag, msg ->
+                    emitNative(prio, pid, tid, nanos, tag, msg)
+                }
+            }
+        } catch (t: Throwable) {
+            if (running.get() && generation == gen) {
+                diag("liblog 直读异常：${t.message ?: t.javaClass.simpleName}，改用 logcat 子进程")
+            }
+        }
+        // 走到这里说明直读这条通道不行了：关句柄、标记不再试，并立刻把 logcat 拉起来
+        runCatching { LiblogReader.close(handle) }
+        nativeHandle = 0L
+        if (running.get() && generation == gen) {
+            nativeDisabled = true
+            spawn(gen)
+        }
+    }
+
+    private fun emitNative(prio: Int, pid: Int, tid: Int, nanos: Long, tag: String, msg: String) {
+        scanned.incrementAndGet()
+        val acceptAll = globalMode || (serverUidFilter && pidSet.isEmpty())
+        if (!acceptAll && pid > 0 && !pidSet.contains(pid)) return
+
+        val level = when (prio) {
+            2 -> LogLevel.VERBOSE
+            3 -> LogLevel.DEBUG
+            4 -> LogLevel.INFO
+            5 -> LogLevel.WARN
+            6 -> LogLevel.ERROR
+            7 -> LogLevel.FATAL
+            else -> LogLevel.DEBUG
+        }
+        val time = EpochClock.format(nanos)
+
+        // logd 里一行正文可能带换行（native crash / ANR 现场）：按文本路径的习惯拆成续行，
+        // 不然一条会在列表里撑出多行，折叠与跳过逻辑都对不上
+        val nl = msg.indexOf('\n')
+        if (nl < 0) {
+            emit(
+                LogEntry(
+                    id = AppGraph.logs.nextId(),
+                    time = time,
+                    pid = pid,
+                    tid = tid,
+                    level = level,
+                    tag = tag,
+                    message = msg,
+                    isCrash = LogcatParser.isCrash(level, msg)
+                )
+            )
+            return
+        }
+        msg.split('\n').forEachIndexed { idx, line ->
+            if (idx == 0) {
+                emit(
+                    LogEntry(
+                        id = AppGraph.logs.nextId(),
+                        time = time,
+                        pid = pid,
+                        tid = tid,
+                        level = level,
+                        tag = tag,
+                        message = line,
+                        isCrash = LogcatParser.isCrash(level, line)
+                    )
+                )
+            } else {
+                emit(
+                    LogEntry(
+                        id = AppGraph.logs.nextId(),
+                        time = time,
+                        pid = 0,
+                        tid = 0,
+                        level = LogLevel.RAW,
+                        tag = tag,
+                        message = line,
+                        isCrash = LogcatParser.isCrash(line),
+                        isContinuation = true
+                    )
+                )
+            }
+        }
     }
 
     /** events buffer 单独一条流：只保留 payload 里出现目标包名的事件（am_proc_start / wm_* 等） */
@@ -643,6 +813,9 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
         process = null
         runCatching { eventProcess?.destroy() }
         eventProcess = null
+        val nh = nativeHandle
+        nativeHandle = 0L
+        if (nh != 0L) runCatching { LiblogReader.close(nh) }
         runCatching { pidThread?.interrupt() }
         runCatching { watchThread?.interrupt() }
         pidThread = null

@@ -18,3 +18,9 @@
     public static *** i(...);
     public static boolean isLoggable(java.lang.String, int);
 }
+
+# liblog 直读：native 方法名就是 JNI 符号名，被 R8 改名后符号对不上，
+# probe() 会一直返回 false，整条直读通道静默失效
+-keepclasseswithmembernames class dev.loglens.logcat.LiblogReader {
+    native <methods>;
+}
