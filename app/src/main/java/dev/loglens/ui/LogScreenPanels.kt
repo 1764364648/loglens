@@ -11,8 +11,6 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.ui.platform.LocalContext
 import dev.loglens.data.IssueHit
 import dev.loglens.data.IssueRules
-import dev.loglens.data.OfflineImport
-import dev.loglens.data.OfflineLog
 import dev.loglens.service.OverlayLogService
 import dev.loglens.util.LogFiles
 import dev.loglens.util.SnapshotImage
@@ -192,29 +190,7 @@ internal fun LogDialogs(
     if (ui.filesOpen) {
         LogFilesDialog(
             items = ui.fileItems,
-            onOpen = { item ->
-                // 直接回放：以前点历史文件交给系统 ACTION_VIEW，会弹「打开方式」把日志踢出 App。
-                // 这里内部解析后进离线视图，过滤与搜索照常可用。
-                Thread {
-                    val parsed = runCatching {
-                        item.file.bufferedReader().use { OfflineImport.parse(it) }
-                    }.getOrDefault(emptyList())
-                    Handler(Looper.getMainLooper()).post {
-                        if (parsed.isEmpty()) {
-                            Toast.makeText(context, "读不出内容，确认是 logcat 文本", Toast.LENGTH_SHORT)
-                                .show()
-                        } else {
-                            OfflineLog.load(parsed, item.name)
-                            ui.filesOpen = false
-                            Toast.makeText(
-                                context,
-                                "已回放 ${item.name}（${parsed.size} 行）",
-                                Toast.LENGTH_SHORT
-                            ).show()
-                        }
-                    }
-                }.start()
-            },
+            onOpen = { item -> runCatching { LogFiles.open(context, item) } },
             onShare = { item -> runCatching { LogFiles.share(context, item) } },
             onDelete = { item ->
                 scope.launch {

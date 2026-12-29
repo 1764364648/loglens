@@ -11,8 +11,6 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.ui.platform.LocalContext
 import dev.loglens.data.IssueHit
 import dev.loglens.data.IssueRules
-import dev.loglens.data.OfflineImport
-import dev.loglens.data.OfflineLog
 import dev.loglens.service.OverlayLogService
 import dev.loglens.util.LogFiles
 import dev.loglens.util.SnapshotImage

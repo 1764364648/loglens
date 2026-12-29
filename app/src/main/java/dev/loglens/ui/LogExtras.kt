@@ -176,7 +176,6 @@ fun ToolsBar(
     onOpenIssues: () -> Unit = {},
     onOpenOverlay: () -> Unit = {},
     overlayOn: Boolean = false,
-    onOpenFile: () -> Unit = {},
     onOpenHistory: () -> Unit = {},
     onSnapshot: () -> Unit = {},
     onOpenBuffers: () -> Unit = {},
@@ -313,13 +312,6 @@ fun ToolsBar(
                 selectedContainerColor = colors.primary.copy(alpha = 0.16f),
                 selectedLabelColor = colors.primary
             )
-        )
-
-        FilterChip(
-            selected = false,
-            onClick = onOpenFile,
-            label = { Text("打开日志文件", style = MaterialTheme.typography.labelMedium) },
-            colors = FilterChipDefaults.filterChipColors(labelColor = colors.onSurfaceVariant)
         )
 
         FilterChip(
@@ -863,47 +855,6 @@ fun IssueDialog(
 }
 
 
-/** 顶部提示条：当前看的是导入的离线文件而不是实时流 */
-@Composable
-fun OfflineSourceBar(
-    name: String,
-    count: Int,
-    onClose: () -> Unit
-) {
-    val colors = MaterialTheme.colorScheme
-    val palette = LocalLogPalette.current
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 6.dp)
-            .clip(RoundedCornerShape(10.dp))
-            .background(palette.warn.copy(alpha = 0.12f))
-            .padding(horizontal = 10.dp, vertical = 7.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Box(
-            Modifier
-                .size(6.dp)
-                .clip(CircleShape)
-                .background(palette.warn)
-        )
-        Spacer(Modifier.width(8.dp))
-        Column(Modifier.weight(1f)) {
-            Text("离线日志", style = MaterialTheme.typography.labelMedium, color = palette.warn)
-            Text(
-                "$name · ${count} 行",
-                style = MaterialTheme.typography.labelSmall,
-                color = colors.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-        TextButton(onClick = onClose) {
-            Text("回到实时", style = MaterialTheme.typography.labelMedium)
-        }
-    }
-}
-
 
 /** 历史文件面板：录制落盘与导出过的都在这里，能看能发能删 */
 @Composable
@@ -978,6 +929,7 @@ fun LogFilesDialog(
         }
     )
 }
+
 
 /** 缓冲区选择：main/system/crash/events/radio/kernel，改完重启抓取生效 */
 @Composable

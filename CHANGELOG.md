@@ -6,6 +6,8 @@
 
 ### 用户能感知
 
+- 删掉「导入日志文件（不用 Shizuku）」这条离线通路。它只在 Shizuku 没跑或没授权时才露头，正常装了 Shizuku 根本看不到；库里为它留着 211 行解析器、一个离线视图单例、一条来源提示条和两个入口。现在一并清掉：首页那个按钮、工具条里的「打开日志文件」、离线来源条、`OfflineImport` / `OfflineLog`。记录落盘的历史文件面板还在，点文件名改用系统查看器打开。
+
 - 修：1.2.10 里点「AI」或设置页的「AI 日志分析」直接闪退。原因是那一版直接用了 Miuix 0.9.2 自带的 `WindowDialog`，它内部（`DialogContentLayout.kt:184`）硬性要求 `LocalNavigationEventDispatcherOwner`——导航事件库分发返回手势用的 CompositionLocal。LogLens 是单 Activity、没接导航，这个 provider 是空的，弹窗刚组合出来就抛 `IllegalStateException: No NavigationEventDispatcher was provided via LocalNavigationEventDispatcherOwner`。现在由 `LogLensTheme` 用官方 helper `rememberNavigationEventDispatcherOwner(true, null)` 建一个根分发器并下发，WindowDialog 的返回手势有了依托；弹窗仍然是 Miuix 原生那套（大圆角浮层、标题 + 摘要 + 正文、底部按键行）。
 
 - 日志页多选时那条底栏（复制 N / 分享 N / AI / 全选 / 退出）也换成 Miuix 的底栏，底色改用 Miuix 的 surface，不再是 M3 的 `BottomAppBar` + `surfaceVariant`。

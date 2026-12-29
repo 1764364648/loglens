@@ -350,7 +350,7 @@ object QuerySyntax {
  */
 object LogTime {
 
-    // 年份可选：本 App 给 logcat 行补过年份（跨年日志会带 yyyy-），离线导入也可能带；
+    // 年份可选：本 App 给 logcat 行补过年份（跨年日志会带 yyyy-），手工整理的日志也可能带；
     // 不解析年份会把去年 12 月的日志当成今年 12 月（age: 会把未来时间判成「刚刚」）
     private val full = Regex("""(?:(\d{4})-)?(\d{2})-(\d{2})\s+(\d{2}):(\d{2}):(\d{2})\.(\d{1,3})""")
     private val short = Regex("""(\d{2}):(\d{2}):(\d{2})\.(\d{1,3})""")

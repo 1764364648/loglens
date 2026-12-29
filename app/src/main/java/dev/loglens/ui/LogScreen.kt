@@ -3,16 +3,10 @@ package dev.loglens.ui
 import android.widget.Toast
 import android.content.Intent
 import android.net.Uri
-import android.os.Handler
-import android.os.Looper
 import android.provider.Settings
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.ui.platform.LocalContext
 import dev.loglens.data.IssueHit
 import dev.loglens.data.IssueRules
-import dev.loglens.data.OfflineImport
-import dev.loglens.data.OfflineLog
 import dev.loglens.service.OverlayLogService
 import dev.loglens.util.LogFiles
 import dev.loglens.util.SnapshotImage
@@ -142,8 +136,8 @@ internal object Bookmarks {
     private val keys = HashSet<String>()
 
     /**
-     * 用内容签名做键，不用裸 id：离线导入的日志 id 从 1 起，和实时缓冲的 id 完全重合，
-     * 拿 id 当键会把「离线第 3 条」和「实时第 3 条」当成同一条，收藏互相串。
+     * 用内容签名做键，不用裸 id：重启抓取后缓冲 id 会从 1 重新计数，
+     * 拿 id 当键会把新旧两批里「第 3 条」当成同一条，收藏互相串。
      */
     private fun keyOf(e: LogEntry): String =
         "${e.time}|${e.pid}|${e.tid}|${e.level.letter}|${e.tag}|${e.message}"
@@ -287,43 +281,12 @@ fun LogScreen(
     targetPkg: String,
     state: CaptureController.State,
     onBack: () -> Unit,
-    // 从首页「导入日志文件」进来时，进页就弹文件选择器（不需要 Shizuku，纯离线看别人发来的 log）
-    startWithImport: Boolean = false,
     // 仓库与进程名表从外面注入：默认取 AppGraph 里的全局实例，测试可以换成干净的替身
     logs: LogRepository = AppGraph.logs,
     procs: ProcNames = AppGraph.procs
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-
-    // 离线日志：选一个 txt 就能当实时缓冲来看
-    val openDoc = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) {
-            val name = uri.lastPathSegment?.substringAfterLast('/') ?: "导入的日志"
-            Thread {
-                val parsed = runCatching {
-                    context.contentResolver.openInputStream(uri)?.bufferedReader()
-                        ?.use { OfflineImport.parse(it) }
-                }.getOrNull() ?: emptyList()
-                Handler(Looper.getMainLooper()).post {
-                    if (parsed.isEmpty()) {
-                        Toast.makeText(context, "没解析出日志行，确认是 logcat 文本", Toast.LENGTH_SHORT).show()
-                    } else {
-                        OfflineLog.load(parsed, name)
-                        val tail = if (parsed.size >= 200_000) "（超过 20 万行，只取前面这一段）" else ""
-                        Toast.makeText(context, "已载入 ${parsed.size} 行：$name$tail", Toast.LENGTH_SHORT).show()
-                    }
-                }
-            }.start()
-        }
-    }
-
-    // 首页「导入日志文件」进来的那一次：页面一出现就把选择器弹出来，省掉「进日志页再点打开文件」两步
-    LaunchedEffect(Unit) {
-        if (startWithImport) {
-            openDoc.launch(arrayOf("text/plain", "application/octet-stream", "*/*"))
-        }
-    }
 
     val colors = MaterialTheme.colorScheme
     val palette = LocalLogPalette.current
@@ -348,9 +311,6 @@ fun LogScreen(
         prefs.pushQuery(ui.query)
         ui.history = prefs.queryHistory.split("\n").filter { it.isNotBlank() }
     }
-
-    // 离线模式切换也要触发重组（离线内容不走 items，只能靠版本号推动）
-    val offlineVersion by OfflineLog.version.collectAsState()
 
     val highlighter = remember(ui.highlightRules) { CompiledHighlights(ui.highlightRules) }
     val collapseStacks = prefs.collapseStacks
@@ -455,7 +415,6 @@ fun LogScreen(
     }
 
     val snapshot = when {
-                            OfflineLog.entries.isNotEmpty() -> OfflineLog.entries
                             ui.onlyBookmarked -> Bookmarks.entries.toList()
                             else -> ui.items.toList()
                         }
@@ -635,9 +594,6 @@ fun LogScreen(
                 state = state,
                 logFile = logFile,
                 issueHits = issueHits,
-                onOpenDoc = {
-                    openDoc.launch(arrayOf("text/plain", "application/octet-stream", "*/*"))
-                },
                 onFindNext = {
                     if (visible.isNotEmpty()) {
                         ui.findCursor = (ui.findCursor + 1) % visible.size

@@ -11,8 +11,6 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.ui.platform.LocalContext
 import dev.loglens.data.IssueHit
 import dev.loglens.data.IssueRules
-import dev.loglens.data.OfflineImport
-import dev.loglens.data.OfflineLog
 import dev.loglens.service.OverlayLogService
 import dev.loglens.util.LogFiles
 import dev.loglens.util.SnapshotImage
@@ -133,7 +131,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Locale
 
-/** 筛选区：搜索框、工具条、离线来源条、高级过滤面板。 */
+/** 筛选区：搜索框、工具条、高级过滤面板。 */
 @OptIn(
     ExperimentalFoundationApi::class,
     ExperimentalMaterial3Api::class,
@@ -150,7 +148,6 @@ internal fun LogToolsArea(
     state: CaptureController.State,
     logFile: String?,
     issueHits: List<IssueHit>,
-    onOpenDoc: () -> Unit,
     /** 「下一个命中」的定位在 LogScreen 里做：它要按 displayRows 折算出真实行号 */
     onFindNext: () -> Unit
 ) {
@@ -280,14 +277,6 @@ internal fun LogToolsArea(
                 Toast.makeText(context, "悬浮窗已开，可拖动", Toast.LENGTH_SHORT).show()
             }
         },
-        onOpenFile = {
-            if (OfflineLog.entries.isNotEmpty()) {
-                OfflineLog.clear()
-                Toast.makeText(context, "已回到实时日志", Toast.LENGTH_SHORT).show()
-            } else {
-                onOpenDoc()
-            }
-        },
         onOpenHistory = {
             ui.filesOpen = true
             ui.fileItems = emptyList()
@@ -332,14 +321,6 @@ internal fun LogToolsArea(
             if (!ui.selectMode) ui.picked.clear()
         }
     )
-
-    if (OfflineLog.entries.isNotEmpty()) {
-        OfflineSourceBar(
-            name = OfflineLog.sourceName,
-            count = OfflineLog.entries.size,
-            onClose = { OfflineLog.clear() }
-        )
-    }
 
     if (ui.advancedOpen) {
         AdvancedFilterPanel(
@@ -404,7 +385,7 @@ internal fun ExportDialog(
                     color = colors.onSurfaceVariant
                 )
                 Text(
-                    "导出范围跟当前视图一致：有筛选就只导筛出来的，正在看离线日志就导离线内容。",
+                    "导出范围跟当前视图一致：有筛选就只导筛出来的那些。",
                     style = MaterialTheme.typography.labelSmall,
                     color = colors.onSurfaceVariant
                 )
