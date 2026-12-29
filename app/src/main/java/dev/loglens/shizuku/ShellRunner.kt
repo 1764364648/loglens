@@ -128,17 +128,25 @@ object ShellRunner {
             if (permissionGranted(PERM_READ_LOGS)) markSelfGrantEver(true)
             return Health.OK
         }
+        // 只认权限位，不在这里跑 logcat：探针本身会触发 Android 13 的「允许访问一次」弹窗，
+        // 而这条复查是每 20 秒一次的，跑了等于拿弹窗轰炸用户。权限位在就算通（会话级也算通），
+        // 位没了才是真的被收回——这正是这提醒要抓的东西。
         val granted = permissionGranted(PERM_READ_LOGS)
-        val working = hasSelfReadLogs()
-        if (granted && working) {
+        if (granted) {
             markSelfGrantEver(true)
             return Health.OK
         }
-        return when {
-            granted -> Health.DEGRADED
-            selfGrantEver() -> Health.REVOKED
-            else -> Health.UNKNOWN
-        }
+        return if (selfGrantEver()) Health.REVOKED else Health.UNKNOWN
+    }
+
+    /**
+     * 用户主动点「重新检测」时才跑的深查：权限位在但真读一次被挡（会话没允许、ROM 拦）时判 DEGRADED。
+     * 只在显式调用里用，不挂到轮询上。
+     */
+    fun deepCheck(): Health {
+        val base = healthCheck()
+        if (base != Health.OK) return base
+        return if (hasSelfReadLogs()) Health.OK else Health.DEGRADED
     }
 
     /** 给界面用的短说明，不含技术词汇 */
@@ -287,16 +295,18 @@ object ShellRunner {
     /**
      * 当前能用的最高通道。
      *
-     * 为什么要有「自授权」这一级：Shizuku 被系统杀掉或手机重启后，采集会直接断流，
-     * 直到用户再去无线调试里重新激活一次。而 `READ_LOGS` 一旦授给本包就跟着包走，
-     * 之后即使 Shizuku 不在，普通 app 进程也能自己读 logcat。
+     * 为什么保留「自授权」这一级：它是没有 root、又不想常驻 Shizuku 的机器的唯一路子——
+     * 一次 adb / pm grant 之后不用再接电脑。代价按系统版本不同：
+     * Android 12 及以下基本是真永久；Android 13 起退化成一会话一次（系统每次会话都要
+     * 你点「允许访问一次」，见 logAccessIsPerSession）。Shizuku 重启后要重新激活，
+     * 这时自授权至少还能顶一次，不用去无线调试里重新配对。
      */
     fun backend(): Backend = when {
         rootAvailable() -> Backend.ROOT
         // Shizuku 排在自授权前面：Android 13 起，普通 app 读全部日志每次会话都要过一次系统弹窗，
         // 而 shell 身份（Shizuku / root）读 logcat 根本不弹。能弹一次也不弹，才是真的省事。
-        ShizukuHelper.isPermissionGranted() -> Backend.SHIZUKU
-        hasSelfReadLogs() -> Backend.SELF_GRANT
+        shizukuReady() -> Backend.SHIZUKU
+        permissionGranted(PERM_READ_LOGS) -> Backend.SELF_GRANT
         else -> Backend.NONE
     }
 
@@ -417,7 +427,13 @@ object ShellRunner {
      */
     fun exec(command: String, timeoutMs: Long = 12_000L): Result {
         if (rootAvailable()) return runSu(rootSuPath ?: "su", command, timeoutMs)
-        if (hasSelfReadLogs()) return runProcess(listOf("sh", "-c", command), timeoutMs)
+        // 这里只看权限位，不跑 logcat 探针：Android 13 上探一次就会弹一次「允许访问所有设备日志」，
+        // 而 exec 是高频路径，绝不能让它顺带弹窗。真被挡了由命令自己的返回码说话。
+        if (permissionGranted(PERM_READ_LOGS)) {
+            val local = runProcess(listOf("sh", "-c", command), timeoutMs)
+            if (local.code == 0 || !shizukuReady()) return local
+            return shizukuExec(command, timeoutMs)
+        }
         return shizukuExec(command, timeoutMs)
     }
 
@@ -548,7 +564,7 @@ object ShellRunner {
             runCatching { ProcessBuilder(rootSuPath ?: "su", "-c", line).start() }
                 .getOrNull()?.let { return it }
         }
-        if (hasSelfReadLogs()) {
+        if (permissionGranted(PERM_READ_LOGS)) {
             runCatching { ProcessBuilder(*args).start() }.getOrNull()?.let { return it }
         }
         return ShizukuProcess.newProcess(args, null, null)
