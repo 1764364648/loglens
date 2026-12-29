@@ -7,6 +7,8 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.navigationevent.compose.LocalNavigationEventDispatcherOwner
+import androidx.navigationevent.compose.rememberNavigationEventDispatcherOwner
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
@@ -194,8 +196,15 @@ fun LogLensTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
     content: @Composable () -> Unit
 ) {
+    // Miuix 的窗口级组件（弹窗 / 底部抽屉）内部用 NavigationBackHandler 处理返回手势，
+    // 会直接读 LocalNavigationEventDispatcherOwner；本项目单 Activity、没接 Navigation，
+    // 不提供这个 owner 时它们一组合就抛 IllegalStateException。
+    // 这里用官方给「无导航 app」准备的 helper 补一个，返回键行为仍交给系统。
+    // 第二个参数是父 owner：LogLens 没有导航宿主，传 null 表示这里就是根分发器
+    val navigationEventOwner = rememberNavigationEventDispatcherOwner(true, null)
     CompositionLocalProvider(
-        LocalLogPalette provides if (darkTheme) DarkLogPalette else LightLogPalette
+        LocalLogPalette provides if (darkTheme) DarkLogPalette else LightLogPalette,
+        LocalNavigationEventDispatcherOwner provides navigationEventOwner
     ) {
         MiuixTheme(
             colors = if (darkTheme) miuixDarkColorScheme() else miuixLightColorScheme()

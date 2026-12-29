@@ -21,8 +21,8 @@ android {
         applicationId = "dev.loglens"
         minSdk = 26
         targetSdk = 36
-        versionCode = 13
-        versionName = "1.2.11"
+        versionCode = 14
+        versionName = "1.2.12"
         vectorDrawables { useSupportLibrary = true }
     }
 
@@ -81,6 +81,13 @@ dependencies {
 
     // Miuix（小米 HyperOS 风格 Compose UI 库，跨平台 Compose Multiplatform 构件）
     implementation("top.yukonga.miuix.kmp:miuix-ui-android:0.9.2")
+    // Miuix 的窗口级组件（WindowDialog）内部用 navigationevent 处理返回手势。
+    // 该库在 Miuix 的 pom 里是 runtime scope：APK 里本来就有这个类，但编译期看不见，
+    // 所以我们只需要让编译器看到它。用 compileOnly + isTransitive=false：
+    //   - 不把它带进依赖图（否则会把 Compose 从 1.7.6 强拉到 1.11.0-rc01）
+    //   - 运行时的类由 Miuix 自己那份提供，不重复打包
+    compileOnly("androidx.navigationevent:navigationevent:1.1.1") { isTransitive = false }
+    compileOnly("androidx.navigationevent:navigationevent-compose:1.1.1") { isTransitive = false }
     implementation("top.yukonga.miuix.kmp:miuix-icons-android:0.9.2")
 
     // 代码里直接用了 Dispatchers/withContext/StateFlow/sample，显式声明，不靠 androidx 传递
@@ -93,6 +100,7 @@ dependencies {
 
     // 纯 JVM 单测：解析、查询语法、过滤、ps 表解析这些不需要真机的逻辑
     testImplementation("junit:junit:4.13.2")
+
 
 }
 

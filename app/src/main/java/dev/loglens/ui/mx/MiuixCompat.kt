@@ -69,6 +69,7 @@ import top.yukonga.miuix.kmp.basic.Switch as MiuixSwitch
 import top.yukonga.miuix.kmp.basic.Text as MiuixText
 import top.yukonga.miuix.kmp.theme.LocalContentColor as MiuixLocalContentColor
 import top.yukonga.miuix.kmp.theme.MiuixTheme
+import top.yukonga.miuix.kmp.window.WindowDialog as MiuixWindowDialog
 
 /** 兼容占位：原 Material3 实验性注解，Miuix 侧无需 OptIn */
 @RequiresOptIn(level = RequiresOptIn.Level.WARNING)
@@ -715,14 +716,15 @@ fun OutlinedTextField(
 /* ---------------- Dialog ---------------- */
 
 /**
- * Miuix 风格的弹窗。
+ * Miuix 原生弹窗（WindowDialog）。
  *
- * 外观（大圆角卡片、标题 + 摘要 + 正文、底部按键行）用 Miuix 的卡片与文字画，
- * 容器用 Compose 原生 [ComposeDialog]，**不**用 Miuix 0.9.2 自带的 WindowDialog：
- * 后者的 DialogContentLayout 硬性要求 LocalNavigationEventDispatcherOwner（导航库
- * 分发返回手势用的 CompositionLocal），本项目是单 Activity、没接 Navigation，
- * 这个 provider 为 null 时它会直接抛 IllegalStateException——弹窗一打开就闪退。
- * 已用 Robolectric 复现过该崩溃，堆栈指向 DialogContentLayout.kt:184。
+ * 页面本身是 Miuix 画的，弹窗用 material3.AlertDialog 会变成两套观感，所以统一走 Miuix。
+ *
+ * 注意它有运行时前提：WindowDialog 内部的 DialogContentLayout 会直接读
+ * LocalNavigationEventDispatcherOwner（NavigationBackHandler 要靠它收返回手势），
+ * 没人提供就在组合时抛 IllegalStateException——1.2.10 就是这么闪退的。
+ * 这个 owner 由 LogLensTheme 里的 rememberNavigationEventDispatcherOwner() 补上，
+ * 所以这里的 WindowDialog 是安全的；如果以后把 Theme 换掉，记得一起带过去。
  */
 @Composable
 fun Dialog(
@@ -733,43 +735,12 @@ fun Dialog(
     summary: String = "",
     content: @Composable () -> Unit,
 ) {
-    if (!show) return
-    ComposeDialog(
+    MiuixWindowDialog(
+        show = show,
+        modifier = modifier,
+        title = title,
+        summary = summary,
         onDismissRequest = onDismissRequest,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 26.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            MiuixCard(
-                modifier = modifier.fillMaxWidth(),
-                cornerRadius = 24.dp,
-                colors = MiuixCardDefaults.defaultColors()
-            ) {
-                Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 18.dp)) {
-                    if (title.isNotEmpty()) {
-                        Text(
-                            text = title,
-                            fontSize = 17.sp,
-                            fontWeight = FontWeight.Medium
-                        )
-                        if (summary.isNotEmpty()) {
-                            Spacer(Modifier.height(6.dp))
-                            Text(
-                                text = summary,
-                                fontSize = 12.sp,
-                                lineHeight = 17.sp,
-                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary
-                            )
-                        }
-                        Spacer(Modifier.height(14.dp))
-                    }
-                    content()
-                }
-            }
-        }
-    }
+        content = { content() }
+    )
 }
