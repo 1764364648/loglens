@@ -8,6 +8,8 @@
 
 - 修：1.2.10 里点「AI」或设置页的「AI 日志分析」直接闪退。原因是那一版直接用了 Miuix 0.9.2 自带的 `WindowDialog`，它内部（`DialogContentLayout.kt:184`）硬性要求 `LocalNavigationEventDispatcherOwner`——导航事件库分发返回手势用的 CompositionLocal。LogLens 是单 Activity、没接导航，这个 provider 是空的，弹窗刚组合出来就抛 `IllegalStateException: No NavigationEventDispatcher was provided via LocalNavigationEventDispatcherOwner`。现在由 `LogLensTheme` 用官方 helper `rememberNavigationEventDispatcherOwner(true, null)` 建一个根分发器并下发，WindowDialog 的返回手势有了依托；弹窗仍然是 Miuix 原生那套（大圆角浮层、标题 + 摘要 + 正文、底部按键行）。
 
+- 其余所有弹窗一起统一成 Miuix 样式：高亮规则、崩溃归集、导出范围、日志文件、筛选预设、清空确认、取证页、设置页关于与隐私说明等十来处，以前是 Material 3 的 `AlertDialog`（tonal 底色、右下角双按钮），现在统一成大圆角 Miuix 卡片。做法是在 `ui/mx` 加了一个与 M3 同签名的 `AlertDialog` 封装（内部用 Miuix 卡片 + Compose 原生 Dialog），只替换 import，各处弹窗的文案、按钮、业务逻辑一行没动，避免逐个重写改坏逻辑。
+
 - AI 的两个弹窗（设置 / 分析）改用 Miuix 自己画的弹窗，样式和 App 其余界面统一：大圆角浮层、标题下面带一行摘要（分析弹窗那行写「N 行 · 约 X token · 发往哪个 host」）、底部两个等宽按钮（取消描边、确认主色）。以前这两处用的是 Material 3 的 AlertDialog，弹出来跟整个 MIUI 风格界面不像一套。模型选择也从 M3 的下拉浮层改成弹窗里的卡片列表，选中项打勾。
 
 - 点「AI」不再先弹一个空框等你按发送：工具自己挑好要发的行（有崩溃发崩溃事件，没崩溃按 ERROR→WARN→最近原文退档），弹窗一打开就直接把请求发出去，进来看到的是「分析中…」然后直接是结论。发出去的是哪几行仍然摆在弹窗里，默认折成一行「看看发了什么（N 行 · 约 X token）」，要核对点开就是原文；失败或想再问一次，底部按钮从「发送」变成「重试」。以前从多选进 AI、一条没勾时会弹「0 行 · 约 1 token · 没有选中任何日志」的空窗，纯属给人添堵。

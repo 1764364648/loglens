@@ -30,7 +30,7 @@ import dev.loglens.ui.mx.ExperimentalMaterial3Api
 import dev.loglens.ui.mx.HorizontalDivider
 import dev.loglens.ui.mx.Icon
 import dev.loglens.ui.mx.IconButton
-import androidx.compose.material3.AlertDialog
+import dev.loglens.ui.mx.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import dev.loglens.ui.mx.OutlinedTextField
 import dev.loglens.ui.mx.Scaffold

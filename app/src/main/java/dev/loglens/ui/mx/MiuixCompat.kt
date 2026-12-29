@@ -4,6 +4,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -743,4 +744,65 @@ fun Dialog(
         onDismissRequest = onDismissRequest,
         content = { content() }
     )
+}
+
+/* ---------------- AlertDialog（M3 签名兼容，内部走 Miuix 观感） ---------------- */
+
+/**
+ * 和 `androidx.compose.material3.AlertDialog` 同签名的弹窗，但外观是 Miuix 的：
+ * 大圆角卡片、Miuix 卡片底色、内容与按钮的留白按 Miuix 的尺度来。
+ *
+ * 为什么做同签名兼容：项目里已经有十来处 AlertDialog 调用点，形状各不相同
+ * （有的只有 confirmButton，有的还带 dismissButton）。逐处重写既容易改坏业务，
+ * 也会让每个弹窗长相各异；把 import 换到这里，所有弹窗一次性统一。
+ *
+ * [containerColor] 保留是为了编译兼容，实际不使用——底色交给 Miuix 卡片自己决定。
+ */
+@Composable
+fun AlertDialog(
+    onDismissRequest: () -> Unit,
+    confirmButton: @Composable () -> Unit,
+    modifier: Modifier = Modifier,
+    dismissButton: (@Composable () -> Unit)? = null,
+    title: (@Composable () -> Unit)? = null,
+    text: (@Composable () -> Unit)? = null,
+    containerColor: Color = Color.Unspecified,
+) {
+    ComposeDialog(
+        onDismissRequest = onDismissRequest,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 26.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            MiuixCard(
+                modifier = modifier.fillMaxWidth(),
+                cornerRadius = 24.dp,
+                colors = MiuixCardDefaults.defaultColors()
+            ) {
+                Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 18.dp)) {
+                    if (title != null) {
+                        title()
+                        if (text != null) Spacer(Modifier.height(10.dp))
+                    }
+                    if (text != null) text()
+                    Spacer(Modifier.height(14.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (dismissButton != null) {
+                            dismissButton()
+                            Spacer(Modifier.width(6.dp))
+                        }
+                        confirmButton()
+                    }
+                }
+            }
+        }
+    }
 }
