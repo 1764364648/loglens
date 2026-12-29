@@ -232,7 +232,7 @@ internal fun LogDialogs(
             onDismiss = { ui.buffersOpen = false },
             onClearDevice = {
                 Thread {
-                    val r = dev.loglens.shizuku.ShellRunner.exec("logcat -b all -c")
+                    val r = dev.loglens.shizuku.ShellRunner.clearLogBuffer()
                     Handler(Looper.getMainLooper()).post {
                         Toast.makeText(
                             context,

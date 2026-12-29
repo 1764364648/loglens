@@ -488,7 +488,10 @@ fun SettingsScreen(
                             ShellRunner.Backend.ROOT ->
                                 "root 在位：logcat 直接在本进程里跑，不依赖 Shizuku 存活。"
                             ShellRunner.Backend.SELF_GRANT ->
-                                "已经把 READ_LOGS 授给本应用：Shizuku 被系统杀掉、手机重启之后仍能继续抓日志。"
+                                if (ShellRunner.hasSelfDump())
+                                    "READ_LOGS 与 DUMP 都在本包里：采集、诊断、资源分析都不用 Shizuku，手机重启也还在。"
+                                else
+                                    "READ_LOGS 已在本包里（采集不用 Shizuku），DUMP 还没授予，诊断页与资源分析仍走 Shizuku。"
                             ShellRunner.Backend.SHIZUKU ->
                                 "现在只靠 Shizuku：它被系统杀掉或手机重启后采集会断流，得重新激活一次无线调试。"
                             ShellRunner.Backend.NONE ->
@@ -520,7 +523,7 @@ fun SettingsScreen(
                                 },
                                 enabled = !granting
                             ) {
-                                Text(if (granting) "授权中…" else "自授权 READ_LOGS（不再依赖 Shizuku）")
+                                Text(if (granting) "授权中…" else "自授权 READ_LOGS + DUMP（不再依赖 Shizuku）")
                             }
                             Spacer(Modifier.width(4.dp))
                             TextButton(

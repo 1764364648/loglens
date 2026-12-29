@@ -19,6 +19,15 @@
         tools:ignore="ProtectedPermissions" />
 
     <!--
+      DUMP：诊断页与资源分析的 `dumpsys` 走这个权限，和 READ_LOGS 是两条、互不覆盖。
+      同样是 signature|privileged|development，同样能被 pm grant 授予；一起授掉之后，
+      Shizuku 关掉也不影响诊断类功能。不授权只是这几项退回 Shizuku，别处不受影响。
+    -->
+    <uses-permission
+        android:name="android.permission.DUMP"
+        tools:ignore="ProtectedPermissions" />
+
+    <!--
       ANR 归因（ApplicationExitInfo.getAnrInfo，API 37）：
       读**别的包**的退出记录需要 DUMP 或「使用情况访问」权限。本应用是普通 uid，
       默认走 Shizuku 的 shell 通道读；这条权限只是给用户在系统设置里手动授予后，

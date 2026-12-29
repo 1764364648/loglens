@@ -26,6 +26,13 @@ object ShellRunner {
 
     private const val PERM_READ_LOGS = "android.permission.READ_LOGS"
 
+    /**
+     * DUMP：`dumpsys` 那一票命令（诊断页、资源分析）要的权限，和 READ_LOGS 是两条。
+     * 同样是 `signature|privileged|development`，同样能被 `pm grant` 授予，
+     * 所以一起授掉，诊断类功能也就不用再借 Shizuku。
+     */
+    private const val PERM_DUMP = "android.permission.DUMP"
+
     /** su 的候选位置：Magisk 在 /sbin 或 /debug_ramdisk（Android 11+），KernelSU/APatch 在 /system/bin，老 SuperSU 在 /system/xbin */
     private val SU_CANDIDATES = arrayOf(
         "su", "/system/bin/su", "/system/xbin/su", "/sbin/su",
@@ -55,6 +62,12 @@ object ShellRunner {
     @Volatile
     private var selfProbeAt: Long = 0L
 
+    @Volatile
+    private var selfDumpProbe: Boolean? = null
+
+    @Volatile
+    private var selfDumpAt: Long = 0L
+
     /** 由 Application 调用。没有 context 时一切判断都退回「只用 Shizuku」 */
     fun init(context: android.content.Context) {
         appCtx = context.applicationContext
@@ -68,14 +81,50 @@ object ShellRunner {
         rootFlavorCache = null
         selfProbe = null
         selfProbeAt = 0L
+        selfDumpProbe = null
+        selfDumpAt = 0L
     }
 
-    /** 本包是否声明并拿到了 READ_LOGS（权限层面，不代表真的读得到，见 [hasSelfReadLogs]） */
-    private fun permissionGranted(): Boolean {
+    /** 本包是否拿到了某个权限（权限层面，不代表真的能用，见各自的探针） */
+    private fun permissionGranted(perm: String = PERM_READ_LOGS): Boolean {
         val c = appCtx ?: return false
         return runCatching {
-            c.checkSelfPermission(PERM_READ_LOGS) == android.content.pm.PackageManager.PERMISSION_GRANTED
+            c.checkSelfPermission(perm) == android.content.pm.PackageManager.PERMISSION_GRANTED
         }.getOrDefault(false)
+    }
+
+    /** 公开版：诊断页文案要用 */
+    fun readLogsGranted(): Boolean = permissionGranted(PERM_READ_LOGS)
+
+    fun dumpGranted(): Boolean = permissionGranted(PERM_DUMP)
+
+    /**
+     * DUMP 是否**真能用**。
+     *
+     * 和 READ_LOGS 一样，只看 `checkSelfPermission` 会骗人：部分 ROM 记成 granted 但 dumpsys
+     * 仍然回 `Permission Denial: can't dump`。探针跑一次最轻的 `dumpsys activity lastanr`。
+     */
+    fun hasSelfDump(): Boolean {
+        if (!permissionGranted(PERM_DUMP)) return false
+        selfDumpProbe?.let {
+            if (it) return true
+            if (System.currentTimeMillis() - selfDumpAt < 30_000L) return false
+        }
+        val r = runProcess(listOf("sh", "-c", "dumpsys activity lastanr"), 8_000)
+        val ok = dumpProbeOk(r.code, r.stdout + '\n' + r.stderr)
+        selfDumpProbe = ok
+        selfDumpAt = System.currentTimeMillis()
+        return ok
+    }
+
+    /** 纯文本判定，抽出来给单测：退出码 0 且没有 Permission Denial 才算这一级可用 */
+    internal fun dumpProbeOk(code: Int, text: String): Boolean {
+        if (code != 0) return false
+        val low = text.lowercase()
+        if (low.contains("permission denial")) return false
+        if (low.contains("can't dump") || low.contains("cannot dump")) return false
+        if (low.contains("requires android.permission")) return false
+        return true
     }
 
     /**
@@ -212,25 +261,39 @@ object ShellRunner {
      * 但我们自己的 `hasSelfReadLogs()` 还会再跑一次 logcat 探针，避免「记成有权限但读不到」。
      */
     fun selfGrantReadLogs(packageName: String): GrantReport {
-        if (hasSelfReadLogs()) return GrantReport(true, backend(), "已经是自授权状态")
+        if (hasSelfReadLogs() && hasSelfDump()) return GrantReport(true, backend(), "已经是自授权状态")
         resetProbes()
-        val cmd = "pm grant $packageName $PERM_READ_LOGS"
-        var last: Result? = null
+
+        val perms = listOf(PERM_READ_LOGS to "READ_LOGS", PERM_DUMP to "DUMP")
         var via = Backend.NONE
+        var lastError = ""
+        val okPerms = LinkedHashSet<String>()
+
+        fun grantAll(run: (String) -> Result) {
+            for ((perm, label) in perms) {
+                if (permissionGranted(perm)) { okPerms += label; continue }
+                val r = run("pm grant $packageName $perm")
+                if (r.code == 0) okPerms += label else lastError = explainGrantError(r.code, r.stderr, r.stdout)
+            }
+        }
 
         if (rootAvailable()) {
             via = Backend.ROOT
-            last = runSu(rootSuPath ?: "su", cmd, 20_000)
-            if (hasSelfReadLogs()) return GrantReport(true, via, "已通过 root 授予")
+            grantAll { cmd -> runSu(rootSuPath ?: "su", cmd, 20_000) }
         }
-        if (ShizukuHelper.isPermissionGranted()) {
+        if (!hasSelfReadLogs() && ShizukuHelper.isPermissionGranted()) {
             via = Backend.SHIZUKU
-            last = shizukuExec(cmd, 20_000)
-            if (hasSelfReadLogs()) return GrantReport(true, via, "已通过 Shizuku 授予")
+            grantAll { cmd -> shizukuExec(cmd, 20_000) }
         }
-        val detail = last?.let { explainGrantError(it.code, it.stderr, it.stdout) }
-            ?: "没有可用的提权通道（既没有 root，也没有连上 Shizuku）"
-        return GrantReport(false, via, detail)
+
+        val readOk = hasSelfReadLogs()
+        val dumpOk = hasSelfDump()
+        val detail = when {
+            readOk && dumpOk -> "READ_LOGS 与 DUMP 都已授予：采集和诊断都不再依赖 Shizuku（" + okPerms.joinToString(" + ") + "）"
+            readOk -> "READ_LOGS 已授予，但 DUMP 没成（" + lastError.ifBlank { "系统拒绝" } + "）：采集已脱钩，诊断页仍需 Shizuku"
+            else -> lastError.ifBlank { "没有可用的提权通道（既没有 root，也没有连上 Shizuku）" }
+        }
+        return GrantReport(readOk, via, detail)
     }
 
     /**
@@ -419,6 +482,21 @@ object ShellRunner {
     private fun quote(s: String): String =
         if (s.isNotEmpty() && s.all { it.isLetterOrDigit() || it in "-_.,:=/+@%" }) s else "'" + s.replace("'", "'\\''") + "'"
 
+    /**
+     * 清空整机日志缓冲。
+     *
+     * 有 READ_LOGS 时先在本进程试一次——多数 ROM 的 logd 认这个权限就能清；
+     * 被挡下来（部分是 MANAGE_LOG_ACCESS 才放行）才走 root / Shizuku。
+     * 调用方负责二次确认：这一步清的是整机所有 App 的缓冲，不可恢复。
+     */
+    fun clearLogBuffer(): Result {
+        if (hasSelfReadLogs()) {
+            val local = runProcess(listOf("sh", "-c", "logcat -b all -c"), 12_000)
+            if (local.code == 0) return local
+        }
+        return exec("logcat -b all -c", 15_000)
+    }
+
     /** 解析 `pm list packages -U` 得到 包名 -> uid */
     fun listPackageUids(): Map<String, Int> {
         val result = exec("pm list packages -U --user 0", 20_000)
@@ -445,6 +523,14 @@ object ShellRunner {
      * 包名一律按 sh 单引号包裹：合法包名里不会有引号，但拼命令时该有的边界要有。
      */
     fun uidOf(packageName: String): Int? {
+        // 本地优先：QUERY_ALL_PACKAGES 已声明，PackageManager 直接给 uid，
+        // 不必借 shell 跑 pm list packages -U（普通 app 身份跑那条会被 Permission Denial 挡掉）
+        appCtx?.let { c ->
+            runCatching { c.packageManager.getApplicationInfo(packageName, 0).uid }
+                .getOrNull()
+                ?.takeIf { it > 0 }
+                ?.let { return it }
+        }
         val r = exec("dumpsys package '$packageName' | grep -m 1 userId=", 10_000)
         val m = Regex("userId=(\\d+)").find(r.stdout)
         return m?.groupValues?.get(1)?.toIntOrNull()

@@ -1,6 +1,7 @@
 package dev.loglens.shizuku
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -53,5 +54,22 @@ class GrantErrorTest {
     fun `其它报错原样取首行`() {
         val text = ShellRunner.explainGrantError(1, "  something weird happened  \nsecond line", "")
         assertEquals("something weird happened", text)
+    }
+
+    @Test
+    fun `DUMP 探针把 Permission Denial 判为不可用`() {
+        val text = "Permission Denial: can't dump activity manager from from pid=1234, uid=10234"
+        assertFalse(ShellRunner.dumpProbeOk(0, text))
+    }
+
+    @Test
+    fun `DUMP 探针在有输出且无拒绝时判为可用`() {
+        val text = "ACTIVITY MANAGER LAST ANR (dumpsys activity lastanr)\n  ANR in com.example"
+        assertTrue(ShellRunner.dumpProbeOk(0, text))
+    }
+
+    @Test
+    fun `DUMP 探针退出码非零直接判不可用`() {
+        assertFalse(ShellRunner.dumpProbeOk(1, ""))
     }
 }

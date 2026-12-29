@@ -2,6 +2,15 @@
 
 按版本倒序。App 里「设置 → 关于」的版本号对应这里的段落；Releases 页面每个 tag 的说明也从这里取。
 
+## 1.3.2 · 2026-12-29
+
+### 用户能感知
+
+- **DUMP 也一起自授权**：以前只授 READ_LOGS，采集脱钩了但诊断页（最近 ANR、退出信息、dropbox）和资源分析还得靠 Shizuku。现在清单声明 DUMP，一次授权把两个权限都拿到，Shizuku 关掉后诊断类功能也能用。
+- **授权结果分开说**：设置里会明确告诉你是「READ_LOGS + DUMP 都成」还是「READ_LOGS 成了、DUMP 没成（诊断页仍需 Shizuku）」，不再一句“成功”含糊过去。
+- **包名查 uid 不再借 shell**：改用系统 PackageManager 本地取，少一次提权往返，没有 root/Shizuku 时也能正常按应用过滤。
+- **清空缓冲先本地试**：有 READ_LOGS 就先在本进程清一次，被 ROM 挡下来才走 root / Shizuku，多数机器上不用再提权。
+
 ## 未发布（main）
 
 ### 用户能感知
