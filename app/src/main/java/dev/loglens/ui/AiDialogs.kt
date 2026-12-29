@@ -1,6 +1,7 @@
 package dev.loglens.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,12 +17,15 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -57,7 +61,46 @@ fun AiSettingsDialog(
     var model by remember { mutableStateOf(cfg.model) }
     var key by remember { mutableStateOf("") }
     var enabled by remember { mutableStateOf(cfg.enabled) }
-    var consent by remember { mutableStateOf(cfg.consented) }
+
+    // 模型名不让用户凭记忆敲：拿 Key 去问端点有哪些模型，回来从下拉里挑。
+    var models by remember { mutableStateOf<List<String>>(emptyList()) }
+    var pickOpen by remember { mutableStateOf(false) }
+    var fetching by remember { mutableStateOf(false) }
+    var fetchMsg by remember { mutableStateOf("") }
+    val scope = rememberCoroutineScope()
+
+    val fetch: () -> Unit = {
+        if (!fetching) {
+            val k = key.ifBlank { cfg.apiKey().orEmpty() }
+            when {
+                base.isBlank() -> fetchMsg = "先填 Base URL"
+                k.isBlank() -> fetchMsg = "先填 API Key"
+                else -> {
+                    fetching = true
+                    fetchMsg = ""
+                    scope.launch {
+                        when (val r = AiAnalyzer.listModels(base, k)) {
+                            is AiAnalyzer.Models.Ok -> {
+                                models = r.ids
+                                if (model.isBlank() || model !in r.ids) model = r.ids.first()
+                                fetchMsg = "拿到 ${r.ids.size} 个模型，点上面的框选一个"
+                            }
+                            is AiAnalyzer.Models.Fail -> {
+                                models = emptyList()
+                                fetchMsg = r.message
+                            }
+                        }
+                        fetching = false
+                    }
+                }
+            }
+        }
+    }
+
+    // 存过 Key 的，打开弹窗就先拉一次，省得再点
+    LaunchedEffect(Unit) {
+        if (cfg.hasKey() && models.isEmpty()) fetch()
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -89,16 +132,11 @@ fun AiSettingsDialog(
                     color = colors.onSurfaceVariant
                 )
                 OutlinedTextField(
-                    value = model,
-                    onValueChange = { model = it },
-                    label = { Text("模型") },
-                    singleLine = true,
-                    placeholder = { Text("deepseek-chat / gpt-4o-mini …") },
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
                     value = key,
-                    onValueChange = { key = it },
+                    onValueChange = {
+                        key = it
+                        fetchMsg = ""
+                    },
                     label = { Text("API Key") },
                     singleLine = true,
                     placeholder = {
@@ -113,15 +151,66 @@ fun AiSettingsDialog(
                     color = colors.onSurfaceVariant
                 )
                 Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("模型", fontSize = 12.sp, color = colors.onSurfaceVariant)
+                    Spacer(Modifier.weight(1f))
+                    TextButton(onClick = fetch, enabled = !fetching) {
+                        Text(
+                            if (fetching) "获取中…"
+                            else if (models.isEmpty()) "获取模型列表"
+                            else "刷新列表"
+                        )
+                    }
+                }
+                Box(Modifier.fillMaxWidth()) {
+                    OutlinedTextField(
+                        value = model,
+                        onValueChange = {},
+                        readOnly = true,
+                        singleLine = true,
+                        label = { Text("当前模型") },
+                        placeholder = {
+                            Text(if (models.isEmpty()) "点右上「获取模型列表」" else "点这里从列表里选")
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    // 透明覆盖层：readOnly 的输入框自己吃不到点击，让这一层去开菜单
+                    Box(
+                        Modifier
+                            .matchParentSize()
+                            .clip(RoundedCornerShape(4.dp))
+                            .clickable { if (models.isNotEmpty()) pickOpen = true }
+                    )
+                    DropdownMenu(expanded = pickOpen, onDismissRequest = { pickOpen = false }) {
+                        models.forEach { id ->
+                            DropdownMenuItem(
+                                text = { Text(id, fontSize = 13.sp) },
+                                onClick = {
+                                    model = id
+                                    pickOpen = false
+                                }
+                            )
+                        }
+                    }
+                }
+                if (fetchMsg.isNotBlank()) {
+                    Text(
+                        fetchMsg,
+                        fontSize = 11.sp,
+                        lineHeight = 16.sp,
+                        color = colors.onSurfaceVariant
+                    )
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
                     Switch(checked = enabled, onCheckedChange = { enabled = it })
                     Spacer(Modifier.width(10.dp))
                     Text("启用 AI 分析", fontSize = 13.sp)
                 }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Switch(checked = consent, onCheckedChange = { consent = it })
-                    Spacer(Modifier.width(10.dp))
-                    Text("我知道选中的日志会发到我填的服务", fontSize = 13.sp)
-                }
+                Text(
+                    "打开这个开关就表示你同意：把选中的那一段日志发到上面这个端点。只有你点「发送」时才会联网。",
+                    fontSize = 11.sp,
+                    lineHeight = 16.sp,
+                    color = colors.onSurfaceVariant
+                )
                 if (cfg.hasKey()) {
                     TextButton(onClick = {
                         cfg.clearKey()
@@ -135,7 +224,9 @@ fun AiSettingsDialog(
                 cfg.baseUrl = base
                 cfg.model = model
                 cfg.enabled = enabled
-                cfg.consented = consent
+                // 单独那个「我知道日志会外发」的开关撤了：启用开关本身就是那个同意，
+                // 说明文字已经贴在下面对不上再来一个开关。
+                cfg.consented = enabled
                 if (key.isNotBlank()) cfg.setApiKey(key)
                 onReady()
             }) { Text("保存") }

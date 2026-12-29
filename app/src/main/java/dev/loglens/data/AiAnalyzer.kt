@@ -87,6 +87,51 @@ object AiAnalyzer {
         }
     }
 
+    /** /models 的返回：让用户从真正可用的模型里选，而不是靠记忆猜模型名 */
+    sealed class Models {
+        data class Ok(val ids: List<String>) : Models()
+        data class Fail(val message: String) : Models()
+    }
+
+    /**
+     * 拉 {base}/models。OpenAI 兼容端点都有这个接口，DeepSeek、智谱、本地网关同理。
+     * 与 analyze 一样不打任何日志：请求头里带 Key。
+     */
+    suspend fun listModels(baseUrl: String, key: String): Models = withContext(Dispatchers.IO) {
+        if (key.isBlank()) return@withContext Models.Fail("先填 API Key")
+        val url = runCatching { URL(baseUrl.trimEnd('/') + "/models") }.getOrNull()
+            ?: return@withContext Models.Fail("Base URL 格式不对：$baseUrl")
+
+        var conn: HttpURLConnection? = null
+        try {
+            conn = (url.openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = CONNECT_TIMEOUT_MS
+                readTimeout = READ_TIMEOUT_MS
+                instanceFollowRedirects = false
+                setRequestProperty("Accept", "application/json")
+                setRequestProperty("Authorization", "Bearer $key")
+            }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val body = stream?.bufferedReader()?.use(BufferedReader::readText).orEmpty()
+            if (code !in 200..299) return@withContext Models.Fail(httpError(code, body))
+
+            val arr = runCatching { JSONObject(body).optJSONArray("data") }.getOrNull()
+                ?: return@withContext Models.Fail("这个端点没返回 data 数组，可能不是 OpenAI 兼容接口")
+            val ids = ArrayList<String>(arr.length())
+            for (i in 0 until arr.length()) {
+                val id = arr.optJSONObject(i)?.optString("id").orEmpty()
+                if (id.isNotBlank() && id !in ids) ids.add(id)
+            }
+            if (ids.isEmpty()) Models.Fail("端点没返回任何模型") else Models.Ok(ids.sorted())
+        } catch (t: Throwable) {
+            Models.Fail("拉取失败：${t.javaClass.simpleName} ${t.message.orEmpty().take(100)}")
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
     private fun userPrompt(segment: PreparedSegment, question: String): String = buildString {
         append("下面是 Android logcat 片段，每行以 L<序号> 开头。\n")
         append("总行数：${segment.lines.size}；已脱敏：${if (segment.redacted) "是" else "否"}\n\n")
