@@ -6,6 +6,8 @@
 
 ### 用户能感知
 
+- 修：顶部写着「崩溃 3」、点 AI 却说「没检测到崩溃」，两句自相矛盾。原因不是数据丢了，是两套口径不同——顶部那个数是整个采集会话累计的崩溃行数（1.5M 行里崩过 3 次），而 AI 只在当前视图最近 600 行里找崩溃，那几次早就滚出环形缓冲了（缓冲只留最近几千行）。现在：崩溃行一进缓冲就抄一份整段（含前置上下文）到内存存档（最多留 20 次），AI 入口实时扫描落空时回落到存档分析，弹窗里会注明「这条崩溃已经滚出当前缓冲，取自会话存档」；存档也没有、但会话累计崩溃不为 0 时，提示改成「本会话崩溃 N 次都已滚出缓冲，没留下崩溃段」，不再谎报「没检测到崩溃」。顶部统计同时改口径为「会话崩溃 N」。
+
 - 删掉「导入日志文件（不用 Shizuku）」这条离线通路。它只在 Shizuku 没跑或没授权时才露头，正常装了 Shizuku 根本看不到；库里为它留着 211 行解析器、一个离线视图单例、一条来源提示条和两个入口。现在一并清掉：首页那个按钮、工具条里的「打开日志文件」、离线来源条、`OfflineImport` / `OfflineLog`。记录落盘的历史文件面板还在，点文件名改用系统查看器打开。
 
 - 修：1.2.10 里点「AI」或设置页的「AI 日志分析」直接闪退。原因是那一版直接用了 Miuix 0.9.2 自带的 `WindowDialog`，它内部（`DialogContentLayout.kt:184`）硬性要求 `LocalNavigationEventDispatcherOwner`——导航事件库分发返回手势用的 CompositionLocal。LogLens 是单 Activity、没接导航，这个 provider 是空的，弹窗刚组合出来就抛 `IllegalStateException: No NavigationEventDispatcher was provided via LocalNavigationEventDispatcherOwner`。现在由 `LogLensTheme` 用官方 helper `rememberNavigationEventDispatcherOwner(true, null)` 建一个根分发器并下发，WindowDialog 的返回手势有了依托；弹窗仍然是 Miuix 原生那套（大圆角浮层、标题 + 摘要 + 正文、底部按键行）。

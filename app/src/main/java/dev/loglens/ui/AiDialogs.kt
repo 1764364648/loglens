@@ -279,6 +279,8 @@ fun AiAnalyzeDialog(
     lines: List<LogEntry>,
     picked: Set<Long> = emptySet(),
     episodes: List<CrashEpisode> = emptyList(),
+    /** true 表示 episodes 来自崩溃存档：这条崩溃已经滚出当前缓冲，lines 是当时抄下的副本 */
+    fromArchive: Boolean = false,
     onDismiss: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
@@ -348,6 +350,14 @@ fun AiAnalyzeDialog(
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            if (fromArchive && episodes.isNotEmpty()) {
+                Text(
+                    "这条崩溃已经滚出当前缓冲（缓冲只留最近几千行），以下取自本次会话的崩溃存档",
+                    fontSize = 11.sp,
+                    lineHeight = 16.sp,
+                    color = colors.primary
+                )
+            }
             if (auto != null) {
                 Text(
                     "没检测到崩溃，已自动带上${auto.label}" +

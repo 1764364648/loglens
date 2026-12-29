@@ -5,6 +5,8 @@ import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
 import androidx.compose.ui.platform.LocalContext
+import dev.loglens.data.CrashArchive
+import dev.loglens.data.CrashEpisodes
 import dev.loglens.data.IssueHit
 import dev.loglens.data.IssueRules
 import dev.loglens.service.OverlayLogService
@@ -217,6 +219,8 @@ internal class LogScreenUi(
     var aiSettingsOpen by mutableStateOf(false)
     /** 非空表示这次分析的是工具自己切出来的崩溃事件（可以有多种，用户不必知道哪几行是崩溃） */
     var aiEpisodes by mutableStateOf<List<CrashEpisode>>(emptyList())
+    /** 非空表示这次分析的崩溃来自存档（已经滚出当前缓冲），lines 用这份副本而不是当前列表 */
+    var aiArchiveLines by mutableStateOf<List<LogEntry>?>(null)
 
     // ── 高亮 / 预设 / 崩溃归集 ──────────────────────────────
     var highlightRules by mutableStateOf(HighlightStore.load(prefs))
@@ -362,6 +366,8 @@ fun LogScreen(
     // 进页面时把缓冲一次性铺上，attach 是原子的，不会和增量通道抢数据
     LaunchedEffect(Unit) {
         val seed = logs.attach()
+        // 后台采集时崩过、用户是事后才进这一页的：进页面先把缓冲里那次崩溃抄进存档
+        if (seed.any { it.isCrash }) CrashArchive.offer(CrashEpisodes.scan(seed), seed)
         if (ui.items.isEmpty() && ui.seen.isEmpty()) {
             for (e in seed.asReversed()) {
                 if (ui.seen.add(e.id)) ui.items.add(e)
@@ -378,6 +384,13 @@ fun LogScreen(
             val batch = logs.drainPending()
             ui.stats = logs.statsSnapshot()
             if (batch.isEmpty()) continue
+
+            // 崩溃行一进缓冲就抄一份整段到存档：环形缓冲滚得比用户点 AI 快，
+            // 不抄的话「顶部说崩溃 3、AI 说没检测到崩溃」还会再出现
+            if (batch.any { it.isCrash }) {
+                val win = logs.recent(1200)
+                CrashArchive.offer(CrashEpisodes.scan(win), win)
+            }
 
             if (ui.pausedRef.get()) {
                 // 暂停时照常入账，只是不渲染，恢复后一次性补齐

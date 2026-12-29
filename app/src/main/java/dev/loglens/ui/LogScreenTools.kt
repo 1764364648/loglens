@@ -188,7 +188,9 @@ internal fun LogToolsArea(
             append(fmt(ui.stats.total))
             append(" 条 · 命中 ")
             append(fmt(visible.size.toLong()))
-            append(" 条 · 崩溃 ")
+            // 「会话崩溃」而不是「崩溃」：这个数是整个采集会话累计的，
+            // 缓冲只留最近的几千行，崩过的行可能早就不在列表里了
+            append(" 条 · 会话崩溃 ")
             append(ui.stats.crashes)
             if (!logFile.isNullOrBlank()) {
                 // 别把「本会话有落盘文件」写成「正在写」：采集停了/暂停了，

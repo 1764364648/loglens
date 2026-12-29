@@ -85,6 +85,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.loglens.capture.CaptureController
 import dev.loglens.data.AiConfig
+import dev.loglens.data.CrashArchive
 import dev.loglens.data.CrashEpisode
 import dev.loglens.data.CrashEpisodes
 import dev.loglens.data.CompiledFilter
@@ -301,8 +302,23 @@ internal fun LogBottomBar(
                             )
                         }
                     }
-                    if (eps.isEmpty()) {
-                        // 没崩溃也不让人手勾：工具自己挑最近的报错行带进去
+                    if (eps.isNotEmpty()) {
+                        val distinct = LinkedHashMap<String, CrashEpisode>()
+                        eps.forEach { distinct[it.sig] = it }
+                        ui.aiArchiveLines = null
+                        ui.aiEpisodes = distinct.values.sortedBy { it.from }.takeLast(5)
+                        ui.aiOpen = true
+                    } else if (CrashArchive.latest() != null) {
+                        // 当前这几百行里没有崩溃，但崩溃确实发生过——只是已经滚出缓冲。
+                        // 用当时抄下来的存档分析，别让用户看到「写着崩溃 3、AI 说没检测到崩溃」。
+                        val hit = CrashArchive.latest()!!
+                        ui.picked.clear()
+                        ui.aiArchiveLines = hit.lines
+                        ui.aiEpisodes = listOf(hit.episode)
+                        ui.selectMode = false
+                        ui.aiOpen = true
+                    } else {
+                        // 确实没有崩溃（这次会话还没崩过，或崩溃早于本页打开）：工具自己挑最近的报错行
                         val auto = LogSegment.autoPick(recent)
                         if (auto.ids.isEmpty()) {
                             Toast.makeText(context, "这屏还没有可用日志", Toast.LENGTH_SHORT).show()
@@ -310,20 +326,22 @@ internal fun LogBottomBar(
                             ui.picked.clear()
                             ui.picked.addAll(auto.ids)
                             ui.aiEpisodes = emptyList()
+                            ui.aiArchiveLines = null
                             ui.selectMode = false
+                            // 会话累计崩溃不为 0 时，措辞要解释清楚「为什么这次没崩溃段可分」，
+                            // 否则和顶部那行统计互相打脸
+                            val crashTotal = ui.stats.crashes
+                            val why = if (crashTotal > 0) {
+                                "本会话崩溃 $crashTotal 次都已滚出缓冲，没留下崩溃段；"
+                            } else ""
                             Toast.makeText(
                                 context,
-                                "没检测到崩溃，已自动带上${auto.label}" +
+                                "${why}已自动带上${auto.label}" +
                                     "（共 ${auto.total} 条，取最近 ${auto.ids.size} 条）",
                                 Toast.LENGTH_LONG
                             ).show()
                             ui.aiOpen = true
                         }
-                    } else {
-                        val distinct = LinkedHashMap<String, CrashEpisode>()
-                        eps.forEach { distinct[it.sig] = it }
-                        ui.aiEpisodes = distinct.values.sortedBy { it.from }.takeLast(5)
-                        ui.aiOpen = true
                     }
                 }
             },
@@ -371,13 +389,15 @@ internal fun LogBottomBar(
     if (ui.aiOpen) {
         AiAnalyzeDialog(
             cfg = aiCfg,
-            // visible 是新→旧，发给 AI 要按时间正序
-            lines = visible.asReversed(),
+            // 崩溃已滚出缓冲时用存档那份副本，否则按当前视图（visible 是新→旧，发出去要正序）
+            lines = ui.aiArchiveLines ?: visible.asReversed(),
             picked = ui.picked.toSet(),
             episodes = ui.aiEpisodes,
+            fromArchive = ui.aiArchiveLines != null,
             onDismiss = {
                 ui.aiOpen = false
                 ui.aiEpisodes = emptyList()
+                ui.aiArchiveLines = null
             },
             onOpenSettings = {
                 ui.aiOpen = false
