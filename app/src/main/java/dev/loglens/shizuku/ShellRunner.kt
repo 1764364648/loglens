@@ -123,6 +123,11 @@ object ShellRunner {
      */
     fun healthCheck(): Health {
         if (appCtx == null) return Health.UNKNOWN
+        // 有 root / Shizuku 时采集不靠自授权，别去探它：Android 13 上探一次就弹一次系统弹窗
+        if (rootAvailable() || shizukuReady()) {
+            if (permissionGranted(PERM_READ_LOGS)) markSelfGrantEver(true)
+            return Health.OK
+        }
         val granted = permissionGranted(PERM_READ_LOGS)
         val working = hasSelfReadLogs()
         if (granted && working) {
@@ -148,7 +153,7 @@ object ShellRunner {
         Health.REVOKED ->
             "重装、清数据、ROM 闲置重置或系统升级都可能收回它。采集现在只能退回 Shizuku / root，点右边重新授权即可。"
         Health.DEGRADED ->
-            "权限位是 granted，但真读一次还是被挡——常见于国产 ROM 的权限监控，或需要额外开关。点右边重试，仍不行就走 Shizuku / root。"
+            "权限位是 granted，但真读一次还是被挡。Android 13 起多半是本次会话没在系统弹窗里点「允许访问一次」；也可能被国产 ROM 的权限监控挡住。点右边重试，仍不行就走 Shizuku / root。"
         Health.OK -> ""
         Health.UNKNOWN -> ""
     }
@@ -288,10 +293,22 @@ object ShellRunner {
      */
     fun backend(): Backend = when {
         rootAvailable() -> Backend.ROOT
-        hasSelfReadLogs() -> Backend.SELF_GRANT
+        // Shizuku 排在自授权前面：Android 13 起，普通 app 读全部日志每次会话都要过一次系统弹窗，
+        // 而 shell 身份（Shizuku / root）读 logcat 根本不弹。能弹一次也不弹，才是真的省事。
         ShizukuHelper.isPermissionGranted() -> Backend.SHIZUKU
+        hasSelfReadLogs() -> Backend.SELF_GRANT
         else -> Backend.NONE
     }
+
+    fun shizukuReady(): Boolean = runCatching { ShizukuHelper.isPermissionGranted() }.getOrDefault(false)
+
+    /**
+     * Android 13（API 33）起，普通 app 用 logcat 访问 logd 时，系统每次会话都会弹
+     * 「允许访问所有设备日志吗」，只有「允许访问一次」可选——这不是本应用做的，是
+     * LogcatManagerService 的护栏，官方也明确没有给第三方 app 持久授予 logcat 的办法。
+     * shell 身份（root / Shizuku）读 logcat 不受它影响，所以那种机器上要免弹窗只能开这两条。
+     */
+    fun logAccessIsPerSession(): Boolean = android.os.Build.VERSION.SDK_INT >= 33
 
     fun backendLabel(): String = when (backend()) {
         Backend.ROOT -> rootFlavor()?.let { "root（$it）" } ?: "root"
@@ -330,6 +347,9 @@ object ShellRunner {
                 val r = run("pm grant $packageName $perm")
                 if (r.code == 0) okPerms += label else lastError = explainGrantError(r.code, r.stderr, r.stdout)
             }
+            // Android 13 的「一次性日志访问」还压着一层 AppOps。把 READ_LOGS 的 op 设成 allow，
+            // 部分 ROM 上能免掉那个弹窗；设不上也不影响 pm grant 的结果。
+            run("appops set $packageName READ_LOGS allow")
         }
 
         if (rootAvailable()) {

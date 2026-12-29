@@ -476,7 +476,9 @@ fun SettingsScreen(
                     Text(
                         text = "当前通道：" + when (backend) {
                             ShellRunner.Backend.ROOT -> ShellRunner.rootFlavor()?.let { "root（$it）" } ?: "root"
-                            ShellRunner.Backend.SELF_GRANT -> "自授权 READ_LOGS"
+                            ShellRunner.Backend.SELF_GRANT ->
+                                if (ShellRunner.logAccessIsPerSession()) "自授权 READ_LOGS（每次启动需点一次允许）"
+                                else "自授权 READ_LOGS"
                             ShellRunner.Backend.SHIZUKU -> "Shizuku"
                             ShellRunner.Backend.NONE -> "未授权"
                         },
@@ -487,11 +489,14 @@ fun SettingsScreen(
                         text = when (backend) {
                             ShellRunner.Backend.ROOT ->
                                 "root 在位：logcat 直接在本进程里跑，不依赖 Shizuku 存活。"
-                            ShellRunner.Backend.SELF_GRANT ->
+                            ShellRunner.Backend.SELF_GRANT -> (
                                 if (ShellRunner.hasSelfDump())
-                                    "READ_LOGS 与 DUMP 都在本包里：采集、诊断、资源分析都不用 Shizuku，手机重启也还在。"
+                                    "READ_LOGS 与 DUMP 都在本包里：不用开着 Shizuku 也能采集和诊断。"
                                 else
                                     "READ_LOGS 已在本包里（采集不用 Shizuku），DUMP 还没授予，诊断页与资源分析仍走 Shizuku。"
+                                ) + (if (ShellRunner.logAccessIsPerSession())
+                                "注意：Android 13 起系统要求每次会话在弹窗里点一次「允许访问一次」才放行全部日志，这是系统限制，App 绕不过；想免弹窗只能开 root 或用 Shizuku。"
+                            else "")
                             ShellRunner.Backend.SHIZUKU ->
                                 "现在只靠 Shizuku：它被系统杀掉或手机重启后采集会断流，得重新激活一次无线调试。"
                             ShellRunner.Backend.NONE ->

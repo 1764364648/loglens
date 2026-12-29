@@ -41,7 +41,8 @@ class LogApp : Application() {
         // 放在后台线程，失败（Shizuku 没起/没授权/ROM 拒绝）不影响启动。
         Thread {
             runCatching {
-                if (!ShellRunner.hasSelfReadLogs()) {
+                // 有 root 或 Shizuku 就不用自授权：Android 13 上探一次 READ_LOGS 就会弹一次系统弹窗
+                if (!ShellRunner.rootAvailable() && !ShellRunner.shizukuReady() && !ShellRunner.hasSelfReadLogs()) {
                     val report = ShellRunner.selfGrantReadLogs(packageName)
                     SelfLog.i(
                         "perm",
