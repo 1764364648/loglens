@@ -257,6 +257,7 @@ internal fun LogBottomBar(
         LogActionBar(
             paused = ui.paused,
             autoScroll = ui.autoScroll,
+            aiReady = aiCfg.enabled && aiCfg.consented && aiCfg.isReady,
             onPauseToggle = {
                 val next = !ui.paused
                 ui.paused = next
@@ -284,6 +285,38 @@ internal fun LogBottomBar(
                 // 清空后必须回到最新位置，否则新日志进来看不见，像是"清空后就不动了"
                 scope.launch { runCatching { listState.scrollToItem(0) } }
                 Toast.makeText(context, "已清空", Toast.LENGTH_SHORT).show()
+            },
+            onAi = {
+                if (!(aiCfg.enabled && aiCfg.consented && aiCfg.isReady)) {
+                    ui.aiSettingsOpen = true
+                } else {
+                    // 有崩溃就直接分析工具自己切好的那几段（不同签名最多 5 种）；
+                    // 没有崩溃就进多选，让用户勾要看的行，而不是弹一个「没有可发送的日志」
+                    val recent = visible.take(600)
+                    val offset = visible.size - recent.size
+                    val eps = if (recent.isEmpty()) emptyList() else {
+                        CrashEpisodes.scan(recent.asReversed()).map {
+                            it.copy(
+                                from = it.from + offset,
+                                to = it.to + offset,
+                                headIdx = it.headIdx + offset
+                            )
+                        }
+                    }
+                    if (eps.isEmpty()) {
+                        ui.selectMode = true
+                        Toast.makeText(
+                            context,
+                            "没检测到崩溃：勾上要分析的几行，再点下面的 AI",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    } else {
+                        val distinct = LinkedHashMap<String, CrashEpisode>()
+                        eps.forEach { distinct[it.sig] = it }
+                        ui.aiEpisodes = distinct.values.sortedBy { it.from }.takeLast(5)
+                        ui.aiOpen = true
+                    }
+                }
             },
             onExport = { ui.exportOpen = true },
             onShare = {

@@ -48,6 +48,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.BookmarkBorder
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.ExpandLess
@@ -368,8 +369,10 @@ internal fun EmptyLogs(blocked: Boolean, hasAny: Boolean, onlyBookmarked: Boolea
 internal fun LogActionBar(
     paused: Boolean,
     autoScroll: Boolean,
+    aiReady: Boolean,
     onPauseToggle: () -> Unit,
     onClear: () -> Unit,
+    onAi: () -> Unit,
     onExport: () -> Unit,
     onShare: () -> Unit,
     onFollowToggle: () -> Unit
@@ -397,6 +400,13 @@ internal fun LogActionBar(
                 label = "清空",
                 tint = palette.warn,
                 onClick = onClear
+            )
+            BarAction(
+                icon = Icons.Rounded.AutoAwesome,
+                // 常驻入口：以前只有点「多选」才冒出 AI，浏览态下等于没这个功能
+                label = "AI",
+                tint = if (aiReady) colors.primary else colors.onSurfaceVariant,
+                onClick = onAi
             )
             BarAction(
                 icon = Icons.Rounded.Save,
@@ -432,7 +442,8 @@ internal fun BarAction(
         modifier = Modifier
             .clip(RoundedCornerShape(10.dp))
             .clickable { onClick() }
-            .padding(horizontal = 10.dp, vertical = 6.dp),
+            // 底栏从 5 个口变成 6 个（多了常驻 AI），水平内边距收窄，防止「跟随中」被挤断
+            .padding(horizontal = 7.dp, vertical = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(20.dp))
