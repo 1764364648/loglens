@@ -8,6 +8,8 @@
 
 - 修：1.2.10 里点「AI」或设置页的「AI 日志分析」直接闪退。原因是那一版直接用了 Miuix 0.9.2 自带的 `WindowDialog`，它内部（`DialogContentLayout.kt:184`）硬性要求 `LocalNavigationEventDispatcherOwner`——导航事件库分发返回手势用的 CompositionLocal。LogLens 是单 Activity、没接导航，这个 provider 是空的，弹窗刚组合出来就抛 `IllegalStateException: No NavigationEventDispatcher was provided via LocalNavigationEventDispatcherOwner`。现在由 `LogLensTheme` 用官方 helper `rememberNavigationEventDispatcherOwner(true, null)` 建一个根分发器并下发，WindowDialog 的返回手势有了依托；弹窗仍然是 Miuix 原生那套（大圆角浮层、标题 + 摘要 + 正文、底部按键行）。
 
+- 日志页多选时那条底栏（复制 N / 分享 N / AI / 全选 / 退出）也换成 Miuix 的底栏，底色改用 Miuix 的 surface，不再是 M3 的 `BottomAppBar` + `surfaceVariant`。
+
 - 其余所有弹窗一起统一成 Miuix 样式：高亮规则、崩溃归集、导出范围、日志文件、筛选预设、清空确认、取证页、设置页关于与隐私说明等十来处，以前是 Material 3 的 `AlertDialog`（tonal 底色、右下角双按钮），现在统一成大圆角 Miuix 卡片。做法是在 `ui/mx` 加了一个与 M3 同签名的 `AlertDialog` 封装（内部用 Miuix 卡片 + Compose 原生 Dialog），只替换 import，各处弹窗的文案、按钮、业务逻辑一行没动，避免逐个重写改坏逻辑。
 
 - AI 的两个弹窗（设置 / 分析）改用 Miuix 自己画的弹窗，样式和 App 其余界面统一：大圆角浮层、标题下面带一行摘要（分析弹窗那行写「N 行 · 约 X token · 发往哪个 host」）、底部两个等宽按钮（取消描边、确认主色）。以前这两处用的是 Material 3 的 AlertDialog，弹出来跟整个 MIUI 风格界面不像一套。模型选择也从 M3 的下拉浮层改成弹窗里的卡片列表，选中项打勾。

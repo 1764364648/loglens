@@ -38,7 +38,7 @@ import androidx.compose.material.icons.rounded.IosShare
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.ui.text.style.TextOverflow
 import dev.loglens.ui.mx.AlertDialog
-import androidx.compose.material3.BottomAppBar
+import dev.loglens.ui.mx.BottomAppBar
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -1230,10 +1230,7 @@ fun SelectionBar(
 ) {
     val colors = MaterialTheme.colorScheme
     val palette = LocalLogPalette.current
-    BottomAppBar(
-        containerColor = colors.surfaceVariant,
-        contentColor = colors.onSurfaceVariant
-    ) {
+    BottomAppBar {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceEvenly,
