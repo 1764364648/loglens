@@ -96,6 +96,31 @@ class LogcatParserTest {
     }
 
     @Test
+    fun `崩溃只认行首短语：正文里提到崩溃字样的普通日志不算`() {
+        // 崩溃采集 SDK 的初始化日志、业务日志里抄的 ANR 字样，以前整行 contains 会被算成崩溃
+        assertFalse(
+            parse("11-27 14:03:22.123  1234  1250 E CrashSDK: Native crash handler installed")!!.isCrash
+        )
+        assertFalse(
+            parse("11-27 14:03:22.123  1234  1250 E Biz: our ANR in module is 3s")!!.isCrash
+        )
+        assertFalse(
+            parse("11-27 14:03:22.123  1234  1250 E AppOps: attributionTag not declared in manifest")!!.isCrash
+        )
+        // 级别不够也不算：系统只在 ERROR 以上打崩溃头
+        assertFalse(
+            parse("11-27 14:03:22.123  1234  1250 I ActivityManager: ANR in com.x.y")!!.isCrash
+        )
+        // 真正的崩溃头仍然命中（含 native 与 ANR）
+        assertTrue(
+            parse("11-27 14:03:22.123  1234  1250 E libc: Fatal signal 11 (SIGSEGV), code 1")!!.isCrash
+        )
+        assertTrue(
+            parse("11-27 14:03:22.123  1234  1250 E ActivityManager: ANR in com.x.y")!!.isCrash
+        )
+    }
+
+    @Test
     fun `跨年推断：11 月之后遇到 1 月要进位到下一年`() {
         val nov = parse("11-20 10:00:00.000  1  1 I T: a")!!
         val jan = parse("01-05 10:00:00.000  1  1 I T: b")!!

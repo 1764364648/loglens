@@ -109,35 +109,47 @@ object LogcatParser {
     // `-v year` 会在日期前多一个 `yyyy-`；不认它，整行就匹配不上，被当成上一行的续行
     private val DATE_PREFIX = Regex("^(?:\\d{4}-)?\\d{2}-\\d{2}\\s+\\d{2}:\\d{2}:\\d{2}")
 
+    /** 行首的时间戳 + 级别，用来剥掉前缀后再看正文是不是一句崩溃头 */
+    private val HEAD = Regex("^\\s*(?:\\d{4}-)?\\d{2}-\\d{2}\\s+\\d{2}:\\d{2}:\\d{2}\\.\\d{3}\\s+[VDIWEFA]\\s+")
+
     /**
-     * 崩溃标记：只留「出现即说明正在崩」的强信号。
+     * 崩溃头的严格形态。
      *
-     * 这里曾经还有 `Process: `、`Force stopping `、`backtrace:`，三个都会误报——
-     * `Process: ` 任何打印进程信息的行都含它；`Force stopping ` 是用户手动/省电策略主动停应用，
-     * 不是崩溃；`backtrace:` 会被第三方库当调试输出打出来。真崩溃一定伴随 FATAL EXCEPTION /
-     * Fatal signal / ANR in，去掉这三条只会少一堆假阳性，不会漏报。
+     * 只用「以这几个短语开头」还不够：崩溃采集 SDK 自己会打
+     * 「Native crash handler installed」，同样以 Native crash 开头，照样被算成崩溃。
+     * 所以每条都收成完整形态 —— 系统打这些行时格式固定，业务日志模仿不来。
+     *
+     * `FATAL EXCEPTION` 后面必须跟冒号（`FATAL EXCEPTION: main`）；
+     * `Fatal signal` / `signal N` 必须带信号号；`ANR in` 后面必须是进程名；
+     * tombstone 头是三组以上的 `***`。
+     *
+     * 不包含 `Native crash`：这条只有墓碑文件里才有，logcat 里出现的基本都是 SDK 自述。
      */
-    private val CRASH_MARKERS = listOf(
-        "FATAL EXCEPTION",
-        "ANR in ",
-        "Force finishing activity",
-        "signal 11 (SIGSEGV)",
-        "signal 6 (SIGABRT)",
-        "signal 7 (SIGBUS)",
-        "Fatal signal",
-        "Native crash",
-        // tombstone 头部与 native abort：native 崩溃原文最先打这两行
-        "*** *** ***",
-        "Abort message"
+    private val CRASH_HEAD = listOf(
+        Regex("^FATAL EXCEPTION\\s*:", RegexOption.IGNORE_CASE),
+        Regex("^Fatal signal \\d+ \\(SIG", RegexOption.IGNORE_CASE),
+        Regex("^signal \\d+ \\(SIG", RegexOption.IGNORE_CASE),
+        Regex("^ANR in \\S", RegexOption.IGNORE_CASE),
+        Regex("^Force finishing activity", RegexOption.IGNORE_CASE),
+        Regex("^\\*\\*\\* \\*\\*\\*", RegexOption.IGNORE_CASE),
+        Regex("^Abort message\\s*:", RegexOption.IGNORE_CASE)
     )
 
-    fun startsWithTimestamp(line: String): Boolean = DATE_PREFIX.containsMatchIn(line)
+    /** 正文是否本身就是一句崩溃头（大小写不敏感） */
+    private fun isCrashHead(body: String): Boolean {
+        val b = body.trimStart()
+        if (b.isEmpty()) return false
+        return CRASH_HEAD.any { it.matchAt(b, 0) != null }
+    }
 
-    /**
-     * 逐行关键字匹配：一条异常会命中多行（`FATAL EXCEPTION`、`Fatal signal`、`ANR in` 各算一条），
-     * 所以它的计数是**崩溃行数**，不是崩溃次数。按签名归集的次数在 `CrashStats`。
-     */
-    fun isCrash(line: String): Boolean = CRASH_MARKERS.any { line.contains(it) }
+    /** 已知级别的行：级别必须到 ERROR 以上，且正文以崩溃头开头 */
+    fun isCrash(level: LogLevel, message: String): Boolean =
+        level.priority >= LogLevel.ERROR.priority && isCrashHead(message)
+
+    /** 级别未知的原始行：剥掉时间戳后只看正文开头，宁可认它也不能整行 contains */
+    fun isCrash(line: String): Boolean = isCrashHead(HEAD.replaceFirst(line, ""))
+
+    fun startsWithTimestamp(line: String): Boolean = DATE_PREFIX.containsMatchIn(line)
 
     /**
      * @param clock 年份推断状态，由调用方按日志流各持一个；不传则共用默认状态。
@@ -157,7 +169,7 @@ object LogcatParser {
                 level = level,
                 tag = tag.trim().ifEmpty { "-" },
                 message = msg,
-                isCrash = isCrash(line)
+                isCrash = isCrash(level, msg)
             )
         }
         BRIEF.find(line)?.let { m ->
@@ -170,7 +182,7 @@ object LogcatParser {
                 level = LogLevel.fromChar(lvl[0]),
                 tag = tag.trim().ifEmpty { "events" },
                 message = msg,
-                isCrash = isCrash(line)
+                isCrash = isCrash(LogLevel.fromChar(lvl[0]), msg)
             )
         }
         if (startsWithTimestamp(line)) {
