@@ -62,6 +62,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.loglens.data.CrashAggregate
+import dev.loglens.data.CrashArchive
 import dev.loglens.data.FilterPreset
 import dev.loglens.data.IssueHit
 import dev.loglens.data.IssueRule
@@ -623,8 +624,11 @@ fun CrashStatsDialog(
     todayCount: Int,
     weekCount: Int,
     totalCount: Int,
+    /** 磁盘上单独存下来的崩溃条数：>0 时底栏给出「存档」入口 */
+    archiveCount: Int = 0,
     onClear: () -> Unit,
     onJump: (CrashAggregate) -> Unit,
+    onOpenArchive: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
@@ -734,11 +738,96 @@ fun CrashStatsDialog(
             }
         },
         confirmButton = {
-            TextButton(
-                onClick = onDismiss,
-                colors = ButtonDefaults.textButtonColors(contentColor = colors.primary)
-            ) {
-                Text("关闭", style = MaterialTheme.typography.labelLarge)
+            Row {
+                if (archiveCount > 0) {
+                    TextButton(onClick = onOpenArchive) {
+                        Text(
+                            "崩溃存档 $archiveCount 条 · 可分析",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = palette.info
+                        )
+                    }
+                }
+                TextButton(
+                    onClick = onDismiss,
+                    colors = ButtonDefaults.textButtonColors(contentColor = colors.primary)
+                ) {
+                    Text("关闭", style = MaterialTheme.typography.labelLarge)
+                }
+            }
+        }
+    )
+}
+
+/**
+ * 崩溃存档面板：一次崩溃一个文件，滚出缓冲、App 重启之后都还在。
+ *
+ * 这里不做任何解析预览，点一条就直接交给 AI——用户打开这个面板就是因为不想自己看堆栈。
+ */
+@Composable
+fun CrashArchiveDialog(
+    items: List<CrashArchive.Snapshot>,
+    onPick: (CrashArchive.Snapshot) -> Unit,
+    onShare: (CrashArchive.Snapshot) -> Unit,
+    onClearAll: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val colors = MaterialTheme.colorScheme
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("崩溃存档", style = MaterialTheme.typography.titleSmall) },
+        text = {
+            Column {
+                Text(
+                    if (items.isEmpty()) {
+                        "还没有存档。崩过一次就会自动存一份，滚出缓冲也不会丢。"
+                    } else {
+                        "共 ${items.size} 条，一条崩溃一个文件。点一条直接交给 AI 分析，也可以单独分享出去。"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.onSurfaceVariant
+                )
+                Spacer(Modifier.height(10.dp))
+                LazyColumn(Modifier.heightIn(max = 340.dp)) {
+                    items(items) { item ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { onPick(item) }
+                                .padding(horizontal = 8.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    item.sig,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.onSurface,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    "${item.time} · ${item.lineCount} 行 · ${item.sizeBytes / 1024} KB",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.onSurfaceVariant
+                                )
+                            }
+                            TextButton(onClick = { onShare(item) }) {
+                                Text("分享", style = MaterialTheme.typography.labelMedium)
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Row {
+                TextButton(onClick = onClearAll) {
+                    Text("清空存档", style = MaterialTheme.typography.labelLarge)
+                }
+                TextButton(onClick = onDismiss) {
+                    Text("关闭", style = MaterialTheme.typography.labelLarge)
+                }
             }
         }
     )

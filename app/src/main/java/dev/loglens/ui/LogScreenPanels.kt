@@ -9,6 +9,7 @@ import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.ui.platform.LocalContext
+import dev.loglens.data.CrashArchive
 import dev.loglens.data.IssueHit
 import dev.loglens.data.IssueRules
 import dev.loglens.service.OverlayLogService
@@ -142,6 +143,7 @@ internal fun LogDialogs(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val crashDir = remember(context) { java.io.File(context.filesDir, CrashArchive.DIR_NAME) }
 
     ui.actionEntry?.let { entry ->
         EntryActionsDialog(
@@ -310,11 +312,18 @@ internal fun LogDialogs(
     }
 
     if (ui.crashOpen) {
+        // 存档条数在打开时读一次目录：这里是面板入口，不是热路径
+        val archiveCount = remember(ui.crashOpen) { CrashArchive.files(crashDir).size }
         CrashStatsDialog(
             rows = ui.crashRows,
             todayCount = ui.crashCounts.first,
             weekCount = ui.crashCounts.second,
             totalCount = ui.crashCounts.third,
+            archiveCount = archiveCount,
+            onOpenArchive = {
+                ui.crashOpen = false
+                ui.archiveOpen = true
+            },
             onClear = {
                 CrashStats.clear(prefs)
                 ui.crashRows = emptyList()
@@ -331,9 +340,49 @@ internal fun LogDialogs(
                     visible.firstOrNull { it.message.take(sample.length) == sample }
                 }
                 if (target != null) onJump(target)
-                else Toast.makeText(context, "该崩溃不在当前视图内", Toast.LENGTH_SHORT).show()
+                else {
+                    // 定位不到通常就是滚出缓冲了：指条明路，别只丢一句「不在当前视图内」
+                    Toast.makeText(
+                        context,
+                        if (archiveCount > 0) "该崩溃不在当前视图内，点下方「崩溃存档」可直接分析"
+                        else "该崩溃不在当前视图内",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
             },
             onDismiss = { ui.crashOpen = false }
+        )
+    }
+
+    if (ui.archiveOpen) {
+        LaunchedEffect(ui.archiveOpen) {
+            ui.archiveItems = withContext(Dispatchers.IO) { CrashArchive.files(crashDir) }
+        }
+        CrashArchiveDialog(
+            items = ui.archiveItems,
+            onPick = { snap ->
+                ui.archiveOpen = false
+                scope.launch {
+                    val lines = withContext(Dispatchers.IO) { CrashArchive.load(snap.file) }
+                    if (lines.isEmpty()) {
+                        Toast.makeText(context, "这条存档读不出来", Toast.LENGTH_SHORT).show()
+                    } else {
+                        ui.aiArchiveLines = lines
+                        ui.aiEpisodes = listOf(
+                            CrashArchive.episodeOf(lines, snap.sig, snap.time, lines.first().pid)
+                        )
+                        ui.picked.clear()
+                        ui.aiOpen = true
+                    }
+                }
+            },
+            onShare = { snap -> runCatching { ExportFormats.shareFile(context, snap.file, "text/plain") } },
+            onClearAll = {
+                CrashArchive.clear(crashDir)
+                ui.archiveItems = emptyList()
+                Toast.makeText(context, "崩溃存档已清空", Toast.LENGTH_SHORT).show()
+            },
+            onDismiss = { ui.archiveOpen = false }
         )
     }
 }

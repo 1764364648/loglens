@@ -221,6 +221,9 @@ internal class LogScreenUi(
     var aiEpisodes by mutableStateOf<List<CrashEpisode>>(emptyList())
     /** 非空表示这次分析的崩溃来自存档（已经滚出当前缓冲），lines 用这份副本而不是当前列表 */
     var aiArchiveLines by mutableStateOf<List<LogEntry>?>(null)
+    /** 崩溃存档面板：磁盘上单独存下来的崩溃文件 */
+    var archiveOpen by mutableStateOf(false)
+    var archiveItems by mutableStateOf<List<CrashArchive.Snapshot>>(emptyList())
 
     // ── 高亮 / 预设 / 崩溃归集 ──────────────────────────────
     var highlightRules by mutableStateOf(HighlightStore.load(prefs))
@@ -291,6 +294,8 @@ fun LogScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    // 崩溃存档目录：一条崩溃一个文件，App 重启后还能单独拿出来分析
+    val crashDir = remember(context) { java.io.File(context.filesDir, CrashArchive.DIR_NAME) }
 
     val colors = MaterialTheme.colorScheme
     val palette = LocalLogPalette.current
@@ -367,7 +372,7 @@ fun LogScreen(
     LaunchedEffect(Unit) {
         val seed = logs.attach()
         // 后台采集时崩过、用户是事后才进这一页的：进页面先把缓冲里那次崩溃抄进存档
-        if (seed.any { it.isCrash }) CrashArchive.offer(CrashEpisodes.scan(seed), seed)
+        if (seed.any { it.isCrash }) CrashArchive.offer(CrashEpisodes.scan(seed), seed, crashDir)
         if (ui.items.isEmpty() && ui.seen.isEmpty()) {
             for (e in seed.asReversed()) {
                 if (ui.seen.add(e.id)) ui.items.add(e)
@@ -389,7 +394,7 @@ fun LogScreen(
             // 不抄的话「顶部说崩溃 3、AI 说没检测到崩溃」还会再出现
             if (batch.any { it.isCrash }) {
                 val win = logs.recent(1200)
-                CrashArchive.offer(CrashEpisodes.scan(win), win)
+                CrashArchive.offer(CrashEpisodes.scan(win), win, crashDir)
             }
 
             if (ui.pausedRef.get()) {

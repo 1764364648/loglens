@@ -318,11 +318,29 @@ internal fun LogBottomBar(
                         ui.selectMode = false
                         ui.aiOpen = true
                     } else {
-                        // 确实没有崩溃（这次会话还没崩过，或崩溃早于本页打开）：工具自己挑最近的报错行
-                        val auto = LogSegment.autoPick(recent)
-                        if (auto.ids.isEmpty()) {
-                            Toast.makeText(context, "这屏还没有可用日志", Toast.LENGTH_SHORT).show()
-                        } else {
+                        // 内存里没有：去磁盘存档翻（App 重启后内存是空的，但文件还在）。
+                        // 读盘不能在按钮回调里同步做，整段放到协程里，失败再回落到「最近报错行」。
+                        val archiveDir = java.io.File(context.filesDir, CrashArchive.DIR_NAME)
+                        scope.launch {
+                            val snap = withContext(Dispatchers.IO) { CrashArchive.files(archiveDir).firstOrNull() }
+                            val fromDisk = snap?.let { withContext(Dispatchers.IO) { CrashArchive.load(it.file) } }
+                                ?: emptyList()
+                            if (snap != null && fromDisk.isNotEmpty()) {
+                                ui.aiArchiveLines = fromDisk
+                                ui.aiEpisodes = listOf(
+                                    CrashArchive.episodeOf(fromDisk, snap.sig, snap.time, fromDisk.first().pid)
+                                )
+                                ui.picked.clear()
+                                ui.selectMode = false
+                                ui.aiOpen = true
+                                return@launch
+                            }
+                            // 确实没有崩溃（这次会话还没崩过，崩溃早于本页打开，且没落过盘）：
+                            // 工具自己挑最近的报错行
+                            val auto = LogSegment.autoPick(recent)
+                            if (auto.ids.isEmpty()) {
+                                Toast.makeText(context, "这屏还没有可用日志", Toast.LENGTH_SHORT).show()
+                            } else {
                             ui.picked.clear()
                             ui.picked.addAll(auto.ids)
                             ui.aiEpisodes = emptyList()
@@ -335,12 +353,13 @@ internal fun LogBottomBar(
                                 "本会话崩溃 $crashTotal 次都已滚出缓冲，没留下崩溃段；"
                             } else ""
                             Toast.makeText(
-                                context,
-                                "${why}已自动带上${auto.label}" +
-                                    "（共 ${auto.total} 条，取最近 ${auto.ids.size} 条）",
-                                Toast.LENGTH_LONG
-                            ).show()
-                            ui.aiOpen = true
+                                    context,
+                                    "${why}已自动带上${auto.label}" +
+                                        "（共 ${auto.total} 条，取最近 ${auto.ids.size} 条）",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                                ui.aiOpen = true
+                            }
                         }
                     }
                 }

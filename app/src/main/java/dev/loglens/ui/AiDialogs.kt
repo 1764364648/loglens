@@ -352,7 +352,7 @@ fun AiAnalyzeDialog(
         ) {
             if (fromArchive && episodes.isNotEmpty()) {
                 Text(
-                    "这条崩溃已经滚出当前缓冲（缓冲只留最近几千行），以下取自本次会话的崩溃存档",
+                    "这条崩溃已经滚出当前缓冲（缓冲只留最近几千行），以下取自崩溃存档（一次崩溃一个文件，重启也还在）",
                     fontSize = 11.sp,
                     lineHeight = 16.sp,
                     color = colors.primary

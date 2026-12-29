@@ -6,6 +6,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import java.io.File
 
 /**
  * 崩溃存档：它的存在就是为了让「顶部写着崩溃 N、AI 说没检测到崩溃」不再同时出现，
@@ -95,5 +96,65 @@ class CrashArchiveTest {
         // 故意给一个范围超出 lines 的事件：来源坐标系不一致时宁可不存，也不能存错段
         CrashArchive.offer(eps.map { it.copy(from = it.from, to = 999) }, lines)
         assertEquals(0, CrashArchive.size())
+    }
+
+    @Test
+    fun `崩溃落盘后能从文件读回来，内容和索引都对得上`() {
+        val dir = File(System.getProperty("java.io.tmpdir"), "crash-archive-test-" + System.nanoTime())
+        dir.mkdirs()
+        try {
+            val lines = crashLines()
+            CrashArchive.offer(CrashEpisodes.scan(lines), lines, dir)
+
+            // 写盘是后台单线程：等它落下来，最多 3 秒
+            var snaps = emptyList<CrashArchive.Snapshot>()
+            val deadline = System.currentTimeMillis() + 3000
+            while (System.currentTimeMillis() < deadline) {
+                snaps = CrashArchive.files(dir)
+                if (snaps.isNotEmpty()) break
+                Thread.sleep(30)
+            }
+            assertEquals(1, snaps.size)
+            val snap = snaps[0]
+            assertTrue(snap.sig.contains("NullPointerException"))
+            assertTrue(snap.lineCount > 0)
+
+            val back = CrashArchive.load(snap.file)
+            assertEquals(snap.lineCount, back.size)
+            assertTrue(back.first().isCrash)
+            assertTrue(back.any { it.message.contains("NullPointerException") })
+
+            // 由存档行拼出的事件必须能直接出片段
+            val seg = LogSegment.buildEpisode(
+                back,
+                CrashArchive.episodeOf(back, snap.sig, snap.time, back.first().pid)
+            )
+            assertTrue(seg.lines.isNotEmpty())
+        } finally {
+            dir.deleteRecursively()
+            CrashArchive.clear()
+        }
+    }
+
+    @Test
+    fun `同一崩溃重复扫描只落一个文件`() {
+        val dir = File(System.getProperty("java.io.tmpdir"), "crash-archive-dup-" + System.nanoTime())
+        dir.mkdirs()
+        try {
+            val lines = crashLines()
+            repeat(4) { CrashArchive.offer(CrashEpisodes.scan(lines), lines, dir) }
+            var snaps = emptyList<CrashArchive.Snapshot>()
+            val deadline = System.currentTimeMillis() + 3000
+            while (System.currentTimeMillis() < deadline) {
+                snaps = CrashArchive.files(dir)
+                if (snaps.isNotEmpty()) break
+                Thread.sleep(30)
+            }
+            Thread.sleep(200)
+            assertEquals(1, CrashArchive.files(dir).size)
+        } finally {
+            dir.deleteRecursively()
+            CrashArchive.clear()
+        }
     }
 }
