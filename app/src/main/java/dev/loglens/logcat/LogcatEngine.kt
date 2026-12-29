@@ -101,6 +101,13 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
     /** 「为什么没走直读」只提示一次，不跟着看门狗重启刷屏 */
     private var nativeSkipLogged: Boolean = false
 
+    /**
+     * 子进程用 `logcat -B` 吐二进制条目（省掉文本格式化）；
+     * 一旦某台机器的 logcat 不认 -B 或帧头对不上，就关掉它回退到 `-v threadtime`。
+     */
+    @Volatile
+    private var binaryLogcat: Boolean = true
+
     /** 直读用的直接缓冲：每条 log_msg 解码后写进来，一批一次 JNI */
     private val nativeBuf: java.nio.ByteBuffer by lazy {
         java.nio.ByteBuffer.allocateDirect(256 * 1024)
@@ -376,24 +383,21 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
 
     /** 拉起 logcat 进程及其读线程。返回 false 表示彻底失败。 */
     private fun spawn(gen: Int): Boolean {
-        // 只有「本进程自己就有 READ_LOGS 权限位」时直读才成立；有 root / Shizuku 时，
-        // 它们那条路本来就不弹系统授权窗，没必要为直读把窗弹出来。
+        // 本进程自己直读只在「我们有 READ_LOGS 权限位」时成立；
+        // root / Shizuku 换的是子进程的身份，换不到我们身上，所以它们走下面的 -B 二进制流，
+        // 那同样省掉文本格式化这一层。
         if (!nativeDisabled) {
             val permits = ShellRunner.readLogsGranted()
             val hasBetter = ShellRunner.rootAvailable() || ShellRunner.shizukuReady()
-            val libOk = if (!permits || hasBetter) false else LiblogReader.probe()
-            if (!permits || hasBetter || libOk) {
-                if (permits && !hasBetter && libOk && spawnNative(gen)) return true
+            if (permits && !hasBetter) {
+                if (LiblogReader.probe() && spawnNative(gen)) return true
                 if (!nativeSkipLogged) {
                     nativeSkipLogged = true
-                    diag(
-                        "liblog 直读未启用：" + when {
-                            !permits -> "本进程还没有 READ_LOGS 权限位（先授权一次）"
-                            hasBetter -> "本机可用 root / Shizuku，走它们不弹系统授权窗"
-                            else -> "本机 liblog 没有导出读日志的符号"
-                        } + "，继续用 logcat 子进程"
-                    )
+                    diag("本机 liblog 没有导出读日志的符号，改用 logcat -B 二进制条目（同样不做文本格式化）")
                 }
+            } else if (!permits && !hasBetter && !nativeSkipLogged) {
+                nativeSkipLogged = true
+                diag("本进程还没有 READ_LOGS 权限位：先授权一次；这次先用 logcat 读")
             }
         }
         val mySpawn = spawnToken.incrementAndGet()
@@ -404,11 +408,19 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
 
         // events buffer 不并入主命令：它的记录由 system_server 写入，pid 永远是 1000 一类系统进程，
         // 与被采集应用无关。混在一起做 pid 过滤会把 am_* / wm_* 事件全部丢光（等于开关失效）。
+        // events 缓冲是另一套二进制协议（不是 prio+tag\0msg），混进来会让 -B 的帧解析误判，
+        // 所以二进制模式只用于「跟随单个应用」；全局模式仍走文本，保住 events 那些 am_*/wm_* 事件。
+        val useBin = binaryLogcat && !globalMode
         val args = buildList {
             add("logcat")
             add("-b")
             add(if (globalMode) "main,system,crash,events" else LogBuffer.mainSources(buffers))
-            add("-v"); add("threadtime")
+            if (useBin) {
+                // 二进制输出：logcat 不再拼 "12-29 19:40:01.123 1234 5678 I Tag: msg" 这行文本
+                add("-B")
+            } else {
+                add("-v"); add("threadtime")
+            }
             if (serverUidFilter && targetUid > 0) add("--uid=$targetUid")
         }.toTypedArray()
         val command = args.joinToString(" ")
@@ -426,6 +438,7 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
 
         listener.onStarted(
             when {
+                useBin -> "BIN"
                 globalMode -> "GLOBAL"
                 serverUidFilter -> "UID"
                 else -> "PID"
@@ -441,7 +454,9 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
                 }
         )
 
-        outThread = Thread({ readStdout(proc, gen, mySpawn) }, "logcat-stdout").apply {
+        outThread = Thread({
+            if (useBin) readBinary(proc, gen, mySpawn) else readStdout(proc, gen, mySpawn)
+        }, if (useBin) "logcat-binary" else "logcat-stdout").apply {
             isDaemon = true
             start()
         }
@@ -641,6 +656,36 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
             if (running.get() && generation == gen) {
                 diag("events 流中断：${t.message ?: t.javaClass.simpleName}")
             }
+        }
+    }
+
+    /** `logcat -B` 的二进制读线程：拆帧后直接走与直读相同的条目落地逻辑 */
+    private fun readBinary(proc: Process, gen: Int, spawn: Long) {
+        var frames = 0L
+        var alive = true
+        try {
+            alive = LogcatBinaryFrames.decode(proc.inputStream) { prio, pid, tid, nanos, tag, msg ->
+                if (!running.get() || generation != gen || spawn != spawnToken.get()) return@decode
+                frames++
+                lastDataAt = System.currentTimeMillis()
+                emitNative(prio, pid, tid, nanos, tag, msg)
+            }
+        } catch (t: Throwable) {
+            alive = false
+            if (running.get() && generation == gen) {
+                diag("二进制流读取中断：${t.message ?: t.javaClass.simpleName}")
+            }
+        }
+        if (!running.get() || generation != gen || spawn != spawnToken.get()) return
+
+        // 一帧都没认出来，或者帧头不认识：这台机器的 logcat 不适合 -B，退回文本模式重来
+        if (!alive || frames == 0L) {
+            binaryLogcat = false
+            diag(
+                if (frames == 0L) "logcat -B 没有输出可识别的条目，回退到 threadtime 文本模式"
+                else "logcat -B 的条目格式不可识别，回退到 threadtime 文本模式"
+            )
+            spawn(gen)
         }
     }
 

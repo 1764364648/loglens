@@ -137,6 +137,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Locale
 
+/** NATIVE 是本进程直接读 logd，BIN 是让 logcat 子进程吐二进制条目；两者都不做文本格式化 */
+private fun isDirectMode(mode: String) = mode == "NATIVE" || mode == "BIN"
+
 /** 顶栏：目标包名 + 采集状态胶囊。 */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -187,8 +190,8 @@ internal fun LogTopBar(
             // 藏进列表里会被过滤条件筛掉，用户根本没法判断走的哪条
             if (captureMode.isNotBlank()) {
                 StatusChip(
-                    label = if (captureMode == "NATIVE") "直读" else "logcat",
-                    color = if (captureMode == "NATIVE") palette.info else colors.onSurfaceVariant
+                    label = if (isDirectMode(captureMode)) "直读" else "logcat",
+                    color = if (isDirectMode(captureMode)) palette.info else colors.onSurfaceVariant
                 )
                 Spacer(Modifier.width(8.dp))
             }
