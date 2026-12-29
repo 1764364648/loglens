@@ -173,7 +173,13 @@ internal fun ColumnScope.LogListArea(
                     modifier = Modifier.weight(1f),
                     contentPadding = PaddingValues(top = 4.dp, bottom = 12.dp)
                 ) {
-                    items(items = displayRows, key = { it.key }) { row ->
+                    items(
+                        items = displayRows,
+                        key = { it.key },
+                        // 折叠头和普通行视觉结构不同：不声明类型的话，滚动时 Compose 会把
+                        // 普通行的槽位拿去复用一个折叠头，两边都要重建，滚动就掉帧
+                        contentType = { if (it is LogRowItem.Fold) "fold" else "one" }
+                    ) { row ->
                         when (row) {
                             is LogRowItem.One -> {
                                 val entry = row.entry
