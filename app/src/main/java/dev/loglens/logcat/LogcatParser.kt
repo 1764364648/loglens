@@ -97,6 +97,104 @@ object LogcatParser {
 
     fun resetClock() = defaultClock.reset()
 
+    /**
+     * tag 去重池。
+     *
+     * 一个进程的 tag 通常就一两百种，但每行都会新建一个 String。5000 行缓冲里
+     * 重复的 tag 字符串能占掉相当一部分堆，还会让 GC 每次都多扫一堆短命对象。
+     * 池化之后同一 tag 复用同一个实例，内存与 GC 都省。多路流是不同线程，用并发 Map。
+     */
+    private val tagPool = java.util.concurrent.ConcurrentHashMap<String, String>(256)
+
+    private fun internTag(tag: String): String {
+        if (tagPool.size > 4096) tagPool.clear()
+        return tagPool.putIfAbsent(tag, tag) ?: tag
+    }
+
+    /** 手写解析的中间结果：不带 id，失败时不消耗 id，保证 id 连续 */
+    private class Raw(
+        val date: String,
+        val time: String,
+        val pid: Int,
+        val tid: Int,
+        val level: Char,
+        val tag: String,
+        val msg: String
+    )
+
+    /**
+     * `logcat -v threadtime` 的手写解析：格式是定长 + 定分隔符，根本不需要正则。
+     *
+     * 原来每行跑一次 7 组捕获的大正则（外加 destructured 产生的中间数组），
+     * 是解析线程最贵的一笔。这里按位置扫描，零正则、零临时对象，只在最后切 3 段子串。
+     * 任何位置对不上就返回 null，交回正则路径兜底（brief 行、异常格式仍走原逻辑）。
+     */
+    private fun fastThreadtime(line: String): Raw? {
+        val n = line.length
+        var i = 0
+        while (i < n && line[i] != ' ') i++
+        val dateLen = i
+        if (dateLen != 5 && dateLen != 10) return null
+        for (k in 0 until dateLen) {
+            val c = line[k]
+            if (c != '-' && c !in '0'..'9') return null
+        }
+        if (line[dateLen - 3] != '-') return null
+        if (dateLen == 10 && line[2] != '-') return null
+        val date = line.substring(0, dateLen)
+
+        while (i < n && line[i] == ' ') i++
+        if (i + 12 > n) return null
+        for (k in 0 until 12) {
+            val c = line[i + k]
+            val ok = when (k) {
+                2, 5 -> c == ':'
+                8 -> c == '.'
+                else -> c in '0'..'9'
+            }
+            if (!ok) return null
+        }
+        val time = line.substring(i, i + 12)
+        i += 12
+
+        while (i < n && line[i] == ' ') i++
+        val pidStart = i
+        while (i < n && line[i] in '0'..'9') i++
+        if (i == pidStart) return null
+        val pid = line.substring(pidStart, i).toIntOrNull() ?: return null
+
+        while (i < n && line[i] == ' ') i++
+        val tidStart = i
+        while (i < n && line[i] in '0'..'9') i++
+        if (i == tidStart) return null
+        val tid = line.substring(tidStart, i).toIntOrNull() ?: return null
+
+        while (i < n && line[i] == ' ') i++
+        if (i >= n) return null
+        val lvl = line[i]
+        if (lvl !in "VDIWEFA") return null
+        i++
+
+        while (i < n && line[i] == ' ') i++
+        val tagStart = i
+        var colon = -1
+        while (i < n) {
+            if (line[i] == ':') { colon = i; break }
+            i++
+        }
+        if (colon < 0) return null
+        var tagEnd = colon
+        while (tagEnd > tagStart && line[tagEnd - 1] == ' ') tagEnd--
+        val tagRaw = line.substring(tagStart, tagEnd)
+        val tag = if (tagRaw.isEmpty()) "-" else internTag(tagRaw)
+
+        var m = colon + 1
+        if (m < n && line[m] == ' ') m++
+        val msg = if (m < n) line.substring(m) else ""
+
+        return Raw(date, time, pid, tid, lvl, tag, msg)
+    }
+
     private val THREADTIME = Regex(
         "^((?:\\d{4}-)?\\d{2}-\\d{2})\\s+(\\d{2}:\\d{2}:\\d{2}\\.\\d{3})\\s+(\\d+)\\s+(\\d+)\\s+([VDIWEFA])\\s+(.*?)\\s*:[ ]?(.*)$"
     )
@@ -158,6 +256,19 @@ object LogcatParser {
      * @return 解析结果；无法解析且不像新行时返回 null（调用方按续行处理）
      */
     fun parse(line: String, clock: Clock = defaultClock, nextId: () -> Long): LogEntry? {
+        fastThreadtime(line)?.let { r ->
+            val level = LogLevel.fromChar(r.level)
+            return LogEntry(
+                id = nextId(),
+                time = clock.fullDate(r.date) + " " + r.time,
+                pid = r.pid,
+                tid = r.tid,
+                level = level,
+                tag = r.tag,
+                message = r.msg,
+                isCrash = isCrash(level, r.msg)
+            )
+        }
         THREADTIME.find(line)?.let { m ->
             val (date, time, pid, tid, lvl, tag, msg) = m.destructured
             val level = LogLevel.fromChar(lvl[0])
@@ -167,7 +278,7 @@ object LogcatParser {
                 pid = pid.toIntOrNull() ?: 0,
                 tid = tid.toIntOrNull() ?: 0,
                 level = level,
-                tag = tag.trim().ifEmpty { "-" },
+                tag = tag.trim().let { if (it.isEmpty()) "-" else internTag(it) },
                 message = msg,
                 isCrash = isCrash(level, msg)
             )

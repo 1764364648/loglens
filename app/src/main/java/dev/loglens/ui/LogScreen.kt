@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
 import dev.loglens.data.CrashArchive
 import dev.loglens.data.CrashEpisodes
 import dev.loglens.data.IssueHit
@@ -281,6 +282,14 @@ internal class LogScreenUi(
     ExperimentalMaterial3Api::class,
     kotlinx.coroutines.FlowPreview::class
 )
+/** 往上找 Activity：Context 可能被主题/引擎包了几层，直接 cast 往往会失败 */
+private tailrec fun findActivityContext(c: android.content.Context?): android.app.Activity? = when (c) {
+    null -> null
+    is android.app.Activity -> c
+    is android.content.ContextWrapper -> findActivityContext(c.baseContext)
+    else -> null
+}
+
 @Composable
 fun LogScreen(
     prefs: Prefs,
@@ -383,16 +392,29 @@ fun LogScreen(
 
     // 增量刷新，160ms 一批，日志再密也不打满主线程。
     // 这里不订阅任何 StateFlow，而是定时拉：采集侧因此可以完全「零流写入」。
+    // 熄屏/切后台时不再每 160ms 捞列表改写状态：主线程完全不干活，回来时一次补齐。
+    // 采集线程照旧跑（不然回来会缺一段），但 UI 侧的电耗基本归零。
+    val activity = remember(context) { findActivityContext(context) }
     LaunchedEffect(Unit) {
         while (true) {
+            val owner = activity as? androidx.lifecycle.LifecycleOwner
+            val resumed = owner == null || owner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+            if (!resumed) {
+                delay(600)
+                continue
+            }
             delay(160)
-            val batch = logs.drainPending()
+            val drained = logs.drainPending()
+            // 一次塞进来的量超过驻留上限时，更早的那些本来也留不住，
+            // 直接只取最近的，省掉「插进来再被 trim 掉」的双份开销
+            val batch = if (drained.size > maxRows) drained.subList(drained.size - maxRows, drained.size) else drained
             ui.stats = logs.statsSnapshot()
             if (batch.isEmpty()) continue
 
             // 崩溃行一进缓冲就抄一份整段到存档：环形缓冲滚得比用户点 AI 快，
             // 不抄的话「顶部说崩溃 3、AI 说没检测到崩溃」还会再出现
-            if (batch.any { it.isCrash }) {
+            // 判定用 drained 全量：被裁掉的旧行里也可能有崩溃，不能只看显示部分
+            if (drained.any { it.isCrash }) {
                 val win = logs.recent(1200)
                 CrashArchive.offer(CrashEpisodes.scan(win), win, crashDir)
             }

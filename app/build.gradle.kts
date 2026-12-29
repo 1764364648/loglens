@@ -21,8 +21,8 @@ android {
         applicationId = "dev.loglens"
         minSdk = 26
         targetSdk = 36
-        versionCode = 29
-        versionName = "1.3.7"
+        versionCode = 30
+        versionName = "1.3.8"
         vectorDrawables { useSupportLibrary = true }
     }
 
