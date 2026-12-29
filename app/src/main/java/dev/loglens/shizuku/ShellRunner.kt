@@ -98,6 +98,61 @@ object ShellRunner {
 
     fun dumpGranted(): Boolean = permissionGranted(PERM_DUMP)
 
+    /** 自授权通道的健康状态：用来在日志页挂「权限被收回」的提醒 */
+    enum class Health { UNKNOWN, OK, DEGRADED, REVOKED }
+
+    private val grantPrefs: android.content.SharedPreferences?
+        get() = appCtx?.getSharedPreferences("loglens_selfgrant", android.content.Context.MODE_PRIVATE)
+
+    /** 记一笔「这台机器上曾经授成功过」，之后权限位消失才能判成“被系统收回”而不是“没授过” */
+    fun markSelfGrantEver(ever: Boolean = true) {
+        runCatching { grantPrefs?.edit()?.putBoolean("ever", ever)?.apply() }
+    }
+
+    fun selfGrantEver(): Boolean = runCatching {
+        grantPrefs?.getBoolean("ever", false) ?: false
+    }.getOrDefault(false)
+
+    /**
+     * 定期复查自授权通道。
+     *
+     * - OK：权限在、探针也过；
+     * - DEGRADED：权限位还在（checkSelfPermission 说 granted），但探针被挡——ROM 记了权限却不让读；
+     * - REVOKED：以前授成功过，现在权限位没了——系统/ROM 收回了（卸载重装、清数据、闲置重置、OTA 都可能）；
+     * - UNKNOWN：从没授过，或没初始化。
+     */
+    fun healthCheck(): Health {
+        if (appCtx == null) return Health.UNKNOWN
+        val granted = permissionGranted(PERM_READ_LOGS)
+        val working = hasSelfReadLogs()
+        if (granted && working) {
+            markSelfGrantEver(true)
+            return Health.OK
+        }
+        return when {
+            granted -> Health.DEGRADED
+            selfGrantEver() -> Health.REVOKED
+            else -> Health.UNKNOWN
+        }
+    }
+
+    /** 给界面用的短说明，不含技术词汇 */
+    fun healthTitle(h: Health): String = when (h) {
+        Health.REVOKED -> "日志权限被系统收回了"
+        Health.DEGRADED -> "权限还在，但系统不让读日志"
+        Health.OK -> "自授权正常"
+        Health.UNKNOWN -> ""
+    }
+
+    fun healthDetail(h: Health): String = when (h) {
+        Health.REVOKED ->
+            "重装、清数据、ROM 闲置重置或系统升级都可能收回它。采集现在只能退回 Shizuku / root，点右边重新授权即可。"
+        Health.DEGRADED ->
+            "权限位是 granted，但真读一次还是被挡——常见于国产 ROM 的权限监控，或需要额外开关。点右边重试，仍不行就走 Shizuku / root。"
+        Health.OK -> ""
+        Health.UNKNOWN -> ""
+    }
+
     /**
      * DUMP 是否**真能用**。
      *
@@ -288,6 +343,7 @@ object ShellRunner {
 
         val readOk = hasSelfReadLogs()
         val dumpOk = hasSelfDump()
+        if (readOk) markSelfGrantEver(true)
         val detail = when {
             readOk && dumpOk -> "READ_LOGS 与 DUMP 都已授予：采集和诊断都不再依赖 Shizuku（" + okPerms.joinToString(" + ") + "）"
             readOk -> "READ_LOGS 已授予，但 DUMP 没成（" + lastError.ifBlank { "系统拒绝" } + "）：采集已脱钩，诊断页仍需 Shizuku"

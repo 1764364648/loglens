@@ -629,6 +629,7 @@ fun LogScreen(
                     }
                 }
             )
+            PermissionBanner()
             LogNotices(ui = ui, prefs = prefs, blocked = blocked, visible = visible)
             LogListArea(
                 ui = ui,

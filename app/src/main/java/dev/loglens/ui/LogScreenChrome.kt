@@ -84,6 +84,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.loglens.capture.CaptureController
+import dev.loglens.shizuku.ShellRunner
 import dev.loglens.data.AiConfig
 import dev.loglens.data.CrashArchive
 import dev.loglens.data.CrashEpisode
@@ -571,5 +572,90 @@ internal fun LogNotices(
             }
         )
         Spacer(Modifier.height(4.dp))
+    }
+}
+
+/**
+ * 自授权掉线提醒。
+ *
+ * `pm grant` 拿到的东西不是永久的：重装、清数据、ROM 闲置重置、系统升级都可能把它收回去，
+ * 而且收回去时界面上不会有任何动静——用户只会觉得“怎么又只能看自己了”。
+ * 所以这里每 20 秒复查一次（探针自己有 30 秒缓存，不会把 logcat 打爆），
+ * 一旦从“能用”变成“不能用”就挂一条，并给一键重授。
+ */
+@Composable
+internal fun PermissionBanner() {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val colors = MaterialTheme.colorScheme
+
+    var health by remember { mutableStateOf(ShellRunner.Health.UNKNOWN) }
+    var granting by remember { mutableStateOf(false) }
+    var dismissed by remember { mutableStateOf(false) }
+    var lastResult by remember { mutableStateOf("") }
+
+    LaunchedEffect(Unit) {
+        while (true) {
+            health = withContext(Dispatchers.IO) {
+                runCatching { ShellRunner.healthCheck() }.getOrDefault(ShellRunner.Health.UNKNOWN)
+            }
+            delay(20_000)
+        }
+    }
+
+    if (dismissed) return
+    if (health != ShellRunner.Health.REVOKED && health != ShellRunner.Health.DEGRADED) return
+
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 4.dp),
+        shape = RoundedCornerShape(10.dp),
+        color = colors.tertiaryContainer.copy(alpha = 0.55f),
+        contentColor = colors.onTertiaryContainer
+    ) {
+        Column(Modifier.padding(start = 12.dp, top = 8.dp, bottom = 4.dp, end = 4.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        ShellRunner.healthTitle(health),
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        ShellRunner.healthDetail(health),
+                        style = MaterialTheme.typography.labelSmall
+                    )
+                    if (lastResult.isNotBlank()) {
+                        Text(lastResult, style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+                TextButton(
+                    enabled = !granting,
+                    onClick = {
+                        granting = true
+                        scope.launch {
+                            val report = withContext(Dispatchers.IO) {
+                                runCatching { ShellRunner.selfGrantReadLogs(context.packageName) }.getOrNull()
+                            }
+                            val after = withContext(Dispatchers.IO) {
+                                runCatching { ShellRunner.healthCheck() }.getOrDefault(ShellRunner.Health.UNKNOWN)
+                            }
+                            health = after
+                            granting = false
+                            lastResult = when {
+                                report == null -> "重授失败，没拿到结果"
+                                after == ShellRunner.Health.OK -> "已恢复"
+                                else -> report.detail.take(90)
+                            }
+                            if (after == ShellRunner.Health.OK) {
+                                Toast.makeText(context, "自授权已恢复", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    }
+                ) { Text(if (granting) "重授中…" else "重新授权") }
+                TextButton(onClick = { dismissed = true }) { Text("先不管") }
+            }
+        }
     }
 }

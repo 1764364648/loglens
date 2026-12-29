@@ -72,4 +72,16 @@ class GrantErrorTest {
     fun `DUMP 探针退出码非零直接判不可用`() {
         assertFalse(ShellRunner.dumpProbeOk(1, ""))
     }
+
+    @Test
+    fun `掉线提醒两种情况都有标题和说明`() {
+        val revoked = ShellRunner.Health.REVOKED
+        val degraded = ShellRunner.Health.DEGRADED
+        assertTrue(ShellRunner.healthTitle(revoked).isNotBlank())
+        assertTrue(ShellRunner.healthDetail(revoked).isNotBlank())
+        assertTrue(ShellRunner.healthTitle(degraded).isNotBlank())
+        assertTrue(ShellRunner.healthDetail(degraded).isNotBlank())
+        assertTrue(ShellRunner.healthTitle(ShellRunner.Health.OK).isNotBlank())
+        assertTrue(ShellRunner.healthTitle(ShellRunner.Health.UNKNOWN).isBlank())
+    }
 }
