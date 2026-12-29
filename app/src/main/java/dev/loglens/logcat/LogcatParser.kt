@@ -221,6 +221,10 @@ object LogcatParser {
      * `Fatal signal` / `signal N` 必须带信号号；`ANR in` 后面必须是进程名；
      * tombstone 头是三组以上的 `***`。
      *
+     * 不含 `Force finishing activity`：这是 ActivityManager 主动结束一个 Activity
+     * （切后台被杀、任务栈清理、用户划掉任务卡），每个应用每次退后台都可能来一行，
+     * 和「崩溃」没有关系。以前把它当崩溃头，结果是「明明没崩，却记了 3 次崩溃」。
+     *
      * 不包含 `Native crash`：这条只有墓碑文件里才有，logcat 里出现的基本都是 SDK 自述。
      */
     private val CRASH_HEAD = listOf(
@@ -228,7 +232,6 @@ object LogcatParser {
         Regex("^Fatal signal \\d+ \\(SIG", RegexOption.IGNORE_CASE),
         Regex("^signal \\d+ \\(SIG", RegexOption.IGNORE_CASE),
         Regex("^ANR in \\S", RegexOption.IGNORE_CASE),
-        Regex("^Force finishing activity", RegexOption.IGNORE_CASE),
         Regex("^\\*\\*\\* \\*\\*\\*", RegexOption.IGNORE_CASE),
         Regex("^Abort message\\s*:", RegexOption.IGNORE_CASE)
     )

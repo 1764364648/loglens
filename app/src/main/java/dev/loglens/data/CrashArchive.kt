@@ -93,6 +93,23 @@ object CrashArchive {
         }
     }
 
+    /**
+     * 清掉历史版本「把 `Force finishing activity` 当崩溃」写下的存档。
+     *
+     * 那条已经不是崩溃头了（AM 主动结束 Activity，切后台就可能出现），但旧文件留在磁盘上，
+     * 会让「今日崩溃」永远比实际多几次。样本 + 内存记录一起清。
+     */
+    fun purgeForceFinishing(dir: File) {
+        synchronized(lock) { hits.removeAll { it.sig.contains("Force finishing activity", true) } }
+        val all = dir.listFiles { f -> f.isFile && f.name.endsWith(".log") } ?: return
+        for (f in all) {
+            val head = runCatching { f.useLines { it.firstOrNull() } }.getOrNull() ?: continue
+            if (head.contains("Force finishing activity", ignoreCase = true)) {
+                runCatching { f.delete() }
+            }
+        }
+    }
+
     /** 最新的一条内存存档；没有就返回 null */
     fun latest(): Hit? = synchronized(lock) { hits.lastOrNull() }
 

@@ -53,7 +53,8 @@ class LogRepository(private val defaultCapacity: Int = 5000) {
         synchronized(lock) {
             buffer.addLast(entry)
             totalValue++
-            if (entry.isCrash) {
+            // 历史回放里的崩溃不算「会话崩溃」，否则一开始捕获就凭空多出几次
+            if (entry.isLiveCrash) {
                 crashValue++
                 crash = true
             }

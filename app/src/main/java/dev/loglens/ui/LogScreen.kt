@@ -304,7 +304,12 @@ fun LogScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     // 崩溃存档目录：一条崩溃一个文件，App 重启后还能单独拿出来分析
-    val crashDir = remember(context) { java.io.File(context.filesDir, CrashArchive.DIR_NAME) }
+    val crashDir = remember(context) {
+        val d = java.io.File(context.filesDir, CrashArchive.DIR_NAME)
+        // 旧版本把「Force finishing activity」当崩溃记过，进页面顺手清一次
+        runCatching { CrashArchive.purgeForceFinishing(d) }
+        d
+    }
 
     val colors = MaterialTheme.colorScheme
     val palette = LocalLogPalette.current
@@ -381,7 +386,8 @@ fun LogScreen(
     LaunchedEffect(Unit) {
         val seed = logs.attach()
         // 后台采集时崩过、用户是事后才进这一页的：进页面先把缓冲里那次崩溃抄进存档
-        if (seed.any { it.isCrash }) CrashArchive.offer(CrashEpisodes.scan(seed), seed, crashDir)
+        // 只抄本次会话的崩溃：历史回放里的旧崩溃不进存档，否则「今日崩溃」会把往事算进来
+        if (seed.any { it.isLiveCrash }) CrashArchive.offer(CrashEpisodes.scan(seed), seed, crashDir)
         if (ui.items.isEmpty() && ui.seen.isEmpty()) {
             for (e in seed.asReversed()) {
                 if (ui.seen.add(e.id)) ui.items.add(e)
@@ -414,7 +420,7 @@ fun LogScreen(
             // 崩溃行一进缓冲就抄一份整段到存档：环形缓冲滚得比用户点 AI 快，
             // 不抄的话「顶部说崩溃 3、AI 说没检测到崩溃」还会再出现
             // 判定用 drained 全量：被裁掉的旧行里也可能有崩溃，不能只看显示部分
-            if (drained.any { it.isCrash }) {
+            if (drained.any { it.isLiveCrash }) {
                 val win = logs.recent(1200)
                 CrashArchive.offer(CrashEpisodes.scan(win), win, crashDir)
             }

@@ -39,8 +39,18 @@ data class LogEntry(
     /** 多行日志的续行 */
     val isContinuation: Boolean = false,
     /** 未解析的原始行 */
-    val isRaw: Boolean = false
+    val isRaw: Boolean = false,
+    /**
+     * 来自「开始捕获之前」的历史日志。
+     *
+     * 历史整段落盘之后，尾部一段会被解进内存窗口给界面显示。这些行如果本身是崩溃
+     * （上次运行留下的 FATAL EXCEPTION），照样要染色、照样能被 is:crash 筛出来，
+     * 但绝不能算进「本次会话崩溃」、不能触发崩溃通知与归档——那是过去发生的事。
+     */
+    val isHistorical: Boolean = false
 ) {
+    /** 本次会话里真的发生的崩溃：历史回放的不算 */
+    val isLiveCrash: Boolean get() = isCrash && !isHistorical
     /**
      * 命中的内置问题规则位掩码（第 i 位对应 IssueRules.builtin[i]），0 表示没命中。
      *

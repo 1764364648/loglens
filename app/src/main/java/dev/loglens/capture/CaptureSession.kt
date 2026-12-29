@@ -288,7 +288,8 @@ internal class CaptureSession(private val deps: CaptureDeps) {
                         deps.logs().add(entry)
                         writer?.enqueue(entry)
                         val c = ctx ?: return
-                        if (!entry.isCrash) return
+                        // 历史回放里的崩溃不通知、不写现场快照：那是开始捕获之前的事
+                        if (!entry.isLiveCrash) return
                         // 快照要带「崩溃前 200 行」，这一步是内存读取（微秒级），留在读线程；
                         // 写盘不是：几百 KB 的 bufferedWriter 压在 logcat 读线程上，
                         // 写那 200 行的瞬间整条日志流是停的。所以拆成「读线程取快照 + IO 线程写盘」。

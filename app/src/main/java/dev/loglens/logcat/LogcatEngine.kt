@@ -61,7 +61,7 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
         const val PID_FULL_SCAN_MS = 40_000L
 
         /** 历史落盘后回读进内存窗口的条数（界面看的就是这一段，往前留在文件里） */
-        const val HISTORY_TAIL = 8_000
+        const val HISTORY_TAIL = 5_000
 
         /** 历史文件单次落盘上限：再大就截断，避免一次占满存储 */
         const val HISTORY_MAX_BYTES = 512L * 1024 * 1024
@@ -623,7 +623,8 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
                 LogcatBinaryFrames.decode(raw) { prio, pid, tid, nanos, tag, msg ->
                     if (!running.get()) return@decode
                     tailEmitted++
-                    emitNative(prio, pid, tid, nanos, tag, msg)
+                    // 这一段是「开始捕获之前」的历史：显示、可筛，但不进会话崩溃统计
+                    emitNative(prio, pid, tid, nanos, tag, msg, historical = true)
                 }
             }
         }.onFailure { diag("历史尾部回读失败：${it.message ?: it.javaClass.simpleName}") }
@@ -703,7 +704,15 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
         }
     }
 
-    private fun emitNative(prio: Int, pid: Int, tid: Int, nanos: Long, tag: String, msg: String) {
+    private fun emitNative(
+        prio: Int,
+        pid: Int,
+        tid: Int,
+        nanos: Long,
+        tag: String,
+        msg: String,
+        historical: Boolean = false
+    ) {
         scanned.incrementAndGet()
         val acceptAll = globalMode || (serverUidFilter && pidSet.isEmpty())
         if (!acceptAll && pid > 0 && !pidSet.contains(pid)) return
@@ -733,7 +742,8 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
                     level = level,
                     tag = tag,
                     message = msg,
-                    isCrash = LogcatParser.isCrash(level, msg)
+                    isCrash = LogcatParser.isCrash(level, msg),
+                    isHistorical = historical
                 )
             )
             return
@@ -749,7 +759,8 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
                         level = level,
                         tag = tag,
                         message = line,
-                        isCrash = LogcatParser.isCrash(level, line)
+                        isCrash = LogcatParser.isCrash(level, line),
+                        isHistorical = historical
                     )
                 )
             } else {
@@ -763,7 +774,8 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
                         tag = tag,
                         message = line,
                         isCrash = LogcatParser.isCrash(line),
-                        isContinuation = true
+                        isContinuation = true,
+                        isHistorical = historical
                     )
                 )
             }
