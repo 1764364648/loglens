@@ -40,6 +40,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.loglens.capture.CaptureController
+import dev.loglens.data.AiConfig
 import dev.loglens.data.AppRepository
 import dev.loglens.data.AppGraph
 import dev.loglens.data.Prefs
@@ -58,7 +59,7 @@ import dev.loglens.ui.theme.LocalLogPalette
 /**
  * 设置页（应用唯一的一个设置入口）。
  *
- * 分四组：采集行为 → 日志显示 → 存储与落盘 → 关于。
+ * 分五组：采集行为 → 日志显示 → 存储与落盘 → AI 分析 → 关于。
  * 首页只留三个高频采集开关，其余全部归到这里，日志页不再散落显示类开关。
  */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -93,6 +94,14 @@ fun SettingsScreen(
     var logFileMaxMb by remember { mutableStateOf(prefs.logFileMaxMb) }
     var logFileKeep by remember { mutableStateOf(prefs.logFileKeep) }
     var showPrivacy by remember { mutableStateOf(false) }
+
+    // AI 是 BYOK：Key 和端点都在这儿配。设置页必须给稳定入口，
+    // 不能只藏在日志页的多选栏里——用户没抓到崩溃之前根本碰不到。
+    var aiSettingsOpen by remember { mutableStateOf(false) }
+    // AiConfig 每次 get 都现读 SharedPreferences，重组本身不会察觉变化，
+    // 弹窗保存后靠这个计数强制重算一次状态文案。
+    var aiVersion by remember { mutableStateOf(0) }
+    val aiCfg = remember { AiConfig(context) }
 
     // 版本号要查 PackageManager，别在组合里同步做
     var versionName by remember { mutableStateOf("—") }
@@ -382,7 +391,68 @@ fun SettingsScreen(
                 }
             }
 
-            // ── 4. 关于 ──────────────────────────────────────
+            // ── 4. AI 分析 ───────────────────────────────────
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = colors.surfaceVariant)
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    SectionHeader("AI 分析")
+                    val aiReady = remember(aiVersion) { aiCfg.isReady }
+                    val aiOn = remember(aiVersion) { aiCfg.enabled && aiCfg.consented }
+                    val aiModel = remember(aiVersion) { aiCfg.model }
+                    val aiHost = remember(aiVersion) {
+                        aiCfg.baseUrl.removePrefix("https://").removePrefix("http://").trimEnd('/')
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { aiSettingsOpen = true },
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                "API Key 与模型",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.onSurface
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                when {
+                                    !aiReady -> "未配置：填端点、模型、Key 之后才能用"
+                                    aiOn -> "已启用 · $aiModel @ $aiHost"
+                                    else -> "填好了 $aiModel，开关还没开"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.onSurfaceVariant,
+                                lineHeight = 17.sp
+                            )
+                        }
+                        Text(
+                            "去设置",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.primary
+                        )
+                    }
+                    HorizontalDivider(color = colors.outlineVariant)
+                    Text(
+                        "Key 用 Android Keystore 加密后只存在本机；请求直接发到你填的端点，费用算你自己账号。" +
+                            "不开的时候不联网。",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.onSurfaceVariant,
+                        lineHeight = 17.sp
+                    )
+                }
+            }
+
+            // ── 5. 关于 ──────────────────────────────────────
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(16.dp),
@@ -422,6 +492,17 @@ fun SettingsScreen(
                         lineHeight = 18.sp
                     )
                 }
+            }
+
+            if (aiSettingsOpen) {
+                AiSettingsDialog(
+                    cfg = aiCfg,
+                    onDismiss = { aiSettingsOpen = false },
+                    onReady = {
+                        aiSettingsOpen = false
+                        aiVersion++
+                    }
+                )
             }
 
             if (showPrivacy) {
@@ -548,7 +629,8 @@ private fun PrivacyDialog(onDismiss: () -> Unit) {
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text(
-                    "LogLens 不申请联网权限，没有统计 SDK，不上传任何数据。日志只留在你这台手机上。",
+                    "LogLens 没有统计 SDK，不自动上传任何数据，日志默认只留在你这台手机上。" +
+                        "唯一的联网动作是：你自己在设置里配好 AI 端点后，主动点「发送」的那一次。",
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.onSurface,
                     lineHeight = 19.sp
@@ -574,6 +656,10 @@ private fun PrivacyDialog(onDismiss: () -> Unit) {
                 PrivacyLine(
                     "落盘（可选）",
                     "开启后写入 Android/data/dev.loglens/files/，按你设置的单个文件上限与保留份数自动滚动删除。关闭即不再写入。"
+                )
+                PrivacyLine(
+                    "联网（INTERNET，可选）",
+                    "只在你填好 AI 端点、并在日志页主动点「发送」时使用。发出去的是预览里那几段片段，Key 加密存在本机，不经任何中转服务器。"
                 )
 
                 Text("不读取什么", style = MaterialTheme.typography.labelMedium, color = colors.onSurface)
