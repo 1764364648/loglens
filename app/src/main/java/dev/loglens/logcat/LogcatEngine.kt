@@ -57,14 +57,6 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
         /** 完整 ps 兜底间隔：快路径只能说明「主进程还在」，子进程增减交给这条兜底 */
         const val PID_FULL_SCAN_MS = 40_000L
 
-        /**
-         * 起始回看条数。
-         *
-         * 不带这个参数时 logcat 会把整块环形缓冲从最老一条开始全吐出来：快手动辄几十万到上百万条，
-         * 而界面本来就只显示最后几千行。源头少读 99%，比在下游做任何解码优化都值。
-         * `-T` 是「先吐最近 N 行，然后继续跟随」，不退出，所以实时性不受影响。
-         */
-        const val BACKLOG = 20_000
     }
 
     private var process: Process? = null
@@ -424,7 +416,6 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
             add("logcat")
             add("-b")
             add(if (globalMode) "main,system,crash,events" else LogBuffer.mainSources(buffers))
-            add("-T"); add(BACKLOG.toString())
             if (useBin) {
                 // 二进制输出：logcat 不再拼 "12-29 19:40:01.123 1234 5678 I Tag: msg" 这行文本
                 add("-B")
@@ -509,8 +500,7 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
             }
             if (mask == 0) mask = 1 shl 0
         }
-        // 直读也只要最近一段：tail 参数交给 logd 去做，比读全量再丢便宜
-        val handle = LiblogReader.open(mask, BACKLOG)
+        val handle = LiblogReader.open(mask, 0)
         if (handle == 0L) return false
         nativeHandle = handle
         lastDataAt = System.currentTimeMillis()
