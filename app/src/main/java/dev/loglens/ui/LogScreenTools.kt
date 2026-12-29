@@ -157,12 +157,39 @@ internal fun LogToolsArea(
     val palette = LocalLogPalette.current
     val showCounts = prefs.showLevelCounts
 
+    /**
+     * 退出当前预设并清掉整套筛选。
+     *
+     * 只清搜索词是不够的：预设带的不止 query（还有级别、只看崩溃、tag、pid），
+     * 只清词会出现「chip 已经不亮了，可见的却还是被筛过的那点东西」这种自相矛盾。
+     */
+    fun clearAllFilters() {
+        ui.activePreset = null
+        ui.query = ""
+        ui.regex = false
+        prefs.searchRegex = false
+        ui.minPriority = LogLevel.VERBOSE.priority
+        prefs.minLevelPriority = ui.minPriority
+        ui.onlyCrash = false
+        ui.onlyBookmarked = false
+        ui.tagInclude = ""
+        ui.tagExclude = ""
+        ui.pidFilter = ""
+        prefs.filterTagsInclude = ""
+        prefs.filterTagsExclude = ""
+        prefs.filterPids = ""
+    }
+
     FilterSection(
         query = ui.query,
         onQueryChange = {
+            // 手动改了搜索词就不再是某个预设：否则预设 chip 会一直亮着，
+            // 只能靠再点一次那个 chip 才灭，而且亮着本身也不符合实际条件了
+            if (ui.activePreset != null) ui.activePreset = null
             ui.query = it
             prefs.searchRegex = ui.regex
         },
+        onClearFilters = { clearAllFilters() },
         regex = ui.regex,
         onRegexToggle = {
             ui.regex = !ui.regex
@@ -205,6 +232,11 @@ internal fun LogToolsArea(
         presets = ui.presets,
         activePreset = ui.activePreset,
         onApplyPreset = { p ->
+            if (ui.activePreset == p.name) {
+                // 再点一次同一个预设 = 取消它。没有搜索词的预设（如「原生 / DSP 报错」）
+                // 根本没有叉可点，不这样就会一直退不出来
+                clearAllFilters()
+            } else {
             ui.activePreset = p.name
             ui.query = p.query
             ui.regex = p.regex
@@ -219,6 +251,7 @@ internal fun LogToolsArea(
             prefs.filterTagsInclude = p.tagsInclude
             prefs.filterTagsExclude = p.tagsExclude
             prefs.filterPids = p.pids
+            }
         },
         onDeletePreset = { p ->
             if (!p.builtin) {

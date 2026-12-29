@@ -399,6 +399,7 @@ internal fun LogDialogs(
 internal fun FilterSection(
     query: String,
     onQueryChange: (String) -> Unit,
+    onClearFilters: () -> Unit,
     regex: Boolean,
     onRegexToggle: () -> Unit,
     regexInvalid: Boolean,
@@ -440,7 +441,7 @@ internal fun FilterSection(
             },
             trailingIcon = {
                 if (query.isNotEmpty()) {
-                    IconButton(onClick = { onQueryChange("") }) {
+                    IconButton(onClick = onClearFilters) {
                         Icon(
                             Icons.Rounded.Close,
                             contentDescription = "清除",
