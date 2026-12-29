@@ -65,6 +65,7 @@ import top.yukonga.miuix.kmp.basic.Switch as MiuixSwitch
 import top.yukonga.miuix.kmp.basic.Text as MiuixText
 import top.yukonga.miuix.kmp.theme.LocalContentColor as MiuixLocalContentColor
 import top.yukonga.miuix.kmp.theme.MiuixTheme
+import top.yukonga.miuix.kmp.window.WindowDialog as MiuixWindowDialog
 
 /** 兼容占位：原 Material3 实验性注解，Miuix 侧无需 OptIn */
 @RequiresOptIn(level = RequiresOptIn.Level.WARNING)
@@ -706,4 +707,32 @@ fun OutlinedTextField(
             }
         }
     }
+}
+
+/* ---------------- Dialog ---------------- */
+
+/**
+ * Miuix 原生弹窗（WindowDialog）。
+ *
+ * 页面本来就是 Miuix 画的，弹窗却用 material3.AlertDialog，一弹出来就是两套观感：
+ * M3 的 tonal surface + 24dp 圆角、按钮挤在右下角，跟 MIUI 那种大圆角浮层对不上。
+ * 这里把弹窗也交给 Miuix 自己画，正文和底部按键行由调用方排。
+ */
+@Composable
+fun Dialog(
+    show: Boolean,
+    title: String,
+    onDismissRequest: () -> Unit,
+    modifier: Modifier = Modifier,
+    summary: String = "",
+    content: @Composable () -> Unit,
+) {
+    MiuixWindowDialog(
+        show = show,
+        modifier = modifier,
+        title = title,
+        summary = summary,
+        onDismissRequest = onDismissRequest,
+        content = { content() }
+    )
 }

@@ -1,6 +1,5 @@
 package dev.loglens.ui
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -8,6 +7,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -15,15 +15,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Switch
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -42,6 +34,14 @@ import dev.loglens.data.AiConfig
 import dev.loglens.data.CrashEpisode
 import dev.loglens.data.LogEntry
 import dev.loglens.data.LogSegment
+import dev.loglens.ui.mx.Button
+import dev.loglens.ui.mx.Card
+import dev.loglens.ui.mx.CircularProgressIndicator
+import dev.loglens.ui.mx.Dialog
+import dev.loglens.ui.mx.OutlinedTextField
+import dev.loglens.ui.mx.Switch
+import dev.loglens.ui.mx.Text
+import dev.loglens.ui.mx.TextButton
 import kotlinx.coroutines.launch
 
 /**
@@ -49,6 +49,9 @@ import kotlinx.coroutines.launch
  *
  * 这里不写「我们帮你付」这种话：调用走用户自己的 Key，费用也在用户自己账上。
  * 换来的是 LogLens 不需要托管任何凭据、也不承担任何数据合规责任。
+ *
+ * 弹窗体走 Miuix（[Dialog] + mx 控件），不再混用 material3 的 AlertDialog：
+ * 页面本身是 Miuix 画的，弹窗另起一套观感会很割裂。
  */
 @Composable
 fun AiSettingsDialog(
@@ -62,7 +65,7 @@ fun AiSettingsDialog(
     var key by remember { mutableStateOf("") }
     var enabled by remember { mutableStateOf(cfg.enabled) }
 
-    // 模型名不让用户凭记忆敲：拿 Key 去问端点有哪些模型，回来从下拉里挑。
+    // 模型名不让用户凭记忆敲：拿 Key 去问端点有哪些模型，回来从列表里挑。
     var models by remember { mutableStateOf<List<String>>(emptyList()) }
     var pickOpen by remember { mutableStateOf(false) }
     var fetching by remember { mutableStateOf(false) }
@@ -102,137 +105,165 @@ fun AiSettingsDialog(
         if (cfg.hasKey() && models.isEmpty()) fetch()
     }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("AI 日志分析", style = MaterialTheme.typography.titleMedium) },
-        text = {
-            Column(
-                modifier = Modifier
-                    .heightIn(max = 430.dp)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Text(
-                    "默认关闭。端点和 Key 由你自己填，调用费用算你自己账上，LogLens 不代理也不转存。" +
-                        "开启后，只有你点「发送」的那一段日志会离开本机。",
-                    fontSize = 12.sp,
-                    lineHeight = 17.sp,
-                    color = colors.onSurfaceVariant
-                )
-                OutlinedTextField(
-                    value = base,
-                    onValueChange = { base = it },
-                    label = { Text("Base URL") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Text(
-                    "例：https://api.deepseek.com/v1 / https://api.openai.com/v1",
-                    fontSize = 11.sp,
-                    color = colors.onSurfaceVariant
-                )
-                OutlinedTextField(
-                    value = key,
-                    onValueChange = {
-                        key = it
-                        fetchMsg = ""
-                    },
-                    label = { Text("API Key") },
-                    singleLine = true,
-                    placeholder = {
-                        Text(if (cfg.hasKey()) "已存 ${cfg.keyHint}，留空表示不修改" else "sk-…")
-                    },
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Text(
-                    "Key 用系统 Keystore 加密后只存本机，不会进日志，也不会进导出文件。",
-                    fontSize = 11.sp,
-                    lineHeight = 16.sp,
-                    color = colors.onSurfaceVariant
-                )
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("模型", fontSize = 12.sp, color = colors.onSurfaceVariant)
-                    Spacer(Modifier.weight(1f))
-                    TextButton(onClick = fetch, enabled = !fetching) {
-                        Text(
-                            if (fetching) "获取中…"
-                            else if (models.isEmpty()) "获取模型列表"
-                            else "刷新列表"
-                        )
-                    }
+    Dialog(
+        show = true,
+        title = "AI 日志分析",
+        summary = "调用走你自己的 Key，LogLens 不代理也不转存",
+        onDismissRequest = onDismiss
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 400.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                "默认关闭。端点和 Key 由你自己填，调用费用算你自己账上。" +
+                    "开启后，只有你点「发送」的那一段日志会离开本机。",
+                fontSize = 12.sp,
+                lineHeight = 17.sp,
+                color = colors.onSurfaceVariant
+            )
+            OutlinedTextField(
+                value = base,
+                onValueChange = { base = it },
+                label = { Text("Base URL") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+            Text(
+                "例：https://api.deepseek.com/v1 / https://api.openai.com/v1",
+                fontSize = 11.sp,
+                color = colors.onSurfaceVariant
+            )
+            OutlinedTextField(
+                value = key,
+                onValueChange = {
+                    key = it
+                    fetchMsg = ""
+                },
+                label = { Text("API Key") },
+                singleLine = true,
+                placeholder = {
+                    Text(if (cfg.hasKey()) "已存 ${cfg.keyHint}，留空表示不修改" else "sk-…")
+                },
+                modifier = Modifier.fillMaxWidth()
+            )
+            Text(
+                "Key 用系统 Keystore 加密后只存本机，不会进日志，也不会进导出文件。",
+                fontSize = 11.sp,
+                lineHeight = 16.sp,
+                color = colors.onSurfaceVariant
+            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("模型", fontSize = 12.sp, color = colors.onSurfaceVariant)
+                Spacer(Modifier.weight(1f))
+                TextButton(onClick = fetch, enabled = !fetching) {
+                    Text(
+                        if (fetching) "获取中…"
+                        else if (models.isEmpty()) "获取模型列表"
+                        else "刷新列表"
+                    )
                 }
-                Box(Modifier.fillMaxWidth()) {
-                    OutlinedTextField(
-                        value = model,
-                        onValueChange = {},
-                        readOnly = true,
-                        singleLine = true,
-                        label = { Text("当前模型") },
-                        placeholder = {
-                            Text(if (models.isEmpty()) "点右上「获取模型列表」" else "点这里从列表里选")
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    // 透明覆盖层：readOnly 的输入框自己吃不到点击，让这一层去开菜单
-                    Box(
-                        Modifier
-                            .matchParentSize()
-                            .clip(RoundedCornerShape(4.dp))
-                            .clickable { if (models.isNotEmpty()) pickOpen = true }
-                    )
-                    DropdownMenu(expanded = pickOpen, onDismissRequest = { pickOpen = false }) {
+            }
+            Box(Modifier.fillMaxWidth()) {
+                OutlinedTextField(
+                    value = model,
+                    onValueChange = {},
+                    readOnly = true,
+                    singleLine = true,
+                    label = { Text("当前模型") },
+                    placeholder = {
+                        Text(if (models.isEmpty()) "点右上「获取模型列表」" else "点这里从列表里选")
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                // 透明覆盖层：readOnly 的输入框自己吃不到点击，让这一层去展开列表
+                Box(
+                    Modifier
+                        .matchParentSize()
+                        .clip(RoundedCornerShape(14.dp))
+                        .clickable { if (models.isNotEmpty()) pickOpen = !pickOpen }
+                )
+            }
+            // 模型列表直接铺在弹窗里（Miuix 卡片 + 行），不弹 M3 的 DropdownMenu 浮层
+            if (pickOpen && models.isNotEmpty()) {
+                Card(modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier
+                            .heightIn(max = 200.dp)
+                            .verticalScroll(rememberScrollState())
+                    ) {
                         models.forEach { id ->
-                            DropdownMenuItem(
-                                text = { Text(id, fontSize = 13.sp) },
-                                onClick = {
-                                    model = id
-                                    pickOpen = false
-                                }
-                            )
+                            val pickedNow = id == model
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        model = id
+                                        pickOpen = false
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    id,
+                                    fontSize = 13.sp,
+                                    color = if (pickedNow) colors.primary else colors.onSurface,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                if (pickedNow) Text("✓", fontSize = 13.sp, color = colors.primary)
+                            }
                         }
                     }
                 }
-                if (fetchMsg.isNotBlank()) {
-                    Text(
-                        fetchMsg,
-                        fontSize = 11.sp,
-                        lineHeight = 16.sp,
-                        color = colors.onSurfaceVariant
-                    )
-                }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Switch(checked = enabled, onCheckedChange = { enabled = it })
-                    Spacer(Modifier.width(10.dp))
-                    Text("启用 AI 分析", fontSize = 13.sp)
-                }
+            }
+            if (fetchMsg.isNotBlank()) {
                 Text(
-                    "打开这个开关就表示你同意：把选中的那一段日志发到上面这个端点。只有你点「发送」时才会联网。",
+                    fetchMsg,
                     fontSize = 11.sp,
                     lineHeight = 16.sp,
                     color = colors.onSurfaceVariant
                 )
-                if (cfg.hasKey()) {
-                    TextButton(onClick = {
-                        cfg.clearKey()
-                        key = ""
-                    }) { Text("清除已保存的 Key") }
-                }
             }
-        },
-        confirmButton = {
-            TextButton(onClick = {
-                cfg.baseUrl = base
-                cfg.model = model
-                cfg.enabled = enabled
-                // 单独那个「我知道日志会外发」的开关撤了：启用开关本身就是那个同意，
-                // 说明文字已经贴在下面对不上再来一个开关。
-                cfg.consented = enabled
-                if (key.isNotBlank()) cfg.setApiKey(key)
-                onReady()
-            }) { Text("保存") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
-    )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Switch(checked = enabled, onCheckedChange = { enabled = it })
+                Spacer(Modifier.width(10.dp))
+                Text("启用 AI 分析", fontSize = 13.sp)
+            }
+            Text(
+                "打开这个开关就表示你同意：把选中的那一段日志发到上面这个端点。" +
+                    "只有你点「发送」时才会联网。",
+                fontSize = 11.sp,
+                lineHeight = 16.sp,
+                color = colors.onSurfaceVariant
+            )
+            if (cfg.hasKey()) {
+                TextButton(onClick = {
+                    cfg.clearKey()
+                    key = ""
+                }) { Text("清除已保存的 Key") }
+            }
+        }
+
+        Spacer(Modifier.height(14.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            OutlinedCancelButton(onClick = onDismiss, modifier = Modifier.weight(1f))
+            Button(
+                onClick = {
+                    cfg.baseUrl = base
+                    cfg.model = model
+                    cfg.enabled = enabled
+                    // 单独那个「我知道日志会外发」的开关撤了：启用开关本身就是那个同意。
+                    cfg.consented = enabled
+                    if (key.isNotBlank()) cfg.setApiKey(key)
+                    onReady()
+                },
+                modifier = Modifier.weight(1f)
+            ) { Text("保存") }
+        }
+    }
 }
 
 /**
@@ -298,132 +329,123 @@ fun AiAnalyzeDialog(
         if (segment.lines.isNotEmpty()) send()
     }
 
-    AlertDialog(
-        onDismissRequest = { if (!busy) onDismiss() },
-        title = {
-            Text(
-                when {
-                    episodes.size == 1 -> episodes[0].title
-                    episodes.size > 1 -> "${episodes.size} 种崩溃"
-                    auto != null && auto.ids.isNotEmpty() -> "AI 分析 · ${auto.label}"
-                    else -> "AI 分析"
-                },
-                style = MaterialTheme.typography.titleMedium
-            )
+    Dialog(
+        show = true,
+        title = when {
+            episodes.size == 1 -> episodes[0].title
+            episodes.size > 1 -> "${episodes.size} 种崩溃"
+            auto != null && auto.ids.isNotEmpty() -> "AI 分析 · ${auto.label}"
+            else -> "AI 分析"
         },
-        text = {
-            Column(
-                modifier = Modifier
-                    .heightIn(max = 470.dp)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
+        summary = "${segment.lines.size} 行 · 约 ${segment.estTokens} token · 发往 ${hostOf(cfg.baseUrl)}",
+        onDismissRequest = { if (!busy) onDismiss() }
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 420.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            if (auto != null) {
                 Text(
-                    "${segment.lines.size} 行 · 约 ${segment.estTokens} token · 发往 ${hostOf(cfg.baseUrl)}",
-                    fontSize = 12.sp,
+                    "没检测到崩溃，已自动带上${auto.label}" +
+                        "（共 ${auto.total} 条，取最近 ${auto.ids.size} 条）",
+                    fontSize = 11.sp,
+                    lineHeight = 16.sp,
                     color = colors.onSurfaceVariant
                 )
-                if (auto != null) {
-                    Text(
-                        "没检测到崩溃，已自动带上${auto.label}" +
-                            "（共 ${auto.total} 条，取最近 ${auto.ids.size} 条）",
-                        fontSize = 11.sp,
-                        lineHeight = 16.sp,
-                        color = colors.onSurfaceVariant
-                    )
-                }
-                if (episodes.size == 1) {
-                    val ep = episodes[0]
-                    Text(
-                        "崩溃事件 · pid ${ep.pid} · 本体 ${ep.bodyLines} 行" +
-                            " · 前置上下文 ${ep.headIdx - ep.from} 行" +
-                            if (ep.repeats > 1) " · 同签名共 ${ep.repeats} 次" else "",
-                        fontSize = 11.sp,
-                        color = colors.onSurfaceVariant
-                    )
-                } else if (episodes.size > 1) {
-                    Text(
-                        "共 ${episodes.size} 种不同崩溃，按发生时间排列；同签名只保留最新一次" +
-                            "（最近：${episodes.last().title}）",
-                        fontSize = 11.sp,
-                        color = colors.onSurfaceVariant
-                    )
-                }
-                if (segment.collapsedLines > 0) {
-                    Text(
-                        "已折叠 ${segment.collapsedLines} 行重复" +
-                            if (segment.crashKinds > 0) "，识别出 ${segment.crashKinds} 种崩溃" else "",
-                        fontSize = 11.sp,
-                        color = colors.primary
-                    )
-                }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Switch(checked = redactOn, onCheckedChange = { redactOn = it })
-                    Spacer(Modifier.width(10.dp))
-                    Text("发送前脱敏（Key / 邮箱 / 手机号 / 长串）", fontSize = 12.sp)
-                }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Switch(checked = dedupe, onCheckedChange = { dedupe = it })
-                    Spacer(Modifier.width(10.dp))
-                    Text("折叠重复（连续刷屏合成一条 · 同一崩溃只留首次）", fontSize = 12.sp)
-                }
+            }
+            if (episodes.size == 1) {
+                val ep = episodes[0]
+                Text(
+                    "崩溃事件 · pid ${ep.pid} · 本体 ${ep.bodyLines} 行" +
+                        " · 前置上下文 ${ep.headIdx - ep.from} 行" +
+                        if (ep.repeats > 1) " · 同签名共 ${ep.repeats} 次" else "",
+                    fontSize = 11.sp,
+                    color = colors.onSurfaceVariant
+                )
+            } else if (episodes.size > 1) {
+                Text(
+                    "共 ${episodes.size} 种不同崩溃，按发生时间排列；同签名只保留最新一次" +
+                        "（最近：${episodes.last().title}）",
+                    fontSize = 11.sp,
+                    color = colors.onSurfaceVariant
+                )
+            }
+            if (segment.collapsedLines > 0) {
+                Text(
+                    "已折叠 ${segment.collapsedLines} 行重复" +
+                        if (segment.crashKinds > 0) "，识别出 ${segment.crashKinds} 种崩溃" else "",
+                    fontSize = 11.sp,
+                    color = colors.primary
+                )
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Switch(checked = redactOn, onCheckedChange = { redactOn = it })
+                Spacer(Modifier.width(10.dp))
+                Text("发送前脱敏（Key / 邮箱 / 手机号 / 长串）", fontSize = 12.sp)
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Switch(checked = dedupe, onCheckedChange = { dedupe = it })
+                Spacer(Modifier.width(10.dp))
+                Text("折叠重复（连续刷屏合成一条 · 同一崩溃只留首次）", fontSize = 12.sp)
+            }
 
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { showRaw = !showRaw },
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { showRaw = !showRaw },
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    if (showRaw) "收起原文"
+                    else "看看发了什么（${segment.lines.size} 行 · 约 ${segment.estTokens} token）",
+                    fontSize = 11.sp,
+                    color = colors.primary,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(if (showRaw) "▴" else "▾", fontSize = 11.sp, color = colors.primary)
+            }
+            if (showRaw) {
+                Card(modifier = Modifier.fillMaxWidth()) {
                     Text(
-                        if (showRaw) "收起原文"
-                        else "看看发了什么（${segment.lines.size} 行 · 约 ${segment.estTokens} token）",
-                        fontSize = 11.sp,
-                        color = colors.primary,
-                        modifier = Modifier.weight(1f)
+                        segment.text.ifEmpty { "这屏没有可分析的日志" },
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 10.sp,
+                        lineHeight = 14.sp,
+                        modifier = Modifier.padding(10.dp)
                     )
-                    Text(if (showRaw) "▴" else "▾", fontSize = 11.sp, color = colors.primary)
-                }
-                if (showRaw) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(colors.surfaceVariant)
-                            .padding(10.dp)
-                    ) {
-                        Text(
-                            segment.text.ifEmpty { "这屏没有可分析的日志" },
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = 10.sp,
-                            lineHeight = 14.sp
-                        )
-                    }
-                }
-
-                if (busy) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
-                        Spacer(Modifier.width(8.dp))
-                        Text("已发出，等模型回答…", fontSize = 12.sp)
-                    }
-                }
-                answer?.let {
-                    Text("结论", style = MaterialTheme.typography.titleSmall)
-                    Text(it, fontSize = 12.sp, lineHeight = 18.sp)
-                }
-                error?.let {
-                    Text("没成功：$it", fontSize = 12.sp, lineHeight = 17.sp, color = colors.error)
                 }
             }
-        },
-        confirmButton = {
+
+            if (busy) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                    Spacer(Modifier.width(8.dp))
+                    Text("已发出，等模型回答…", fontSize = 12.sp)
+                }
+            }
+            answer?.let {
+                Text("结论", fontSize = 13.sp)
+                Text(it, fontSize = 12.sp, lineHeight = 18.sp)
+            }
+            error?.let {
+                Text("没成功：$it", fontSize = 12.sp, lineHeight = 17.sp, color = colors.error)
+            }
+        }
+
+        Spacer(Modifier.height(14.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            OutlinedCancelButton(onClick = onOpenSettings, modifier = Modifier.weight(1f), label = "设置")
             val done = answer != null || error != null
-            TextButton(
+            Button(
                 onClick = {
                     if (done) onDismiss()
                     else if (!busy && segment.lines.isNotEmpty()) send()
                 },
-                enabled = done || (!busy && segment.lines.isNotEmpty())
+                enabled = done || (!busy && segment.lines.isNotEmpty()),
+                modifier = Modifier.weight(1f)
             ) {
                 Text(
                     when {
@@ -434,9 +456,20 @@ fun AiAnalyzeDialog(
                     }
                 )
             }
-        },
-        dismissButton = { TextButton(onClick = onOpenSettings) { Text("设置") } }
-    )
+        }
+    }
+}
+
+/** 弹窗左下那个描边按钮：取消 / 设置，和右侧主色按钮等宽 */
+@Composable
+private fun OutlinedCancelButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    label: String = "取消"
+) {
+    dev.loglens.ui.mx.OutlinedButton(onClick = onClick, modifier = modifier) {
+        Text(label)
+    }
 }
 
 private fun hostOf(base: String): String =
