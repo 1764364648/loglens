@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
@@ -49,6 +50,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog as ComposeDialog
+import androidx.compose.ui.window.DialogProperties
 import top.yukonga.miuix.kmp.basic.Button as MiuixButton
 import top.yukonga.miuix.kmp.basic.ButtonDefaults as MiuixButtonDefaults
 import top.yukonga.miuix.kmp.basic.Card as MiuixCard
@@ -65,7 +69,6 @@ import top.yukonga.miuix.kmp.basic.Switch as MiuixSwitch
 import top.yukonga.miuix.kmp.basic.Text as MiuixText
 import top.yukonga.miuix.kmp.theme.LocalContentColor as MiuixLocalContentColor
 import top.yukonga.miuix.kmp.theme.MiuixTheme
-import top.yukonga.miuix.kmp.window.WindowDialog as MiuixWindowDialog
 
 /** 兼容占位：原 Material3 实验性注解，Miuix 侧无需 OptIn */
 @RequiresOptIn(level = RequiresOptIn.Level.WARNING)
@@ -712,11 +715,14 @@ fun OutlinedTextField(
 /* ---------------- Dialog ---------------- */
 
 /**
- * Miuix 原生弹窗（WindowDialog）。
+ * Miuix 风格的弹窗。
  *
- * 页面本来就是 Miuix 画的，弹窗却用 material3.AlertDialog，一弹出来就是两套观感：
- * M3 的 tonal surface + 24dp 圆角、按钮挤在右下角，跟 MIUI 那种大圆角浮层对不上。
- * 这里把弹窗也交给 Miuix 自己画，正文和底部按键行由调用方排。
+ * 外观（大圆角卡片、标题 + 摘要 + 正文、底部按键行）用 Miuix 的卡片与文字画，
+ * 容器用 Compose 原生 [ComposeDialog]，**不**用 Miuix 0.9.2 自带的 WindowDialog：
+ * 后者的 DialogContentLayout 硬性要求 LocalNavigationEventDispatcherOwner（导航库
+ * 分发返回手势用的 CompositionLocal），本项目是单 Activity、没接 Navigation，
+ * 这个 provider 为 null 时它会直接抛 IllegalStateException——弹窗一打开就闪退。
+ * 已用 Robolectric 复现过该崩溃，堆栈指向 DialogContentLayout.kt:184。
  */
 @Composable
 fun Dialog(
@@ -727,12 +733,43 @@ fun Dialog(
     summary: String = "",
     content: @Composable () -> Unit,
 ) {
-    MiuixWindowDialog(
-        show = show,
-        modifier = modifier,
-        title = title,
-        summary = summary,
+    if (!show) return
+    ComposeDialog(
         onDismissRequest = onDismissRequest,
-        content = { content() }
-    )
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 26.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            MiuixCard(
+                modifier = modifier.fillMaxWidth(),
+                cornerRadius = 24.dp,
+                colors = MiuixCardDefaults.defaultColors()
+            ) {
+                Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 18.dp)) {
+                    if (title.isNotEmpty()) {
+                        Text(
+                            text = title,
+                            fontSize = 17.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                        if (summary.isNotEmpty()) {
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                text = summary,
+                                fontSize = 12.sp,
+                                lineHeight = 17.sp,
+                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary
+                            )
+                        }
+                        Spacer(Modifier.height(14.dp))
+                    }
+                    content()
+                }
+            }
+        }
+    }
 }

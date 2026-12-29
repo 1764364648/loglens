@@ -38,6 +38,7 @@ import dev.loglens.ui.mx.Button
 import dev.loglens.ui.mx.Card
 import dev.loglens.ui.mx.CircularProgressIndicator
 import dev.loglens.ui.mx.Dialog
+import dev.loglens.ui.mx.OutlinedButton
 import dev.loglens.ui.mx.OutlinedTextField
 import dev.loglens.ui.mx.Switch
 import dev.loglens.ui.mx.Text
@@ -467,7 +468,7 @@ private fun OutlinedCancelButton(
     modifier: Modifier = Modifier,
     label: String = "取消"
 ) {
-    dev.loglens.ui.mx.OutlinedButton(onClick = onClick, modifier = modifier) {
+    OutlinedButton(onClick = onClick, modifier = modifier) {
         Text(label)
     }
 }

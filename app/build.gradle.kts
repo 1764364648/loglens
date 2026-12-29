@@ -21,8 +21,8 @@ android {
         applicationId = "dev.loglens"
         minSdk = 26
         targetSdk = 36
-        versionCode = 12
-        versionName = "1.2.10"
+        versionCode = 13
+        versionName = "1.2.11"
         vectorDrawables { useSupportLibrary = true }
     }
 
@@ -93,6 +93,7 @@ dependencies {
 
     // 纯 JVM 单测：解析、查询语法、过滤、ps 表解析这些不需要真机的逻辑
     testImplementation("junit:junit:4.13.2")
+
 }
 
 // Kotlin 2.4 起 kotlinOptions DSL 已移除，统一使用 compilerOptions
