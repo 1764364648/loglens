@@ -99,6 +99,7 @@ import dev.loglens.data.HighlightRule
 import dev.loglens.data.HighlightStore
 import dev.loglens.data.AppGraph
 import dev.loglens.data.LogEntry
+import dev.loglens.data.LogSegment
 import dev.loglens.data.LogFilter
 import dev.loglens.data.LogLevel
 import dev.loglens.data.LogRepository
@@ -304,12 +305,23 @@ internal fun LogBottomBar(
                         }
                     }
                     if (eps.isEmpty()) {
-                        ui.selectMode = true
-                        Toast.makeText(
-                            context,
-                            "没检测到崩溃：勾上要分析的几行，再点下面的 AI",
-                            Toast.LENGTH_SHORT
-                        ).show()
+                        // 没崩溃也不让人手勾：工具自己挑最近的报错行带进去
+                        val auto = LogSegment.autoPick(recent)
+                        if (auto.ids.isEmpty()) {
+                            Toast.makeText(context, "这屏还没有可用日志", Toast.LENGTH_SHORT).show()
+                        } else {
+                            ui.picked.clear()
+                            ui.picked.addAll(auto.ids)
+                            ui.aiEpisodes = emptyList()
+                            ui.selectMode = false
+                            Toast.makeText(
+                                context,
+                                "没检测到崩溃，已自动带上${auto.label}" +
+                                    "（共 ${auto.total} 条，取最近 ${auto.ids.size} 条）",
+                                Toast.LENGTH_LONG
+                            ).show()
+                            ui.aiOpen = true
+                        }
                     } else {
                         val distinct = LinkedHashMap<String, CrashEpisode>()
                         eps.forEach { distinct[it.sig] = it }

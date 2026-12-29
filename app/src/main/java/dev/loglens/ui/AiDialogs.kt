@@ -253,16 +253,28 @@ fun AiAnalyzeDialog(
     val colors = MaterialTheme.colorScheme
     var redactOn by remember { mutableStateOf(true) }
     var dedupe by remember { mutableStateOf(true) }
-    val segment = remember(redactOn, dedupe, picked, episodes) {
+
+    // 既没选中也没崩溃时不弹空窗：工具自己挑最近的报错行带进去。
+    // lines 传进来是时间正序，autoPick 要的是新→旧。
+    val auto = remember(lines, picked, episodes) {
+        if (picked.isEmpty() && episodes.isEmpty() && lines.isNotEmpty()) {
+            LogSegment.autoPick(lines.asReversed())
+        } else {
+            null
+        }
+    }
+    val ids: Set<Long> = if (auto != null && auto.ids.isNotEmpty()) auto.ids else picked
+    val segment = remember(redactOn, dedupe, ids, episodes) {
         when {
             episodes.size == 1 -> LogSegment.buildEpisode(lines, episodes[0], redactOn, dedupe)
             episodes.size > 1 -> LogSegment.buildEpisodes(lines, episodes, redactOn, dedupe)
-            else -> LogSegment.build(lines, picked, 0, redactOn, dedupe)
+            else -> LogSegment.build(lines, ids, 0, redactOn, dedupe)
         }
     }
     var busy by remember { mutableStateOf(false) }
     var answer by remember { mutableStateOf<String?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
+    var showRaw by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
     val send: () -> Unit = {
@@ -280,6 +292,12 @@ fun AiAnalyzeDialog(
         }
     }
 
+    // 打开即分析：用户要的是「点一下就看到结论」，不是再按一次「发送」。
+    // 发出去的是哪几行仍然摆在弹窗里（默认折叠），要核对点一下展开。
+    LaunchedEffect(Unit) {
+        if (segment.lines.isNotEmpty()) send()
+    }
+
     AlertDialog(
         onDismissRequest = { if (!busy) onDismiss() },
         title = {
@@ -287,6 +305,7 @@ fun AiAnalyzeDialog(
                 when {
                     episodes.size == 1 -> episodes[0].title
                     episodes.size > 1 -> "${episodes.size} 种崩溃"
+                    auto != null && auto.ids.isNotEmpty() -> "AI 分析 · ${auto.label}"
                     else -> "AI 分析"
                 },
                 style = MaterialTheme.typography.titleMedium
@@ -304,6 +323,15 @@ fun AiAnalyzeDialog(
                     fontSize = 12.sp,
                     color = colors.onSurfaceVariant
                 )
+                if (auto != null) {
+                    Text(
+                        "没检测到崩溃，已自动带上${auto.label}" +
+                            "（共 ${auto.total} 条，取最近 ${auto.ids.size} 条）",
+                        fontSize = 11.sp,
+                        lineHeight = 16.sp,
+                        color = colors.onSurfaceVariant
+                    )
+                }
                 if (episodes.size == 1) {
                     val ep = episodes[0]
                     Text(
@@ -340,20 +368,36 @@ fun AiAnalyzeDialog(
                     Text("折叠重复（连续刷屏合成一条 · 同一崩溃只留首次）", fontSize = 12.sp)
                 }
 
-                Text("将要发送的内容", fontSize = 11.sp, color = colors.onSurfaceVariant)
-                Box(
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(colors.surfaceVariant)
-                        .padding(10.dp)
+                        .clickable { showRaw = !showRaw },
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        segment.text.ifEmpty { "没有选中任何日志" },
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 10.sp,
-                        lineHeight = 14.sp
+                        if (showRaw) "收起原文"
+                        else "看看发了什么（${segment.lines.size} 行 · 约 ${segment.estTokens} token）",
+                        fontSize = 11.sp,
+                        color = colors.primary,
+                        modifier = Modifier.weight(1f)
                     )
+                    Text(if (showRaw) "▴" else "▾", fontSize = 11.sp, color = colors.primary)
+                }
+                if (showRaw) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(colors.surfaceVariant)
+                            .padding(10.dp)
+                    ) {
+                        Text(
+                            segment.text.ifEmpty { "这屏没有可分析的日志" },
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 10.sp,
+                            lineHeight = 14.sp
+                        )
+                    }
                 }
 
                 if (busy) {
@@ -375,14 +419,18 @@ fun AiAnalyzeDialog(
         confirmButton = {
             val done = answer != null || error != null
             TextButton(
-                onClick = { if (done) onDismiss() else send() },
+                onClick = {
+                    if (done) onDismiss()
+                    else if (!busy && segment.lines.isNotEmpty()) send()
+                },
                 enabled = done || (!busy && segment.lines.isNotEmpty())
             ) {
                 Text(
                     when {
                         done -> "关闭"
                         busy -> "分析中…"
-                        else -> "发送"
+                        segment.lines.isEmpty() -> "没有可发的日志"
+                        else -> "重试"
                     }
                 )
             }

@@ -46,6 +46,39 @@ object LogSegment {
     }
 
     /**
+     * 没检测到崩溃时的自动挑选：发哪几行由工具决定，不让用户自己勾。
+     *
+     * 顺序：最近的 ERROR/ASSERT（真报错）→ 没有就最近的 WARN → 再没有才退回最近若干行原文。
+     * 入参按「新 → 旧」排（日志页 visible 就是这个顺序），take 出来的就是最近的那几条。
+     */
+    data class AutoPick(val ids: Set<Long>, val label: String, val total: Int)
+
+    fun autoPick(lines: List<LogEntry>, limit: Int = 60): AutoPick {
+        if (lines.isEmpty()) return AutoPick(emptySet(), "没东西", 0)
+        val severe = lines.filter { it.level.priority >= LogLevel.ERROR.priority }
+        if (severe.isNotEmpty()) {
+            return AutoPick(
+                severe.take(limit).mapTo(HashSet()) { it.id },
+                "最近的 ERROR / ASSERT 行",
+                severe.size
+            )
+        }
+        val warn = lines.filter { it.level.priority >= LogLevel.WARN.priority }
+        if (warn.isNotEmpty()) {
+            return AutoPick(
+                warn.take(limit).mapTo(HashSet()) { it.id },
+                "最近的 WARN 行",
+                warn.size
+            )
+        }
+        return AutoPick(
+            lines.take(limit).mapTo(HashSet()) { it.id },
+            "最近 ${minOf(limit, lines.size)} 行原文",
+            lines.size
+        )
+    }
+
+    /**
      * 按选中行裁出片段。[lines] 必须已经按时间正序排好（调用方负责翻正）。
      *
      * @param context 选中范围外再扩几行上下文（崩溃场景用它，手动选默认 0）

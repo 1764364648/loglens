@@ -8,12 +8,12 @@ import org.junit.Test
 /** AI 片段裁剪与脱敏：这两件事直接决定「用户会不小心把什么发出去」，必须锁住。 */
 class LogSegmentTest {
 
-    private fun e(id: Long, msg: String) = LogEntry(
+    private fun e(id: Long, msg: String, level: LogLevel = LogLevel.INFO) = LogEntry(
         id = id,
         time = "11-28 10:00:00.000",
         pid = 100,
         tid = 1,
-        level = LogLevel.INFO,
+        level = level,
         tag = "T",
         message = msg
     )
@@ -181,4 +181,34 @@ class LogSegmentTest {
         isCrash = crash,
         isContinuation = cont
     )
+    @Test
+    fun `没崩溃时自动挑最近的 ERROR 行，不用用户手勾`() {
+        // 入参按新→旧：id 1 最新
+        val lines = listOf(
+            e(1, "ok"),
+            e(2, "boom", LogLevel.ERROR),
+            e(3, "warn", LogLevel.WARN),
+            e(4, "boom again", LogLevel.ERROR)
+        )
+        val pick = LogSegment.autoPick(lines)
+        assertEquals(setOf(2L, 4L), pick.ids)
+        assertEquals(2, pick.total)
+        assertTrue(pick.label.contains("ERROR"))
+    }
+
+    @Test
+    fun `没有 ERROR 时退到 WARN`() {
+        val lines = listOf(e(1, "a"), e(2, "w", LogLevel.WARN), e(3, "i"))
+        val pick = LogSegment.autoPick(lines)
+        assertEquals(setOf(2L), pick.ids)
+        assertTrue(pick.label.contains("WARN"))
+    }
+
+    @Test
+    fun `连 WARN 都没有时退回最近若干行原文`() {
+        val lines = (1L..10L).map { e(it, "m$it") }
+        val pick = LogSegment.autoPick(lines, limit = 4)
+        assertEquals(setOf(1L, 2L, 3L, 4L), pick.ids)
+        assertTrue(pick.label.contains("原文"))
+    }
 }
