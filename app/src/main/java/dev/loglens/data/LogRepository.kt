@@ -109,6 +109,17 @@ class LogRepository(private val defaultCapacity: Int = 5000) {
         out
     }
 
+    /**
+     * 历史基数：整段落盘时那些「读过但没进内存」的条目数。
+     *
+     * 只加到 total 上，不进缓冲区——「总计」要反映真的读到过多少条，
+     * 而内存里只保留最后几千行给界面。
+     */
+    fun primeBase(n: Long) {
+        if (n <= 0L) return
+        synchronized(lock) { totalValue += n }
+    }
+
     fun statsSnapshot(): Stats = synchronized(lock) { Stats(totalValue, crashValue) }
 
     fun clear() {

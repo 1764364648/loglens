@@ -44,6 +44,9 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
 
         /** 判定为「系统在丢弃/加密日志」（荣耀华为 AP 日志未开）时回调，供界面弹引导 */
         fun onLogChannelBlocked(hint: String) {}
+
+        /** 历史整段落盘完成：报告文件里属于本次目标、但没有进内存的条目数 */
+        fun onHistory(total: Long) {}
     }
 
     private val running = AtomicBoolean(false)
@@ -56,6 +59,12 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
 
         /** 完整 ps 兜底间隔：快路径只能说明「主进程还在」，子进程增减交给这条兜底 */
         const val PID_FULL_SCAN_MS = 40_000L
+
+        /** 历史落盘后回读进内存窗口的条数（界面看的就是这一段，往前留在文件里） */
+        const val HISTORY_TAIL = 8_000
+
+        /** 历史文件单次落盘上限：再大就截断，避免一次占满存储 */
+        const val HISTORY_MAX_BYTES = 512L * 1024 * 1024
 
     }
 
@@ -109,6 +118,26 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
     @Volatile
     private var binaryLogcat: Boolean = true
 
+    /** 历史整段落盘的目标目录；为 null 时不做直通，退回逐条解码 */
+    @Volatile
+    private var historyDir: java.io.File? = null
+
+    /** 历史直通是一次性的：看门狗重启不再重来 */
+    @Volatile
+    private var historyDone: Boolean = false
+
+    /** 本会话的历史文件（原始 logger_entry 序列，进程内没解过） */
+    @Volatile
+    private var historyFile: java.io.File? = null
+
+    /** 跟随起点：历史最后一条的时间，换算成 `-T`，补上 dump 与跟随之间的空档 */
+    @Volatile
+    private var followFromNanos: Long = 0L
+
+    /** 最近一条被接受条目的时间；重启时用它刷新 `-T`，避免重放一大段 */
+    @Volatile
+    private var lastEntryNanos: Long = 0L
+
     /** 直读用的直接缓冲：每条 log_msg 解码后写进来，一批一次 JNI */
     private val nativeBuf: java.nio.ByteBuffer by lazy {
         java.nio.ByteBuffer.allocateDirect(256 * 1024)
@@ -144,6 +173,16 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
     private var lastProbeAt: Long = 0L
 
     fun isLogChannelBlocked(): Boolean = apBlocked
+
+    /**
+     * 指定历史整段落盘的目录。
+     *
+     * 整段直通的前提是有地方能放：把几十万到上百万条原始条目写进这个目录下的文件，
+     * 进程内一条都不解码，只数条目、回读尾部。没有目录就退回老的「全部解码」路径。
+     */
+    override fun attachHistory(dir: java.io.File?) {
+        historyDir = dir
+    }
 
     private var packageName: String = ""
     private var targetUid: Int = 0
@@ -191,6 +230,10 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
         this.lastProbeAt = 0L
         this.stderrTail = ""
         this.lastIdleWarnAt = 0L
+        this.historyDone = false
+        this.historyFile = null
+        this.followFromNanos = 0L
+        this.lastEntryNanos = 0L
         scanned.set(0)
         matched.set(0)
 
@@ -412,6 +455,9 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
         // events 缓冲是另一套二进制协议（不是 prio+tag\0msg），混进来会让 -B 的帧解析误判，
         // 所以二进制模式只用于「跟随单个应用」；全局模式仍走文本，保住 events 那些 am_*/wm_* 事件。
         val useBin = binaryLogcat && !globalMode
+        // 历史先整段写盘：这一步不建任何对象，百万条的「卡一下」从源头消失。
+        // 必须在起跟随进程之前做，否则跟随进程会把同一段历史再吐一遍。
+        if (useBin && !historyDone) dumpHistory()
         val args = buildList {
             add("logcat")
             add("-b")
@@ -421,6 +467,12 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
                 add("-B")
             } else {
                 add("-v"); add("threadtime")
+            }
+            // 历史已经写进文件，跟随只接续它之后，否则同一段会再吐一遍
+            val from = followFrom()
+            if (useBin && from > 0L) {
+                add("-T")
+                add(EpochClock.format(from))
             }
             if (serverUidFilter && targetUid > 0) add("--uid=$targetUid")
         }.toTypedArray()
@@ -478,6 +530,105 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
         if (includeEvents && !globalMode) spawnEvents(gen)
 
         return true
+    }
+
+    /**
+     * 跟随起点：历史最后一条 / 最近一条的时间 + 1ms。
+     *
+     * 加 1ms 是为了不和历史文件里的最后一条重复；用 max 是因为看门狗重启时
+     * 已经跟随了一段，这时起点应该往后挪，不然重启一次就重放一大段。
+     */
+    private fun followFrom(): Long {
+        val a = if (lastEntryNanos > 0L) lastEntryNanos + 1_000_000L else 0L
+        val b = if (followFromNanos > 0L) followFromNanos + 1_000_000L else 0L
+        return maxOf(a, b)
+    }
+
+    /**
+     * 把整块环形缓冲以原始二进制条目整段写进文件，进程内一条都不解码。
+     *
+     * 为什么必须这么做：历史动辄几十万到上百万条，逐条解成 LogEntry 要 1~2 秒满载 CPU
+     * 和上百 MB 的临时分配，这才是「点一下开始捕获就卡住」的真正来源。整段直通是纯字节搬运，
+     * 百万条约 150MB，手机上几百毫秒，且一个对象都不产生。
+     *
+     * 写完之后只扫帧头数个数（同样不解码），再把尾部一段回读进内存窗口——界面要显示的就是那段。
+     */
+    private fun dumpHistory() {
+        historyDone = true
+        val dir = historyDir ?: return
+        val sources = LogBuffer.mainSources(buffers)
+        val args = buildList {
+            add("logcat")
+            add("-d")
+            add("-b")
+            add(sources)
+            add("-B")
+            if (serverUidFilter && targetUid > 0) add("--uid=$targetUid")
+        }.toTypedArray()
+        val command = args.joinToString(" ")
+        val proc = runCatching { ShellRunner.spawn(args) }.getOrNull()
+        if (proc == null) {
+            diag("历史未落盘：拿不到 shell 通道，退回逐条解码（历史会照常读全）")
+            return
+        }
+        dir.mkdirs()
+        val f = java.io.File(dir, "history-" + System.currentTimeMillis() + ".bin")
+        var bytes = 0L
+        runCatching {
+            java.io.BufferedInputStream(proc.inputStream, 256 * 1024).use { ins ->
+                java.io.BufferedOutputStream(java.io.FileOutputStream(f), 256 * 1024).use { out ->
+                    val b = ByteArray(256 * 1024)
+                    while (true) {
+                        val n = ins.read(b)
+                        if (n <= 0) break
+                        out.write(b, 0, n)
+                        bytes += n
+                        if (bytes >= HISTORY_MAX_BYTES) {
+                            diag("历史超过 ${HISTORY_MAX_BYTES / 1024 / 1024} MB，本次截断")
+                            runCatching { proc.destroy() }
+                            break
+                        }
+                    }
+                }
+            }
+        }.onFailure { diag("历史落盘失败：${it.message ?: it.javaClass.simpleName}") }
+        runCatching { proc.waitFor() }
+        if (bytes <= 0L) {
+            f.delete()
+            diag("历史落盘：没有输出（$command）")
+            return
+        }
+
+        val acceptAll = globalMode || (serverUidFilter && pidSet.isEmpty())
+        val scan = runCatching {
+            LogcatBinaryFrames.scan(f, HISTORY_TAIL) { pid -> acceptAll || pidSet.contains(pid) }
+        }.getOrNull()
+        if (scan == null || scan.count <= 0L) {
+            f.delete()
+            diag("历史落盘：${bytes / 1024 / 1024} MB 里没有目标进程的条目，按跟随读")
+            return
+        }
+        historyFile = f
+        followFromNanos = scan.lastNanos
+        diag(
+            "历史已整段落盘：" + scan.count + " 条 / " + (bytes / 1024 / 1024) + " MB，" +
+                "进程内未解码（" + f.name + "）"
+        )
+
+        // 尾部一段解进内存窗口，其余留在文件里
+        var tailEmitted = 0L
+        runCatching {
+            java.io.FileInputStream(f).use { raw ->
+                raw.channel.position(scan.tailOffset)
+                LogcatBinaryFrames.decode(raw) { prio, pid, tid, nanos, tag, msg ->
+                    if (!running.get()) return@decode
+                    tailEmitted++
+                    emitNative(prio, pid, tid, nanos, tag, msg)
+                }
+            }
+        }.onFailure { diag("历史尾部回读失败：${it.message ?: it.javaClass.simpleName}") }
+        // 窗口里已经有的那部分会照常进入内存与计数，基数只报剩下的
+        runCatching { listener.onHistory(scan.count - tailEmitted) }
     }
 
     /** 用 logd 的二进制读接口直读：省掉 logcat 子进程与文本格式化两层 */
@@ -557,6 +708,7 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
         val acceptAll = globalMode || (serverUidFilter && pidSet.isEmpty())
         if (!acceptAll && pid > 0 && !pidSet.contains(pid)) return
 
+        lastEntryNanos = nanos
         val level = when (prio) {
             2 -> LogLevel.VERBOSE
             3 -> LogLevel.DEBUG

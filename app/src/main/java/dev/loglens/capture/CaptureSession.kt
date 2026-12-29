@@ -315,6 +315,12 @@ internal class CaptureSession(private val deps: CaptureDeps) {
                         _notice.value = text
                     }
 
+                    override fun onHistory(total: Long) {
+                        if (engine !== self) return
+                        // 这些条目已经落在文件里、没有进内存：只把数目记进「总计」
+                        deps.logs().primeBase(total)
+                    }
+
                     override fun onFailure(message: String) {
                         if (engine !== self) return
                         // 主 logcat 失败时 events 流、看门狗线程还活着，必须一起收掉，否则会泄漏进程
@@ -355,6 +361,11 @@ internal class CaptureSession(private val deps: CaptureDeps) {
                 val eng = deps.newSource(listener)
                 self = eng
                 engine = eng
+                // 历史整段落盘目录：有了它，百万条历史就不再逐条解码成对象
+                ctx?.let { c ->
+                    val base = c.getExternalFilesDir(null) ?: c.filesDir
+                    runCatching { eng.attachHistory(java.io.File(base, "history")) }
+                }
                 if (session.get() != sid) {
                     eng.stop()
                     if (engine === eng) engine = null

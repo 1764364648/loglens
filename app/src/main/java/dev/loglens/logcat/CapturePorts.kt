@@ -24,6 +24,14 @@ interface LogcatSource {
     )
 
     fun stop()
+
+    /**
+     * 指定「历史整段落盘」的目录。
+     *
+     * 给了目录，引擎会先用 `logcat -d -B` 把整块环形缓冲原样写成文件（进程内不解码），
+     * 再只把尾部一段解进内存窗口；不给就退回老的逐条解码。默认空实现，单测的假源不受影响。
+     */
+    fun attachHistory(dir: java.io.File?) {}
 }
 
 interface LogSink {

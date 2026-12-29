@@ -111,4 +111,76 @@ object LogcatBinaryFrames {
             }
         }
     }
+
+    /** 历史文件扫描结果：被接受的条目数、尾部一段的起始偏移、最后一条的时间 */
+    class HistoryScan(val count: Long, val tailOffset: Long, val lastNanos: Long)
+
+    private fun readFully(input: InputStream, b: ByteArray, len: Int): Boolean {
+        var got = 0
+        while (got < len) {
+            val n = input.read(b, got, len - got)
+            if (n < 0) return false
+            got += n
+        }
+        return true
+    }
+
+    /**
+     * 只读帧头地扫一遍历史文件：不解 tag、不建 String、不产生任何对象。
+     *
+     * 历史动辄上百万条，逐条解码要 1~2 秒满载并产生上百 MB 临时分配；
+     * 数条目、找尾部起点这两件事只依赖长度字段和 pid，按帧跳过就够。
+     *
+     * @param accept 该 pid 是否属于本次采集目标（与实时路径同一判据）
+     * @param keepTail 保留最后多少条被接受条目的文件偏移
+     */
+    fun scan(file: java.io.File, keepTail: Int, accept: (Int) -> Boolean): HistoryScan? {
+        if (!file.isFile || file.length() < 4) return null
+        val tail = LongArray(keepTail.coerceAtLeast(1))
+        var filled = 0
+        var idx = 0
+        var count = 0L
+        var lastNanos = 0L
+        var off = 0L
+        val rest = ByteArray(28)
+        java.io.FileInputStream(file).use { raw ->
+            val input = java.io.BufferedInputStream(raw, 256 * 1024)
+            val head = ByteArray(4)
+            while (true) {
+                if (!readFully(input, head, 4)) break
+                val len = u16(head, 0)
+                var hdr = u16(head, 2)
+                if (hdr == 0) hdr = 20
+                if (hdr != 20 && hdr != 24 && hdr != 28) break
+                val need = hdr + len
+                if (len < 2 || need > MAX_ENTRY) break
+                if (!readFully(input, rest, hdr - 4)) break
+                val pid = i32(rest, 0)
+                val sec = i32(rest, 8).toLong() and 0xFFFFFFFFL
+                val nsec = i32(rest, 12).toLong() and 0xFFFFFFFFL
+                if (accept(pid)) {
+                    tail[idx] = off
+                    idx = (idx + 1) % tail.size
+                    if (filled < tail.size) filled++
+                    count++
+                    lastNanos = sec * 1_000_000_000L + nsec
+                }
+                var skip = len
+                while (skip > 0) {
+                    val n = input.skip(skip.toLong())
+                    if (n <= 0) {
+                        if (input.read() < 0) return HistoryScan(count, tailOffsetOf(tail, filled, idx), lastNanos)
+                        skip -= 1
+                    } else {
+                        skip -= n.toInt()
+                    }
+                }
+                off += need
+            }
+        }
+        return HistoryScan(count, tailOffsetOf(tail, filled, idx), lastNanos)
+    }
+
+    private fun tailOffsetOf(tail: LongArray, filled: Int, idx: Int): Long =
+        if (filled <= 0) 0L else if (filled < tail.size) tail[0] else tail[idx]
 }
