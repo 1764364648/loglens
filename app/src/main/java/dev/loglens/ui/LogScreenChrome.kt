@@ -118,6 +118,7 @@ import dev.loglens.ui.mx.Icon
 import dev.loglens.ui.mx.IconButton
 import dev.loglens.ui.mx.OutlinedTextField
 import dev.loglens.ui.mx.Scaffold
+import dev.loglens.ui.mx.AlertDialog
 import dev.loglens.ui.mx.Surface
 import dev.loglens.ui.mx.Text
 import dev.loglens.ui.mx.TextButton
@@ -575,6 +576,88 @@ internal fun LogNotices(
     }
 }
 
+
+/** 「补授权没有通道」时的三条去向，按用户手上最省事的那条给 */
+private enum class GrantGuide(val title: String) {
+    ROOT("先让面具给 LogLens 授权 root"),
+    SHIZUKU_OFF("先把 Shizuku 启动起来"),
+    NEITHER("这次需要电脑跑一次 adb，或装 Shizuku")
+}
+
+private class GuidePlan(
+    val kind: GrantGuide,
+    val body: String,
+    val openPkg: String?,
+    val actionLabel: String?
+)
+
+/**
+ * 算出「没有可用通道」时该走哪一步。
+ * 顺序按省事程度：面具给 su 授权 > 起来 Shizuku > 电脑 adb。
+ */
+private fun planGrantGuide(context: android.content.Context): GuidePlan {
+    val rootReady = ShellRunner.rootAvailable()
+    val flavor = ShellRunner.rootFlavor()
+    val shizukuOn = runCatching { dev.loglens.shizuku.ShizukuHelper.isPermissionGranted() }.getOrDefault(false)
+    val shizukuInstalled = runCatching {
+        context.packageManager.getPackageInfo("moe.shizuku.privileged.api", 0)
+    }.isSuccess
+
+    if (rootReady) {
+        return GuidePlan(GrantGuide.ROOT, ShellRunner.rootHint(), null, null)
+    }
+    if (flavor != null) {
+        // su 在，但面具没放行——这是最好修的一种
+        val pkg = when {
+            flavor.startsWith("Magisk") -> "com.topjohnwu.magisk"
+            flavor.startsWith("KernelSU") -> "me.weishu.kernelsu"
+            flavor.startsWith("APatch") -> "me.bzx.apatch"
+            else -> null
+        }
+        val openable = pkg != null && runCatching { context.packageManager.getPackageInfo(pkg, 0) }.isSuccess
+        return GuidePlan(
+            GrantGuide.ROOT,
+            ShellRunner.rootHint(),
+            if (openable) pkg else null,
+            if (openable) "打开管理器" else null
+        )
+    }
+    if (shizukuInstalled && !shizukuOn) {
+        return GuidePlan(
+            GrantGuide.SHIZUKU_OFF,
+            "Shizuku 装着，但没在运行——它在重启后必须重新启动一次。打开 Shizuku，按它的提示用无线调试或 adb 启动，然后回来点「重新授权」。",
+            "moe.shizuku.privileged.api",
+            "打开 Shizuku"
+        )
+    }
+    val cmd = adbGrantCommands(context.packageName)
+    return GuidePlan(
+        GrantGuide.NEITHER,
+        "这条通道本身要靠一次 shell 身份才能把权限授给本应用，App 自己做不到。最省事的两条路：装 Shizuku 用无线调试启动一次；或者接电脑跑下面两条命令（只需一次，之后不再需要电脑）。",
+        null,
+        "复制命令"
+    )
+}
+
+/** 没装 Shizuku 时给的最省事的一条：电脑跑一次，两条命令把两个权限都授上 */
+internal fun adbGrantCommands(packageName: String): String =
+    "adb shell pm grant " + packageName + " android.permission.READ_LOGS\n" +
+        "adb shell pm grant " + packageName + " android.permission.DUMP"
+
+private fun copyToClipboard(context: android.content.Context, label: String, text: String) {
+    runCatching {
+        val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+        cm.setPrimaryClip(android.content.ClipData.newPlainText(label, text))
+    }
+}
+
+private fun openPackage(context: android.content.Context, pkg: String): Boolean = runCatching {
+    val intent = context.packageManager.getLaunchIntentForPackage(pkg) ?: return@runCatching false
+    intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+    context.startActivity(intent)
+    true
+}.getOrDefault(false)
+
 /**
  * 自授权掉线提醒。
  *
@@ -593,6 +676,9 @@ internal fun PermissionBanner() {
     var granting by remember { mutableStateOf(false) }
     var dismissed by remember { mutableStateOf(false) }
     var lastResult by remember { mutableStateOf("") }
+    var guide by remember { mutableStateOf<GuidePlan?>(null) }
+    var guideOpen by remember { mutableStateOf(false) }
+    var guideText by remember { mutableStateOf("") }
 
     LaunchedEffect(Unit) {
         while (true) {
@@ -635,6 +721,24 @@ internal fun PermissionBanner() {
                     onClick = {
                         granting = true
                         scope.launch {
+                            // 先看有没有通道。没有就别让用户白点一次再吃一句失败——
+                            // 直接给「这次要先把谁拉起来」的下一步。
+                            val plan = withContext(Dispatchers.IO) {
+                                runCatching { planGrantGuide(context) }.getOrNull()
+                            }
+                            val rootOk = withContext(Dispatchers.IO) {
+                                runCatching { ShellRunner.rootAvailable() }.getOrDefault(false)
+                            }
+                            val shizukuOk = withContext(Dispatchers.IO) {
+                                runCatching { dev.loglens.shizuku.ShizukuHelper.isPermissionGranted() }.getOrDefault(false)
+                            }
+                            if (plan != null && !rootOk && !shizukuOk) {
+                                granting = false
+                                guide = plan
+                                guideText = if (plan.kind == GrantGuide.NEITHER) adbGrantCommands(context.packageName) else ""
+                                guideOpen = true
+                                return@launch
+                            }
                             val report = withContext(Dispatchers.IO) {
                                 runCatching { ShellRunner.selfGrantReadLogs(context.packageName) }.getOrNull()
                             }
@@ -657,5 +761,46 @@ internal fun PermissionBanner() {
                 TextButton(onClick = { dismissed = true }) { Text("先不管") }
             }
         }
+    }
+
+    val g = guide
+    if (guideOpen && g != null) {
+        AlertDialog(
+            onDismissRequest = { guideOpen = false },
+            containerColor = colors.surfaceVariant,
+            title = { Text(g.kind.title, style = MaterialTheme.typography.titleSmall) },
+            text = {
+                Column {
+                    Text(g.body, style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
+                    if (guideText.isNotBlank()) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            guideText,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontFamily = FontFamily.Monospace
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                if (g.actionLabel == null) {
+                    TextButton(onClick = { guideOpen = false }) { Text("好") }
+                } else if (g.kind == GrantGuide.NEITHER) {
+                    TextButton(onClick = {
+                        copyToClipboard(context, "adb 命令", guideText)
+                        Toast.makeText(context, "命令已复制", Toast.LENGTH_SHORT).show()
+                    }) { Text(g.actionLabel) }
+                } else {
+                    TextButton(onClick = {
+                        val ok = g.openPkg != null && openPackage(context, g.openPkg)
+                        if (!ok) Toast.makeText(context, "没找到应用入口，去桌面找一下", Toast.LENGTH_SHORT).show()
+                        guideOpen = false
+                    }) { Text(g.actionLabel) }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { guideOpen = false }) { Text("知道了") }
+            }
+        )
     }
 }
