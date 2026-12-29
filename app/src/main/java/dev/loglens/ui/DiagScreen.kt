@@ -53,7 +53,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
+import dev.loglens.ui.mx.Dialog
 import dev.loglens.data.Prefs
 import dev.loglens.diag.AnrRepo
 import dev.loglens.diag.DiagRepo
@@ -266,39 +266,32 @@ fun DiagScreen(
     }
 
     preview?.let { (title, body, _) ->
-        Dialog(onDismissRequest = { preview = null }) {
-            Surface(
-                shape = RoundedCornerShape(18.dp),
-                color = colors.surface,
-                modifier = Modifier
+        Dialog(
+            show = true,
+            title = title,
+            onDismissRequest = { preview = null }
+        ) {
+            Box(
+                Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 620.dp)
+                    .heightIn(max = 520.dp)
+                    .verticalScroll(rememberScrollState())
             ) {
-                Column(Modifier.padding(16.dp)) {
-                    Text(title, style = MaterialTheme.typography.titleSmall, color = colors.onSurface)
-                    Spacer(Modifier.height(10.dp))
-                    Box(
-                        Modifier
-                            .weight(1f, fill = false)
-                            .verticalScroll(rememberScrollState())
-                    ) {
-                        Text(
-                            text = body,
-                            style = MaterialTheme.typography.labelSmall,
-                            fontFamily = FontFamily.Monospace,
-                            color = colors.onSurfaceVariant
-                        )
-                    }
-                    Spacer(Modifier.height(10.dp))
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                        TextButton(onClick = {
-                            Exporter.copy(context, body)
-                            preview = null
-                        }) { Text("复制") }
-                        TextButton(onClick = { Exporter.shareText(context, body) }) { Text("分享") }
-                        TextButton(onClick = { preview = null }) { Text("关闭") }
-                    }
-                }
+                Text(
+                    text = body,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontFamily = FontFamily.Monospace,
+                    color = colors.onSurfaceVariant
+                )
+            }
+            Spacer(Modifier.height(14.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                TextButton(onClick = {
+                    Exporter.copy(context, body)
+                    preview = null
+                }) { Text("复制") }
+                TextButton(onClick = { Exporter.shareText(context, body) }) { Text("分享") }
+                TextButton(onClick = { preview = null }) { Text("关闭") }
             }
         }
     }
