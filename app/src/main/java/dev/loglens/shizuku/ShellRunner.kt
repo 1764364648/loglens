@@ -11,6 +11,83 @@ object ShellRunner {
 
     data class Result(val code: Int, val stdout: String, val stderr: String)
 
+    /** 读日志的权限通道。顺序即优先级，越靠前越独立于 Shizuku 存活 */
+    enum class Backend { ROOT, SELF_GRANT, SHIZUKU, NONE }
+
+    private const val PERM_READ_LOGS = "android.permission.READ_LOGS"
+
+    @Volatile
+    private var appCtx: android.content.Context? = null
+
+    @Volatile
+    private var rootProbe: Boolean? = null
+
+    /** 由 Application 调用。没有 context 时一切判断都退回「只用 Shizuku」 */
+    fun init(context: android.content.Context) {
+        appCtx = context.applicationContext
+    }
+
+    /** 本应用自己是否已拿到 READ_LOGS（用 Shizuku/root 跑过一次 `pm grant` 之后为 true） */
+    fun hasSelfReadLogs(): Boolean {
+        val c = appCtx ?: return false
+        return runCatching {
+            c.checkSelfPermission(PERM_READ_LOGS) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        }.getOrDefault(false)
+    }
+
+    /** 设备是否给了 root（su 可用且真能取到 uid=0）。探测一次就缓存 */
+    fun rootAvailable(): Boolean {
+        rootProbe?.let { return it }
+        val ok = runCatching {
+            val p = ProcessBuilder("su", "-c", "id").redirectErrorStream(true).start()
+            val text = p.inputStream.bufferedReader().readText()
+            p.waitFor()
+            text.contains("uid=0")
+        }.getOrDefault(false)
+        rootProbe = ok
+        return ok
+    }
+
+    /**
+     * 当前能用的最高通道。
+     *
+     * 为什么要有「自授权」这一级：Shizuku 被系统杀掉或手机重启后，采集会直接断流，
+     * 直到用户再去无线调试里重新激活一次。而 `READ_LOGS` 一旦授给本包就跟着包走，
+     * 之后即使 Shizuku 不在，普通 app 进程也能自己读 logcat。
+     */
+    fun backend(): Backend = when {
+        // root 下即便没有 READ_LOGS 也能抓，排最前
+        rootAvailable() -> Backend.ROOT
+        hasSelfReadLogs() -> Backend.SELF_GRANT
+        ShizukuHelper.isPermissionGranted() -> Backend.SHIZUKU
+        else -> Backend.NONE
+    }
+
+    fun backendLabel(): String = when (backend()) {
+        Backend.ROOT -> "root"
+        Backend.SELF_GRANT -> "自授权 READ_LOGS"
+        Backend.SHIZUKU -> "Shizuku"
+        Backend.NONE -> "未授权"
+    }
+
+    /** 能否不经 Shizuku 直接在本进程里跑命令 */
+    fun canRunLocally(): Boolean = rootAvailable() || hasSelfReadLogs()
+
+    /**
+     * 借一次 Shizuku（或 root）把 READ_LOGS 永久授给本包。
+     *
+     * 幂等：已授予直接返回 true。`pm grant` 对 development 权限有效，
+     * Android 13+ 首次实际读日志时系统还会弹一次「允许访问所有设备日志」，
+     * 同意之后就不再问。
+     */
+    fun selfGrantReadLogs(packageName: String): Boolean {
+        if (hasSelfReadLogs()) return true
+        val cmd = "pm grant '$packageName' $PERM_READ_LOGS"
+        if (rootAvailable()) localExec("su -c \"$cmd\"", 15_000)
+        shizukuExec(cmd, 15_000)
+        return hasSelfReadLogs()
+    }
+
     /**
      * 一次性命令。
      *
@@ -29,6 +106,58 @@ object ShellRunner {
      * 调用方仍需保证命令自身不以换行结尾、不中途 `exit`。
      */
     fun exec(command: String, timeoutMs: Long = 12_000L): Result {
+        if (canRunLocally()) return localExec(command, timeoutMs)
+        return shizukuExec(command, timeoutMs)
+    }
+
+    /**
+     * 本地执行：走本进程自己的 shell（root 或已自授 READ_LOGS 时可用）。
+     * 不需要 Shizuku 那套「尾部 sleep 保活」的补丁，短命令直接读。
+     */
+    private fun localExec(command: String, timeoutMs: Long): Result {
+        val process = runCatching {
+            if (command.startsWith("su -c ")) {
+                // root 通道：交给 su 再套一层 sh
+                ProcessBuilder("su", "-c", command.removePrefix("su -c ").trim('"')).start()
+            } else {
+                ProcessBuilder("sh", "-c", command).start()
+            }
+        }.getOrNull() ?: return Result(-1, "", "本地 shell 启动失败")
+
+        val out = StringBuilder()
+        val err = StringBuilder()
+        val outDone = CountDownLatch(1)
+        val errDone = CountDownLatch(1)
+        Thread {
+            try {
+                process.inputStream.bufferedReader().useLines { it.forEach { l -> out.append(l).append('\n') } }
+            } catch (t: Throwable) {
+            } finally { outDone.countDown() }
+        }.apply { isDaemon = true }.start()
+        Thread {
+            try {
+                process.errorStream.bufferedReader().useLines { it.forEach { l -> err.append(l).append('\n') } }
+            } catch (t: Throwable) {
+            } finally { errDone.countDown() }
+        }.apply { isDaemon = true }.start()
+
+        var code = -1
+        try {
+            if (outDone.await(timeoutMs, TimeUnit.MILLISECONDS)) {
+                if (process.waitFor(2, TimeUnit.SECONDS)) code = process.exitValue()
+            } else {
+                runCatching { process.destroy() }
+            }
+        } catch (t: Throwable) {
+            runCatching { process.destroy() }
+        }
+        runCatching { errDone.await(1, TimeUnit.SECONDS) }
+        runCatching { process.inputStream.close() }
+        runCatching { process.errorStream.close() }
+        return Result(code, out.toString(), err.toString())
+    }
+
+    private fun shizukuExec(command: String, timeoutMs: Long): Result {
         val wrapped = "$command\n__sl_rc=\$?\nsleep 0.6\nexit \$__sl_rc"
         val process = ShizukuProcess.newProcess(arrayOf("sh", "-c", wrapped), null, null)
             ?: return Result(-1, "", "无法通过 Shizuku 创建进程")
@@ -89,8 +218,18 @@ object ShellRunner {
         return Result(code, out.toString(), err.toString())
     }
 
-    /** 直接拉起一个长驻子进程（stdout 由调用方读取） */
-    fun spawn(args: Array<String>): Process? = ShizukuProcess.newProcess(args, null, null)
+    /**
+     * 直接拉起一个长驻子进程（stdout 由调用方读取）。
+     *
+     * 有 root 或已自授 READ_LOGS 时走本进程的 ProcessBuilder —— 这条通道不依赖
+     * Shizuku 存活，Shizuku 被系统杀掉后采集仍能继续；否则退回 Shizuku。
+     */
+    fun spawn(args: Array<String>): Process? {
+        if (canRunLocally()) {
+            runCatching { ProcessBuilder(*args).start() }.getOrNull()?.let { return it }
+        }
+        return ShizukuProcess.newProcess(args, null, null)
+    }
 
     /** 解析 `pm list packages -U` 得到 包名 -> uid */
     fun listPackageUids(): Map<String, Int> {

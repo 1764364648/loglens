@@ -31,6 +31,7 @@ import dev.loglens.ui.ForensicsScreen
 import dev.loglens.ui.HomeScreen
 import dev.loglens.ui.LogScreen
 import dev.loglens.ui.NetScreen
+import dev.loglens.ui.ResourceScreen
 import dev.loglens.ui.SettingsScreen
 import dev.loglens.ui.ToolsScreen
 import dev.loglens.ui.theme.LogLensTheme
@@ -67,7 +68,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private enum class Screen { Home, Picker, Logs, Diag, Forensic, Settings, Tools, Net, Feedback }
+private enum class Screen { Home, Picker, Logs, Diag, Forensic, Settings, Tools, Net, Resources, Feedback }
 
 @Composable
 private fun AppRoot(host: LogApp) {
@@ -115,7 +116,7 @@ private fun AppRoot(host: LogApp) {
     // 二级页返回：从诊断/取证回来落回工具箱，其余一律回首页
     BackHandler(enabled = screen != Screen.Home) {
         screen = when (screen) {
-            Screen.Diag, Screen.Forensic, Screen.Net, Screen.Feedback -> Screen.Tools
+            Screen.Diag, Screen.Forensic, Screen.Net, Screen.Resources, Screen.Feedback -> Screen.Tools
             else -> Screen.Home
         }
     }
@@ -152,6 +153,13 @@ private fun AppRoot(host: LogApp) {
                     selected = AppRepository.resolve(context, prefs.lastPackage)
                 }
                 screen = Screen.Tools
+            },
+            onSwitchForeground = { pkg ->
+                runCatching { AppRepository.resolve(context, pkg) }.getOrNull()?.let { app ->
+                    selected = app
+                    prefs.lastPackage = app.packageName
+                    prefs.lastLabel = app.label
+                }
             }
         )
 
@@ -193,10 +201,21 @@ private fun AppRoot(host: LogApp) {
                 }
                 screen = Screen.Net
             },
+            onOpenResources = {
+                if (selected == null && prefs.lastPackage.isNotBlank()) {
+                    selected = AppRepository.resolve(context, prefs.lastPackage)
+                }
+                screen = Screen.Resources
+            },
             onOpenFeedback = { screen = Screen.Feedback },
             onBack = { screen = Screen.Home }
         )
 
+        Screen.Resources -> ResourceScreen(
+            prefs = prefs,
+            selected = selected,
+            onBack = { screen = Screen.Tools }
+        )
         Screen.Net -> NetScreen(
             selected = selected ?: prefs.lastPackage.takeIf { it.isNotBlank() }
                 ?.let { AppRepository.resolve(context, it) },

@@ -145,10 +145,13 @@ internal fun LogDialogs(
     val scope = rememberCoroutineScope()
     val crashDir = remember(context) { java.io.File(context.filesDir, CrashArchive.DIR_NAME) }
 
+    var explainEntry by remember { mutableStateOf<LogEntry?>(null) }
+
     ui.actionEntry?.let { entry ->
         EntryActionsDialog(
             title = "${entry.level.letter}/${entry.tag}",
             bookmarked = Bookmarks.has(entry),
+            onExplain = { explainEntry = entry },
             onCopy = {
                 Exporter.copy(context, Exporter.formatEntry(entry))
                 Toast.makeText(context, "已复制该行", Toast.LENGTH_SHORT).show()
@@ -168,6 +171,10 @@ internal fun LogDialogs(
             },
             onDismiss = { ui.actionEntry = null }
         )
+    }
+
+    explainEntry?.let { entry ->
+        ExplainDialog(entry) { explainEntry = null }
     }
 
     if (ui.tagsOpen) {

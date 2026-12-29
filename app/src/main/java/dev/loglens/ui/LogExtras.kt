@@ -69,6 +69,7 @@ import dev.loglens.data.IssueRule
 import dev.loglens.data.CompiledHighlights
 import dev.loglens.data.HighlightRule
 import dev.loglens.data.HighlightStore
+import dev.loglens.ui.mx.HorizontalDivider
 import dev.loglens.data.LogEntry
 import dev.loglens.data.LogLevel
 import dev.loglens.data.MarkSpan
@@ -1203,6 +1204,7 @@ fun TagStatsDialog(
 fun EntryActionsDialog(
     title: String,
     bookmarked: Boolean,
+    onExplain: (() -> Unit)? = null,
     onCopy: () -> Unit,
     onShare: () -> Unit,
     onBookmark: () -> Unit,
@@ -1212,13 +1214,15 @@ fun EntryActionsDialog(
 ) {
     val colors = MaterialTheme.colorScheme
     val palette = LocalLogPalette.current
-    val actions = listOf(
-        "复制这一行" to (palette.debug to onCopy),
-        "分享这一行" to (palette.info to onShare),
-        (if (bookmarked) "取消收藏" else "收藏这一行") to (palette.warn to onBookmark),
-        "只看这个 TAG" to (colors.primary to onFilterTag),
-        "只看这个 PID" to (colors.primary to onFilterPid)
-    )
+    val actions = buildList {
+        // 解释放第一项：看到不认识的行，第一反应是「这什么意思」，而不是先复制
+        if (onExplain != null) add("这一行是什么意思" to (colors.tertiary to onExplain))
+        add("复制这一行" to (palette.debug to onCopy))
+        add("分享这一行" to (palette.info to onShare))
+        add((if (bookmarked) "取消收藏" else "收藏这一行") to (palette.warn to onBookmark))
+        add("只看这个 TAG" to (colors.primary to onFilterTag))
+        add("只看这个 PID" to (colors.primary to onFilterPid))
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = colors.surfaceVariant,
@@ -1345,4 +1349,57 @@ fun HistoryChips(
             }
         }
     }
+}
+
+/**
+ * 单行解释弹窗：这是什么 / 为什么常见 / 先查哪里。
+ * 认不出具体异常时走 [Explains.fallback]，明确告诉用户「这只是错误日志，不是崩溃」。
+ */
+@Composable
+fun ExplainDialog(
+    entry: LogEntry?,
+    onDismiss: () -> Unit
+) {
+    val colors = MaterialTheme.colorScheme
+    val explain = remember(entry?.id) {
+        dev.loglens.data.Explains.explain(entry) ?: dev.loglens.data.Explains.fallback(entry)
+    }
+    if (entry == null || explain == null) return
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = colors.surfaceVariant,
+        title = {
+            Text(
+                explain.title,
+                style = MaterialTheme.typography.titleSmall,
+                maxLines = 2
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(explain.what, style = MaterialTheme.typography.bodyMedium)
+                if (explain.why.isNotEmpty()) {
+                    Text("常见原因", style = MaterialTheme.typography.labelLarge, color = colors.onSurfaceVariant)
+                    explain.why.forEach { Text("• $it", style = MaterialTheme.typography.bodySmall) }
+                }
+                if (explain.fix.isNotEmpty()) {
+                    Text("先查这里", style = MaterialTheme.typography.labelLarge, color = colors.onSurfaceVariant)
+                    explain.fix.forEach { Text("• $it", style = MaterialTheme.typography.bodySmall) }
+                }
+                HorizontalDivider(color = colors.outlineVariant)
+                Text(
+                    entry.message.take(240),
+                    style = MaterialTheme.typography.bodySmall,
+                    fontFamily = FontFamily.Monospace,
+                    color = colors.onSurfaceVariant
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("知道了", style = MaterialTheme.typography.labelLarge) }
+        }
+    )
 }

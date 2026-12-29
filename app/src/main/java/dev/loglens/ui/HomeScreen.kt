@@ -50,6 +50,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.net.toUri
 import dev.loglens.capture.CaptureController
 import dev.loglens.data.AppRepository
+import dev.loglens.data.Foreground
 import dev.loglens.data.Prefs
 import dev.loglens.shizuku.ShizukuHelper
 import dev.loglens.ui.mx.Button
@@ -93,7 +94,8 @@ fun HomeScreen(
     onStop: () -> Unit,
     onOpenLogs: () -> Unit,
     onOpenSettings: () -> Unit,
-    onOpenTools: () -> Unit
+    onOpenTools: () -> Unit,
+    onSwitchForeground: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
     val colors = MaterialTheme.colorScheme
@@ -252,6 +254,7 @@ fun HomeScreen(
             onPickApp = onPickApp,
             onOpenSettings = onOpenSettings,
             onOpenTools = onOpenTools,
+            onSwitchForeground = onSwitchForeground,
             onClearCrash = { prefs.lastCrash = ""; lastCrash = "" }
         )
     }
@@ -279,6 +282,7 @@ private fun HomeContent(
     onPickApp: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenTools: () -> Unit,
+    onSwitchForeground: (String) -> Unit,
     onClearCrash: () -> Unit
 ) {
     val context = LocalContext.current
@@ -418,6 +422,72 @@ private fun HomeContent(
                     tint = colors.onSurfaceVariant,
                     modifier = Modifier.size(20.dp)
                 )
+            }
+        }
+
+        // ── 2.5 前台应用跟随 ──────────────────────────────────
+        // 只做「提示 + 一键切」，不自动抢：正在看日志时被切走比不切更烦
+        var fgPkg by remember { mutableStateOf<String?>(null) }
+        var fgAccess by remember { mutableStateOf(Foreground.hasAccess(context)) }
+        LaunchedEffect(Unit) {
+            while (true) {
+                fgAccess = Foreground.hasAccess(context)
+                fgPkg = runCatching { Foreground.current(context) }.getOrNull()
+                kotlinx.coroutines.delay(4000)
+            }
+        }
+        if (!fgAccess) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable { Foreground.openSettings(context) }
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "开启「使用情况访问」后，能一键切到你正在用的应用",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.onSurfaceVariant,
+                    modifier = Modifier.weight(1f)
+                )
+                Text("去开启", style = MaterialTheme.typography.labelSmall, color = palette.info)
+            }
+        } else {
+            val fg = fgPkg?.takeIf { it.isNotBlank() && it != selected?.packageName }
+                ?.let { p -> runCatching { AppRepository.resolve(context, p) }.getOrNull() }
+            if (fg != null && !capturing) {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = CardDefaults.cardColors(containerColor = colors.surface)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        AppIcon(fg.packageName, size = 26, corner = 8)
+                        Spacer(Modifier.width(10.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                text = "你正在用 ${fg.label}",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = colors.onSurface,
+                                maxLines = 1
+                            )
+                            Text(
+                                text = fg.packageName,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.onSurfaceVariant,
+                                fontFamily = FontFamily.Monospace,
+                                maxLines = 1
+                            )
+                        }
+                        TextButton(onClick = { onSwitchForeground(fg.packageName) }) {
+                            Text("切到它")
+                        }
+                    }
+                }
             }
         }
 

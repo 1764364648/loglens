@@ -4,7 +4,9 @@ import android.app.Application
 import dev.loglens.capture.CaptureController
 import dev.loglens.data.AppGraph
 import dev.loglens.data.Prefs
+import dev.loglens.data.Symbolizer
 import dev.loglens.diag.SelfLog
+import dev.loglens.shizuku.ShellRunner
 import dev.loglens.service.CaptureService
 import dev.loglens.util.versionCodeCompat
 
@@ -19,6 +21,10 @@ class LogApp : Application() {
         prefs = Prefs(this)
         // 全局实例只在这里装一次：service / UI / 引擎都从 AppGraph 取，测试可注入替身
         AppGraph.install()
+        // 命令后端与符号化都要在采集/界面之前就位：
+        // 前者决定「现在能不能不经 Shizuku 直接读日志」，后者决定崩溃堆栈显示成什么样
+        ShellRunner.init(this)
+        Symbolizer.init(this)
         CaptureController.init(this)
         CaptureService.ensureChannel(this)
         SelfLog.init(this)
@@ -30,6 +36,17 @@ class LogApp : Application() {
                     "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL} / API ${android.os.Build.VERSION.SDK_INT}"
             )
         }
+
+        // 一次性自授权：借 Shizuku 把 READ_LOGS 授给本包，之后 Shizuku 被杀也能继续抓。
+        // 放在后台线程，失败（Shizuku 没起/没授权/ROM 拒绝）不影响启动。
+        Thread {
+            runCatching {
+                if (!ShellRunner.hasSelfReadLogs()) {
+                    val ok = ShellRunner.selfGrantReadLogs(packageName)
+                    SelfLog.i("perm", "READ_LOGS 自授权：" + if (ok) "成功" else "未成功（仍走 Shizuku）")
+                }
+            }
+        }.apply { isDaemon = true; name = "self-grant" }.start()
 
         // 本应用自身崩溃也留档：外部目录落文件（无需 adb 也能导），并写进 Prefs 供首页展示
         val default = Thread.getDefaultUncaughtExceptionHandler()

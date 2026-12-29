@@ -1,6 +1,8 @@
 package dev.loglens.ui
 
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -28,6 +30,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.collectAsState
 import kotlinx.coroutines.Dispatchers
@@ -44,6 +47,9 @@ import dev.loglens.data.AiConfig
 import dev.loglens.data.AppRepository
 import dev.loglens.data.AppGraph
 import dev.loglens.data.Prefs
+import dev.loglens.data.Symbolizer
+import dev.loglens.shizuku.ShellRunner
+import kotlinx.coroutines.launch
 import dev.loglens.ui.mx.Card
 import dev.loglens.ui.mx.CardDefaults
 import dev.loglens.ui.mx.ExperimentalMaterial3Api
@@ -452,7 +458,138 @@ fun SettingsScreen(
                 }
             }
 
-            // ── 5. 关于 ──────────────────────────────────────
+            // ── 5. 读取通道与符号化 ───────────────────────────
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = colors.surfaceVariant)
+            ) {
+                Column(Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
+                    SectionHeader("读取通道与符号化")
+
+                    var shellTick by remember { mutableStateOf(0) }
+                    var symTick by remember { mutableStateOf(0) }
+                    var granting by remember { mutableStateOf(false) }
+                    val scope = rememberCoroutineScope()
+                    val backend = remember(shellTick) { ShellRunner.backend() }
+
+                    Text(
+                        text = "当前通道：" + when (backend) {
+                            ShellRunner.Backend.ROOT -> "root"
+                            ShellRunner.Backend.SELF_GRANT -> "自授权 READ_LOGS"
+                            ShellRunner.Backend.SHIZUKU -> "Shizuku"
+                            ShellRunner.Backend.NONE -> "未授权"
+                        },
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = when (backend) {
+                            ShellRunner.Backend.ROOT ->
+                                "root 在位：logcat 直接在本进程里跑，不依赖 Shizuku 存活。"
+                            ShellRunner.Backend.SELF_GRANT ->
+                                "已经把 READ_LOGS 授给本应用：Shizuku 被系统杀掉、手机重启之后仍能继续抓日志。"
+                            ShellRunner.Backend.SHIZUKU ->
+                                "现在只靠 Shizuku：它被系统杀掉或手机重启后采集会断流，得重新激活一次无线调试。"
+                            ShellRunner.Backend.NONE ->
+                                "还没有可用通道。先在首页把 Shizuku 启动并授权，再来这里自授权。"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant
+                    )
+                    if (backend == ShellRunner.Backend.SHIZUKU || backend == ShellRunner.Backend.NONE) {
+                        Spacer(Modifier.height(6.dp))
+                        TextButton(
+                            onClick = {
+                                if (granting) return@TextButton
+                                granting = true
+                                scope.launch {
+                                    val ok = withContext(Dispatchers.IO) {
+                                        ShellRunner.selfGrantReadLogs(context.packageName)
+                                    }
+                                    granting = false
+                                    shellTick++
+                                    Toast.makeText(
+                                        context,
+                                        if (ok) "已自授权：之后不再依赖 Shizuku 活着"
+                                        else "自授权没成功（Shizuku 未授权，或系统拒绝了 pm grant）",
+                                        Toast.LENGTH_LONG
+                                    ).show()
+                                }
+                            },
+                            enabled = !granting
+                        ) {
+                            Text(if (granting) "授权中…" else "自授权 READ_LOGS（不再依赖 Shizuku）")
+                        }
+                    }
+
+                    HorizontalDivider(color = colors.outlineVariant)
+                    Spacer(Modifier.height(8.dp))
+
+                    Text(
+                        text = "崩溃符号化：" + remember(symTick) { Symbolizer.status(context) },
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = "导入 release 包构建出的 mapping.txt，混淆堆栈会还原成真实类名/行号；" +
+                            "导入未剥离的 .so 或 native-debug-symbols.zip，native 帧能补上函数名。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant
+                    )
+
+                    val pickMapping = rememberLauncherForActivityResult(
+                        ActivityResultContracts.OpenDocument()
+                    ) { uri ->
+                        if (uri == null) return@rememberLauncherForActivityResult
+                        scope.launch {
+                            val r = withContext(Dispatchers.IO) { Symbolizer.importMapping(context, uri) }
+                            symTick++
+                            Toast.makeText(
+                                context,
+                                if (r.isSuccess) "已导入 mapping.txt，之后生成的崩溃段会还原"
+                                else "导入失败：${r.exceptionOrNull()?.message ?: "未知错误"}",
+                                Toast.LENGTH_LONG
+                            ).show()
+                        }
+                    }
+                    val pickNative = rememberLauncherForActivityResult(
+                        ActivityResultContracts.OpenDocument()
+                    ) { uri ->
+                        if (uri == null) return@rememberLauncherForActivityResult
+                        scope.launch {
+                            val r = withContext(Dispatchers.IO) { Symbolizer.importNative(context, uri) }
+                            symTick++
+                            Toast.makeText(
+                                context,
+                                if (r.isSuccess) "已导入 ${r.getOrNull()} 个 native 符号库"
+                                else "导入失败：${r.exceptionOrNull()?.message ?: "未知错误"}",
+                                Toast.LENGTH_LONG
+                            ).show()
+                        }
+                    }
+
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        TextButton(onClick = { pickMapping.launch(arrayOf("*/*")) }) {
+                            Text("导入 mapping.txt")
+                        }
+                        TextButton(onClick = { pickNative.launch(arrayOf("*/*")) }) {
+                            Text("导入 native 符号")
+                        }
+                        TextButton(
+                            onClick = {
+                                Symbolizer.clear(context)
+                                symTick++
+                                Toast.makeText(context, "已清除符号文件", Toast.LENGTH_SHORT).show()
+                            }
+                        ) {
+                            Text("清除")
+                        }
+                    }
+                }
+            }
+
+            // ── 6. 关于 ──────────────────────────────────────
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(16.dp),

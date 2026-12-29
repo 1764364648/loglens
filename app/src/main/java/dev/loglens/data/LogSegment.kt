@@ -188,7 +188,8 @@ object LogSegment {
             collapsed += seg.collapsedLines
         }
 
-        val text = out.joinToString("\n")
+        // 崩溃段统一走符号化：导入了 mapping.txt / .so 才有实际动作，没导入就是原样
+        val text = Symbolizer.symbolize(out.joinToString("\n"))
         return PreparedSegment(out, text, out.sumOf { it.length }, redactOn, ids, collapsed, keep.size)
     }
 
@@ -242,7 +243,8 @@ object LogSegment {
             if (c.sig.startsWith("c|")) c.sig else null
         }.distinct().size
 
-        val text = out.joinToString("\n")
+        // 崩溃段统一走符号化：导入了 mapping.txt / .so 才有实际动作，没导入就是原样
+        val text = Symbolizer.symbolize(out.joinToString("\n"))
         return PreparedSegment(out, text, out.sumOf { it.length }, redactOn, ids, collapsed, crashKinds)
     }
 

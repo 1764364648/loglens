@@ -6,6 +6,12 @@
 
 ### 用户能感知
 
+- 不用 Shizuku 也能抓日志了：新增「自授权 READ_LOGS」通道，一次性跑 `pm grant <包名> android.permission.READ_LOGS` 之后，抓日志走普通的 `ProcessBuilder` 直接读，Shizuku 挂着还是关掉都不影响采集。读取通道按四级自动选：root → 自授权 → Shizuku → 没有可用通道（设置页新卡片「读取通道与符号化」会把当前实际走的是哪一级写出来，SHIZUKU/NONE 时还带一个「自授权」按钮）。以前 Shizuku 一断（无线调试掉线、重启后服务没起来）采集就全停，现在只要自授权过一次，日志照样在跑。
+- 崩溃堆栈能还原成源码了。设置页可导入 R8/ProGuard 的 `mapping.txt`（单文件）与 native 符号（单个 `.so` 或 Google Play 导出的 `symbols.zip`，zip 里的 `.so` 全部展开），之后 AI 分析、导出、分享出去的文本里，`at a.b.c.a(SourceFile:4)` 会变成 `at com.foo.Bar.run(Bar.kt:12)`，tombstone 的 `#00 pc 0000000000014560 libfoo.so` 会补上「→ Renderer::Run()」。行号按 R8 的区间子块换算（含内联），没有子块的普通方法用成员行自带的 `12:12` 直取；区间外的地址不硬认，宁可留 `libfoo.so+0x14560`。以前 release 包崩出来的堆栈全是 a/b/c，等于没法看。
+- 点任意一行能问「这一行是什么意思」：行操作菜单里多了这一项，弹窗给三段——这是什么、常见原因、先查这里，底部附原文 240 字。内置 14 条规则（FATAL EXCEPTION / native 信号 / ANR / NPE / OOM / UnsatisfiedLinkError / ClassNotFound / 主线程网络 / SQLite / TransactionTooLarge / 权限被拒 / FileNotFound / binder died / 137 被杀）。认不出的 E 行会明确写「普通错误日志（不是崩溃）」——级别 E 只代表组件报了错，进程还活着，不构成崩溃。
+- 首页能一键切到你正在用的应用：开启「使用情况访问」后，首页在读 4 秒一次前台应用，若它不是你当前选中的目标，就出一张小卡「你正在用 X / 切到它」。没开权限时显示引导「去开启」。只提示 + 一键切，不自动抢——正在看日志时被切走比不切更烦。
+- 工具页新增「资源分析」：选中的应用按需要跑一次 `dumpsys`，把唤醒锁、Alarm、内存（TOTAL PSS / Java Heap / Native Heap）、电池（电量/温度/状态/健康）、Doze 白名单五段抓回来，卡片上先给结论再给正文。查「为什么后台耗电」「为什么被限制」不用再连电脑敲 adb。
+
 - 修：「会话崩溃 3」「崩溃 今日 12」这类**假崩溃**。以前判定是拿整行做关键词包含（`FATAL EXCEPTION` / `ANR in ` / `Native crash` / `*** *** ***` …），于是应用自己把这些字打进日志就被算成崩溃——崩溃采集 SDK 的「Native crash handler installed」、业务日志里抄的「ANR in module is 3s」、第三方库的调试输出，全都会进账，顶部就冒出你根本没遇到的崩溃，点 AI 又切不出崩溃段（因为本来就没有崩溃行）。现在判定收紧成两条：正文必须**以崩溃头开头**（大小写不敏感），并且级别要到 ERROR 以上；级别未知的原始行剥掉时间戳后同样只看开头。整行 contains 的旧判定已删除。顺手补了单测：SDK/业务日志里提到崩溃字样、`AppOps: attributionTag not declared` 这类普通 E 行、I 级 ANR 文本都不再算崩溃，`FATAL EXCEPTION`、`Fatal signal 11 (SIGSEGV)`、E 级 `ANR in` 仍照常命中。
 - 提醒：崩溃归集里**升级之前**记下的次数是旧判定留下的误报，升到这一版后进「崩溃 今日 N」点一次清空统计即可，之后只会有真崩溃。
 

@@ -51,6 +51,7 @@ fun ToolsScreen(
     onOpenDiag: () -> Unit,
     onOpenForensics: () -> Unit,
     onOpenNet: () -> Unit,
+    onOpenResources: () -> Unit,
     onOpenFeedback: () -> Unit,
     onBack: () -> Unit
 ) {
@@ -223,6 +224,35 @@ fun ToolsScreen(
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
+                    SectionHeader("资源分析")
+                    Text(
+                        "日志只能证明「报了错」，证明不了「谁在耗电」。这里把目标的唤醒锁、alarm、" +
+                            "内存分段、电池温度和 Doze 状态一次抓出来——全走 dumpsys，不需要 root。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant,
+                        lineHeight = 18.sp
+                    )
+                    OutlinedButton(
+                        onClick = onOpenResources,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp),
+                        shape = RoundedCornerShape(14.dp)
+                    ) {
+                        Text("打开资源分析")
+                    }
+                }
+            }
+
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = colors.surfaceVariant)
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
                     SectionHeader("问题反馈")
                     Text(
                         "LogLens 自己出问题时（采集拉不起来、悬浮窗不出现、直接崩了），这里摊开它自己的运行日志：" +
@@ -244,7 +274,7 @@ fun ToolsScreen(
             }
 
             Text(
-                text = "前三个工具都会自动带上首页选中的目标应用；换应用回首页重选即可。",
+                text = "前四个工具都会自动带上首页选中的目标应用；换应用回首页重选即可。",
                 style = MaterialTheme.typography.labelSmall,
                 color = colors.onSurfaceVariant,
                 modifier = Modifier.padding(top = 4.dp, bottom = 16.dp)
