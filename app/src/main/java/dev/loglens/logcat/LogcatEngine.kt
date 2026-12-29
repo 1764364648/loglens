@@ -98,6 +98,9 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
     @Volatile
     private var nativeDisabled: Boolean = false
 
+    /** 「为什么没走直读」只提示一次，不跟着看门狗重启刷屏 */
+    private var nativeSkipLogged: Boolean = false
+
     /** 直读用的直接缓冲：每条 log_msg 解码后写进来，一批一次 JNI */
     private val nativeBuf: java.nio.ByteBuffer by lazy {
         java.nio.ByteBuffer.allocateDirect(256 * 1024)
@@ -376,12 +379,21 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
         // 只有「本进程自己就有 READ_LOGS 权限位」时直读才成立；有 root / Shizuku 时，
         // 它们那条路本来就不弹系统授权窗，没必要为直读把窗弹出来。
         if (!nativeDisabled) {
-            val direct = ShellRunner.readLogsGranted() &&
-                !ShellRunner.rootAvailable() && !ShellRunner.shizukuReady() &&
-                LiblogReader.probe()
-            if (direct) {
-                if (spawnNative(gen)) return true
-                diag("liblog 直读打不开，改用 logcat 子进程")
+            val permits = ShellRunner.readLogsGranted()
+            val hasBetter = ShellRunner.rootAvailable() || ShellRunner.shizukuReady()
+            val libOk = if (!permits || hasBetter) false else LiblogReader.probe()
+            if (!permits || hasBetter || libOk) {
+                if (permits && !hasBetter && libOk && spawnNative(gen)) return true
+                if (!nativeSkipLogged) {
+                    nativeSkipLogged = true
+                    diag(
+                        "liblog 直读未启用：" + when {
+                            !permits -> "本进程还没有 READ_LOGS 权限位（先授权一次）"
+                            hasBetter -> "本机可用 root / Shizuku，走它们不弹系统授权窗"
+                            else -> "本机 liblog 没有导出读日志的符号"
+                        } + "，继续用 logcat 子进程"
+                    )
+                }
             }
         }
         val mySpawn = spawnToken.incrementAndGet()
@@ -477,11 +489,7 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
         nativeHandle = handle
         lastDataAt = System.currentTimeMillis()
         listener.onStarted(
-            when {
-                globalMode -> "GLOBAL"
-                serverUidFilter -> "UID"
-                else -> "PID"
-            },
+            "NATIVE",
             "liblog 直读 -b ${if (globalMode) "main,system,crash" else LogBuffer.mainSources(buffers)}"
         )
         diag("已改用 liblog 直读：跳过 logcat 子进程与 threadtime 文本格式化")

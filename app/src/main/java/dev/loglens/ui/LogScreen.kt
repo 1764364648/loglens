@@ -578,6 +578,7 @@ fun LogScreen(
     }
 
     val capturing = state is CaptureController.State.Capturing
+    val captureMode = (state as? CaptureController.State.Capturing)?.mode ?: ""
 
     Scaffold(
         containerColor = colors.background,
@@ -585,6 +586,7 @@ fun LogScreen(
             LogTopBar(
                 ui = ui,
                 capturing = capturing,
+                captureMode = captureMode,
                 sessionPaused = sessionPaused,
                 targetLabel = targetLabel,
                 targetPkg = targetPkg,

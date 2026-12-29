@@ -143,6 +143,7 @@ import java.util.Locale
 internal fun LogTopBar(
     ui: LogScreenUi,
     capturing: Boolean,
+    captureMode: String,
     sessionPaused: Boolean,
     targetLabel: String,
     targetPkg: String,
@@ -182,6 +183,15 @@ internal fun LogTopBar(
             }
         },
         actions = {
+            // 采集通道常驻可见：直读和 logcat 的差别只在读日志那一刻，
+            // 藏进列表里会被过滤条件筛掉，用户根本没法判断走的哪条
+            if (captureMode.isNotBlank()) {
+                StatusChip(
+                    label = if (captureMode == "NATIVE") "直读" else "logcat",
+                    color = if (captureMode == "NATIVE") palette.info else colors.onSurfaceVariant
+                )
+                Spacer(Modifier.width(8.dp))
+            }
             StatusChip(
                 label = when {
                     ui.paused || sessionPaused -> "已暂停"
