@@ -320,12 +320,17 @@ object McpServer {
      * 让它开口要 tombstone、源码、mapping 文件只会制造一个用户无法满足的请求。
      */
     private val INSTRUCTIONS = """
-LogLens 是一个 Android 日志工具，这里暴露的是它内存窗口里的真实 logcat 行。
+LogLens 是一个 Android 日志工具，这里暴露的是它内存窗口里的真实 logcat 行，
+以及单独留住的一份崩溃行（崩溃本体不会被滑动窗口挤掉）。
 
 **看**：先调 loglens_status 看清家底——是否在采集、抓的是哪个包、窗口里有多少行。
 崩溃优先看 list_crashes（已按异常签名分组），再用 get_crash 取完整堆栈与前因。
-需要找特定内容用 search_logs，查询语法与 Android Studio 一致（is:crash、tag:、level:e、age:10m）。
-拿到某一行后可以用 get_context 往前后看，判断它在序列里的位置。
+需要找特定内容用 search_logs，它搜「内存窗口 + 崩溃保留区」两处。
+支持的查询写法只有这些：tag: / message: / level:e / pid: / package: / is:crash / age:10m，
+取反用 `-` 前缀，与用 `&`、或用 `|`、可用括号——这是 Android Studio 语法的子集，
+`is:stacktrace`、`regex:`、`tag:a|tag:b` 这类写法这里没有，别用。
+拿到某一行后可以用 get_context 往前后看。注意整机模式下窗口每秒能进上千行，
+id 很快就滚出去了，拿到就尽快取上下文；崩溃保留区里的行不受影响。
 
 **动手**：App 没在采集、或者抓的不是出问题的那个应用时，你有权自己动手。
 list_apps 查包名 → start_capture 开采集；control_capture 可以 pause / resume / stop；

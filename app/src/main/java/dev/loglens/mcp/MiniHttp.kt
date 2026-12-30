@@ -85,7 +85,15 @@ class MiniHttp(private val handler: (HttpRequest) -> HttpResponse) {
         try {
             socket.soTimeout = SOCKET_TIMEOUT_MS
             val input = BufferedInputStream(socket.getInputStream())
-            val req = readRequest(input) ?: return
+            // 读不出请求（头超 32KB / body 超 4MB / 半截断开）时原来直接 return，
+            // 客户端只看到连接被关，像是服务挂了。回一句 400 让它知道是请求本身的问题。
+            val req = readRequest(input) ?: run {
+                runCatching {
+                    writeResponse(socket.getOutputStream(),
+                        err(400, "请求没读完整：请求头超过 32KB、body 超过 4MB，或者连接中途断了", code = -32600))
+                }
+                return
+            }
             val resp = try {
                 handler(req)
             } catch (e: Throwable) {

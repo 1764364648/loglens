@@ -388,8 +388,13 @@ object McpTools {
 
     private fun listCrashes(a: JSONObject): String {
         val limit = (a.optInt("limit", 20)).coerceIn(1, 50)
-        val sinceMs = a.optString("since", "").trim().takeIf { it.isNotEmpty() }
-            ?.let { parseAge(it) }
+        val sinceRaw = a.optString("since", "").trim()
+        val sinceMs = if (sinceRaw.isEmpty()) null else parseAge(sinceRaw)
+        if (sinceRaw.isNotEmpty() && sinceMs == null) {
+            // 静默忽略一个没解析出来的参数，等于把「最近 10 分钟」当成「全部」——
+            // 调用方会以为筛过了。宁可回一句格式错。
+            return "since 解析不出来：收到 `$sinceRaw`。写成 30s / 10m / 2h / 1d 这种带单位的。"
+        }
         val all = episodesNewestFirst()
         val filtered = if (sinceMs == null) all else all.filter { ep ->
             val t = LogTime.millisOf(ep.time) ?: return@filter true
@@ -442,8 +447,15 @@ object McpTools {
             episodes.firstOrNull { it.time.startsWith(timeArg) }
                 ?: episodes.firstOrNull { it.time.contains(timeArg) }
         } else {
-            val idx = a.optInt("index", 0).coerceIn(0, episodes.lastIndex)
-            episodes.getOrNull(idx)
+            // 原来越界会 coerceIn 到最后一组，于是 index:99 拿到的是一组真实崩溃，
+            // 调用方以为「第 99 组」存在。越界就说越界。
+            val idxRaw = a.optInt("index", 0)
+            if (idxRaw !in 0..episodes.lastIndex) {
+                return "index=" + idxRaw + " 越界：现在一共 " + episodes.size +
+                    " 组（有效 0.." + episodes.lastIndex + "）。序号还会随新崩溃滚入而变，" +
+                    "按时间取更稳：get_crash({time:\"12-31 00:02:31\"})。"
+            }
+            episodes[idxRaw]
         }
         if (picked == null) {
             val avail = episodes.map { it.sig.removePrefix("c|") }.distinct().take(15)
@@ -670,6 +682,12 @@ object McpTools {
             return if (err != null) {
                 "枚举应用失败：$err\n已扫描 ${scope.size} 个${if (withSystem) "" else "非系统"}应用。" +
                     "这不是「手机上一个应用都没有」，是 PackageManager 这一次没给出列表。"
+            } else if (query.isEmpty()) {
+                // query 为空还一个都没枚举出来时，原本文案会写成「没有匹配 `` 的应用」，
+                // 看着像查询条件的问题，实际是枚举本身没拿到东西。
+                "一个应用都没枚举出来（${if (withSystem) "全量" else "非系统"}范围）。\n" +
+                    "这不等于「手机上没装应用」：PackageManager 这次给了空列表，\n" +
+                    "多半是应用列表权限没到位（或者还在首次枚举中）。试 include_system=true 再查一次。"
             } else {
                 "没有匹配 `$query` 的应用（已扫描 ${scope.size} 个${if (withSystem) "" else "非系统"}应用）。\n" +
                     "换个关键词，或者 include_system=true 把系统应用也列出来。"
@@ -836,7 +854,10 @@ object McpTools {
         val pkg = requirePkg(a)
         val exitLimit = a.optInt("exit_limit", 15).coerceIn(1, 60)
 
-        val info = DiagRepo.pkgInfo(ctx, pkg)
+        val info = runCatching { DiagRepo.pkgInfo(ctx, pkg) }.getOrElse {
+            return@withDiag "找不到包 `$pkg`：这台机器上没有这个应用（不是权限问题）。\n" +
+                "用 list_apps({query:\"关键词\"}) 查准确包名，或 include_system=true 再找一次。"
+        }
         val procs = DiagRepo.processes(pkg, info.uid)
         val (exits, exitNote) = DiagRepo.exitInfo(pkg)
 
@@ -961,7 +982,12 @@ object McpTools {
     private fun resourceReport(a: JSONObject): String = withDiag {
         val ctx = ctx()
         val pkg = requirePkg(a)
-        val uid = runCatching { DiagRepo.pkgInfo(ctx, pkg).uid }.getOrDefault(-1)
+        // 原来这里失败就默认 uid=-1 继续跑五段 dumpsys，全部落成「拿不到——通道没权限」，
+        // 而真实原因是包名不存在。包不存在就先说包不存在，别往下跑。
+        val uid = runCatching { DiagRepo.pkgInfo(ctx, pkg).uid }.getOrElse {
+            return@withDiag "找不到包 `$pkg`：这台机器上没有这个应用，所以没有任何资源数据可查（不是权限问题）。\n" +
+                "用 list_apps({query:\"关键词\"}) 查准确包名。"
+        }
         val sections = ResourceRepo.snapshot(pkg, uid)
         val sb = StringBuilder(1024)
         sb.append("资源分析：").append(pkg)

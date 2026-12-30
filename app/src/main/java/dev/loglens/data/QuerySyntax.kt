@@ -380,7 +380,12 @@ object LogTime {
             cal.set(java.util.Calendar.MINUTE, m.groupValues[2].toInt())
             cal.set(java.util.Calendar.SECOND, m.groupValues[3].toInt())
             cal.set(java.util.Calendar.MILLISECOND, m.groupValues[4].padEnd(3, '0').toInt())
-            return cal.timeInMillis
+            // 只有时分秒（没有日期）的行，Calendar 取的是「今天」。跨过零点以后，
+            // 昨天的 23:24:39 会被算成今天 23:24:39（未来 20 多个小时），
+            // age: 这类过滤器于是把它当「刚刚」——loglens_status 里出现缺日期的
+            // window_oldest_time 就是这么来的。超前 10 分钟以上就退回前一天。
+            val ms = cal.timeInMillis
+            return if (ms > System.currentTimeMillis() + 600_000L) ms - 86_400_000L else ms
         }
         return null
     }

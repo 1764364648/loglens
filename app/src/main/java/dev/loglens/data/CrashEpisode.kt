@@ -194,9 +194,14 @@ object CrashEpisodes {
 
         parse(s)?.let { return it }
         val year = LocalDate.now().year
-        parse("$year-$s")?.let { return it }
-        // 少数通道不打毫秒
-        if (!s.contains('.')) parse("$year-$s.000")?.let { return it }
+        val now = System.currentTimeMillis()
+        // logcat 的原生时间戳不带年份，只能补「当年」。跨年那一刻（1-1 00:0x 正在读
+        // 12-31 23:5x）补当年会落到未来一整年，`session_crashes` 的 `>= startedAt` 立刻为真，
+        // 昨天的崩溃就被算成「本次会话崩溃」。补完若比现在超前 10 分钟以上，按去年算。
+        for (y in intArrayOf(year, year - 1)) {
+            val cand = parse("$y-$s") ?: (if (!s.contains('.')) parse("$y-$s.000") else null)
+            if (cand != null && cand <= now + 600_000L) return cand
+        }
         return -1L
     }
 }

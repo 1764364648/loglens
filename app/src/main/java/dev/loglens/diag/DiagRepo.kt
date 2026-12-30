@@ -67,6 +67,9 @@ object DiagRepo {
             try {
                 return readPkg(context.packageManager, pkg)
             } catch (t: Throwable) {
+                // 「包不存在」和「刚装完缓存没刷新」不是一回事：前者重试 5 次只是白等 1.6 秒，
+                // 上层还会把「这个包没有」当成「通道拿不到数据」。立刻抛，让上层说清楚。
+                if (t is android.content.pm.PackageManager.NameNotFoundException) throw t
                 last = t
                 if (i < 4) runCatching { Thread.sleep(400) }
             }
