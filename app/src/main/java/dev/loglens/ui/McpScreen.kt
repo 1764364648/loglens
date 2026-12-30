@@ -320,15 +320,33 @@ fun McpScreen(
             ) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     SectionHeader("AI 能用的 ${McpTools.tools.size} 个工具")
-                    McpTools.tools.forEach { t ->
-                        Column {
-                            Text(t.name, style = AppType.labelMedium, color = colors.onSurface, fontFamily = FontFamily.Monospace)
-                            Text(
-                                t.title,
-                                style = AppType.bodySmall,
-                                color = colors.onSurfaceSecondary,
-                                lineHeight = 16.sp
-                            )
+                    listOf("读日志", "诊断", "控制").forEach { group ->
+                        val items = McpTools.tools.filter { it.group == group }
+                        if (items.isEmpty()) return@forEach
+                        Text(
+                            when (group) {
+                                "读日志" -> "读日志 · ${items.size} 个 · 不改任何状态"
+                                "诊断" -> "诊断 · ${items.size} 个 · 跑 dumpsys，慢，串行执行"
+                                else -> "控制 · ${items.size} 个 · 会改状态，客户端会先弹确认"
+                            },
+                            style = AppType.labelMedium,
+                            color = if (group == "控制") colors.primary else colors.onSurfaceSecondary
+                        )
+                        items.forEach { t ->
+                            Column(Modifier.padding(start = 8.dp)) {
+                                Text(
+                                    t.name,
+                                    style = AppType.labelMedium,
+                                    color = colors.onSurface,
+                                    fontFamily = FontFamily.Monospace
+                                )
+                                Text(
+                                    t.title,
+                                    style = AppType.bodySmall,
+                                    color = colors.onSurfaceSecondary,
+                                    lineHeight = 16.sp
+                                )
+                            }
                         }
                     }
                 }
@@ -343,7 +361,11 @@ fun McpScreen(
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     SectionHeader("这条通道的边界")
                     Text(
-                        "· 只读：没有任何能清缓冲、改设置、启停采集的工具\n" +
+                        "· 读日志与诊断是只读的：不改采集状态、不碰你的设置\n" +
+                            "· 控制类能开始 / 暂停 / 停止采集：会替换或终结当前窗口里的数据，" +
+                            "客户端会先向你征得同意\n" +
+                            "· 仍然不给的：清空缓冲、换 token、改端口、往任意路径导出 —— 前一个不可逆，" +
+                            "后几个会把 AI 自己的连接掐断\n" +
                             "· 默认脱敏：token、手机号、长串路径在返回前已按 App 内同一套规则替换\n" +
                             "· 只绑局域网：不往公网暴露，也没有做内网穿透\n" +
                             "· 关掉开关或划掉通知，端口当场释放\n" +

@@ -1,28 +1,47 @@
 package dev.loglens.mcp
 
+import android.content.Context
 import dev.loglens.capture.CaptureController
 import dev.loglens.data.AppGraph
+import dev.loglens.data.AppRepository
 import dev.loglens.data.CrashEpisode
 import dev.loglens.data.CrashEpisodes
+import dev.loglens.data.LogBuffer
 import dev.loglens.data.LogEntry
 import dev.loglens.data.LogSegment
 import dev.loglens.data.LogTime
 import dev.loglens.data.QuerySyntax
 import dev.loglens.data.Redact
+import dev.loglens.diag.DiagRepo
+import dev.loglens.diag.ResourceRepo
+import dev.loglens.service.CaptureService
+import dev.loglens.shizuku.ShellRunner
+import dev.loglens.data.Prefs
+import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.locks.ReentrantLock
 
 /**
- * MCP 工具层：把 App 里已有的数据层能力映射成对 AI 可用的 5 个工具。
+ * MCP 工具层：把 App 里已有的能力映射成对 AI 可用的工具，分两组。
  *
- * 设计取向：**不给 AI 新口径，只给它界面上已经有的那套口径**。
+ * **读（只读，随便调）**：状态、崩溃清单、崩溃详情、搜日志、取上下文、应用档案、
+ * 137 时间轴、binder 聚类、资源分析。这些不改任何状态，最坏情况是「日志被看」。
+ *
+ * **控（写，会被客户端要求确认）**：列应用、开始采集、暂停/继续、停止、重新检测通道。
+ * 之所以给 AI 这个权力，是因为它连上来最常见的一句话是「没在采集，你先开一下」——
+ * 只能读的接入在这种情况下等于哑巴。每条都标了 `destructiveHint`，客户端会自己弹确认。
+ *
+ * 刻意**仍然不给**的三件：清空缓冲、换 token、改端口。前一个不可逆、直接丢证据；
+ * 后两个会把 AI 自己的连接掐断，属于自己拆自己台。要做这些只能人在手机上点。
+ *
+ * 口径统一：**不给 AI 新口径，只给它界面上已经有的那套**。
  * - 行编号沿用 `L12 | ` 前缀，和用户手机屏幕上看到的一致，AI 说「L12」用户能直接找到那一行
  * - 崩溃按签名分组，和「崩溃统计」面板同一套 [CrashEpisodes.signatureOf]
  * - 搜索直接跑用户天天用的 [QuerySyntax]，`is:crash`、`tag:`、`age:` 一个字都不用改
  * - 脱敏走同一个 [Redact]，AI 看到的和发到公网模型里的是同一份
- *
- * 反过来，这里刻意**不提供**的东西：清空缓冲、改设置、启停采集、读别的应用私有文件。
- * 接入的 AI 只应是一个「看日志的读者」，动状态会毁掉用户手上的现场。
+ * - 诊断类直接调 [DiagRepo] / [ResourceRepo]，和「深度诊断」「资源分析」页面同一份输出
  */
 object McpTools {
 
@@ -31,11 +50,37 @@ object McpTools {
     private const val MAX_LINE_CHARS = 2000
     private const val MAX_TOTAL_CHARS = 900_000
 
+    /**
+     * 诊断类工具要跑 dumpsys / pm，单条几十毫秒到几秒。
+     *
+     * 两道闸：① 全局单飞锁，同时只允许一个诊断在跑（多个 dumpsys 并发会把 shell 通道拖死，
+     * 也会让手机真的变卡）；② 拿不到锁立刻返回「忙」，而不是把连接线程挂在这儿等。
+     */
+    private val diagLock = ReentrantLock()
+
+    /** 由 [McpServer.start] 注入。控制类与诊断类工具都要它；纯读工具不需要 */
+    @Volatile
+    private var appContext: Context? = null
+
+    fun install(context: Context) {
+        appContext = context.applicationContext
+    }
+
+    private fun ctx(): Context = appContext
+        ?: throw IllegalStateException("MCP 服务未绑定 Context，无法执行控制类操作")
+
     data class ToolDef(
         val name: String,
         val title: String,
         val description: String,
-        val schema: JSONObject
+        val schema: JSONObject,
+        /** 分组，UI 上按这个分栏：读日志 / 诊断 / 控制 */
+        val group: String = "读日志",
+        /** 只读：客户端据此决定不用向用户征求确认 */
+        val readOnly: Boolean = true,
+        /** 会破坏现场（停止采集、开始新会话覆盖当前窗口） */
+        val destructive: Boolean = false,
+        val idempotent: Boolean = true
     )
 
     // ── 工具清单 ─────────────────────────────────────────────
@@ -127,6 +172,110 @@ object McpTools {
                 "redact" to bool("是否脱敏，默认开", true),
                 required = listOf("id")
             )
+        ),
+
+        // ── 控制组：写操作，客户端会向用户征求确认 ─────────────
+
+        ToolDef(
+            name = "list_apps",
+            title = "列已安装应用",
+            description = "列出手机上的应用（包名 / 名称 / uid），用来给 start_capture 挑目标包。" +
+                "包名不确定时先搜它，别凭猜测拼包名——拼错了 start_capture 会直接报找不到。",
+            schema = schema(
+                "query" to str("按包名或应用名过滤，不区分大小写，例如 快手 / kuaishou；不填则列全部"),
+                "limit" to int("最多返回几个，默认 40", 1, 200, 40),
+                "include_system" to bool("是否把系统应用也算进来，默认不含", false)
+            ),
+            group = "控制"
+        ),
+        ToolDef(
+            name = "start_capture",
+            title = "开始采集",
+            description = "对指定包开始一次新的 logcat 采集。会新开一个会话：当前内存窗口被替换，" +
+                "上一个应用还没导出的日志就没了，所以调用前先 loglens_status + list_crashes 确认现有数据不需要了。" +
+                "不填的可选项沿用用户在 App 设置里的值。返回实际生效的参数。",
+            schema = schema(
+                "package" to str("目标应用包名，例如 com.smile.gifmaker；先用 list_apps 查准"),
+                "global_mode" to bool("整机模式：不按 uid/pid 过滤，连系统层一起抓，用来分辨问题在应用层还是系统层；不传则沿用 App 里的设置", false),
+                "save_to_file" to bool("是否同时追加落盘到本地 .log；不传则沿用 App 里的设置", false),
+                "buffers" to str("缓冲区，逗号分隔，可选 main,system,crash,events,kernel,radio；默认 main,system,crash"),
+                required = listOf("package")
+            ),
+            group = "控制",
+            readOnly = false,
+            destructive = true,
+            idempotent = false
+        ),
+        ToolDef(
+            name = "control_capture",
+            title = "暂停 / 继续 / 停止",
+            description = "控制正在进行的采集。pause 只是停止喂新行、不清窗口，resume 接着抓；" +
+                "stop 结束会话并撤掉通知，之后就只剩内存里已有的行可以读。" +
+                "已经处于目标状态时直接返回当前状态，不报错。",
+            schema = schema(
+                "action" to str("pause / resume / stop 三选一"),
+                required = listOf("action")
+            ),
+            group = "控制",
+            readOnly = false,
+            destructive = true,
+            idempotent = true
+        ),
+        ToolDef(
+            name = "recheck_channel",
+            title = "重新检测通道",
+            description = "清掉通道探测缓存后重新探一遍 Shizuku / root / 自授权状态。" +
+                "用于用户在面具里刚点了「允许」之后——不重启 App 也能立刻知道采集走哪条通道。",
+            schema = schema(),
+            group = "控制",
+            readOnly = false
+        ),
+
+        // ── 诊断组：读 dumpsys，耗时长，全局单飞 ────────────────
+
+        ToolDef(
+            name = "app_profile",
+            title = "应用档案",
+            description = "一个包的家底：版本、安装时间、codePath、dataDir、是否 debuggable、targetSdk、uid，" +
+                "当前活着的进程与启动时间，以及最近的进程退出记录（含 137 强杀）。" +
+                "判断「是不是被系统杀了」「装的是哪个版本」先看这个。这一步要跑 pm / dumpsys，秒级。",
+            schema = schema(
+                "package" to str("目标包名；不填则用当前正在采集的那个应用"),
+                "exit_limit" to int("返回最近几条退出记录，默认 15", 1, 60, 15)
+            ),
+            group = "诊断"
+        ),
+        ToolDef(
+            name = "timeline",
+            title = "137 时间轴",
+            description = "把 events 日志里这个包的启动、终止、异常退出按时间排成一条轴，" +
+                "每条带时间、事件标签和原文。用来回答「它几点被杀的」「崩溃前后进程动过几次」。",
+            schema = schema(
+                "package" to str("目标包名；不填则用当前正在采集的那个应用"),
+                "limit" to int("最多返回几条，默认 60", 1, 300, 60)
+            ),
+            group = "诊断"
+        ),
+        ToolDef(
+            name = "binder_stats",
+            title = "binder 聚类",
+            description = "把 dumpsys 里的 binder 调用按 tag 聚成计数排行，看谁在狂刷 IPC。" +
+                "ANR、卡顿、TransactionTooLarge 一类问题常在这里露头。耗时较长，秒级到十几秒。",
+            schema = schema(
+                "limit" to int("最多返回几组，默认 20", 1, 50, 20)
+            ),
+            group = "诊断"
+        ),
+        ToolDef(
+            name = "resource_report",
+            title = "资源分析",
+            description = "日志里看不出来的耗电与占内存：唤醒锁、Alarm、内存、电池、Doze 白名单，" +
+                "每一项只在命中目标包名/uid 时才下结论，拿不到就直说拿不到。" +
+                "全部走 dumpsys，shell 身份就够，不需要 root。这是最慢的一个，可能十几秒。",
+            schema = schema(
+                "package" to str("目标包名；不填则用当前正在采集的那个应用")
+            ),
+            group = "诊断"
         )
     )
 
@@ -137,11 +286,12 @@ object McpTools {
                 put("title", t.title)
                 put("description", t.description)
                 put("inputSchema", t.schema)
-                // 只读工具：客户端据此决定要不要向用户征求确认，减少无谓弹窗
+                // 注解要按工具各自的实际性质写：全标只读会让客户端对「停止采集」也不弹确认，
+                // 全标可破坏又会让每次查日志都多一次无谓确认
                 put("annotations", JSONObject().apply {
-                    put("readOnlyHint", true)
-                    put("destructiveHint", false)
-                    put("idempotentHint", true)
+                    put("readOnlyHint", t.readOnly)
+                    put("destructiveHint", t.destructive)
+                    put("idempotentHint", t.idempotent)
                     put("openWorldHint", false)
                 })
             })
@@ -160,6 +310,14 @@ object McpTools {
             "get_crash" -> getCrash(a)
             "search_logs" -> searchLogs(a)
             "get_context" -> getContext(a)
+            "list_apps" -> listApps(a)
+            "start_capture" -> startCapture(a)
+            "control_capture" -> controlCapture(a)
+            "recheck_channel" -> recheckChannel()
+            "app_profile" -> appProfile(a)
+            "timeline" -> timeline(a)
+            "binder_stats" -> binderStats(a)
+            "resource_report" -> resourceReport(a)
             else -> throw IllegalArgumentException("未知工具：$name")
         }
     }
@@ -378,6 +536,302 @@ object McpTools {
             sb.append(if (i == idx) ">> L" else "   L").append(e.id).append(" | ").append(line).append('\n')
         }
         return sb.toString()
+    }
+
+    // ── 控制组实现 ───────────────────────────────────────────
+
+    /** 当前正在采集的目标；没在采集返回 null */
+    private fun currentTarget(): CaptureController.Target? =
+        (CaptureController.state.value as? CaptureController.State.Capturing)?.target
+
+    /** 诊断类工具的 package 参数：不填就落到当前目标上，别让模型自己瞎猜 */
+    private fun requirePkg(a: JSONObject): String {
+        val arg = a.optString("package", "").trim()
+        if (arg.isNotEmpty()) return arg
+        return currentTarget()?.packageName
+            ?: throw IllegalArgumentException(
+                "没给 package，当前也没有在采集的应用。先用 list_apps 查到包名再传进来。"
+            )
+    }
+
+    /**
+     * 诊断类全局单飞。
+     *
+     * 不排队而是立刻拒绝：MCP 的调用方是模型，它拿到「忙，等几秒」会自己重试，
+     * 而把连接线程挂在这里等，只会让客户端的 30 秒超时先到，看起来像服务挂了。
+     */
+    private inline fun <T> withDiag(block: () -> T): T {
+        if (!diagLock.tryLock(0, TimeUnit.SECONDS)) {
+            throw IllegalStateException(
+                "另一个诊断正在跑（dumpsys 串行执行，避免把 shell 通道拖死）。等几秒再调。"
+            )
+        }
+        try {
+            return block()
+        } finally {
+            diagLock.unlock()
+        }
+    }
+
+    private fun listApps(a: JSONObject): String {
+        val ctx = ctx()
+        val query = a.optString("query", "").trim()
+        val limit = a.optInt("limit", 40).coerceIn(1, 200)
+        val withSystem = a.optBoolean("include_system", false)
+
+        val all = runBlocking { AppRepository.loadInstalled(ctx) }
+        val scope = if (withSystem) all else all.filterNot { it.isSystem }
+        val hits = if (query.isEmpty()) scope else scope.filter {
+            it.packageName.contains(query, ignoreCase = true) ||
+                it.label.contains(query, ignoreCase = true)
+        }
+
+        if (hits.isEmpty()) {
+            return "没有匹配 `$query` 的应用（已扫描 ${scope.size} 个${if (withSystem) "" else "非系统"}应用）。\n" +
+                "换个关键词，或者 include_system=true 把系统应用也列出来。"
+        }
+        val keep = hits.take(limit)
+        val sb = StringBuilder(256)
+        sb.append("匹配 ").append(hits.size).append(" 个，下面列 ").append(keep.size).append(" 个：\n")
+        keep.forEach { app ->
+            sb.append("  ").append(app.packageName)
+                .append("  ·  ").append(app.label)
+                .append("  ·  uid ").append(app.uid)
+            if (app.isSystem) sb.append("  ·  系统")
+            sb.append('\n')
+        }
+        if (hits.size > keep.size) sb.append("…还有 ").append(hits.size - keep.size).append(" 个没显示，缩小 query 或调大 limit。\n")
+        sb.append("\n挑好包名后调 start_capture({package:\"...\"})。")
+        return sb.toString()
+    }
+
+    private fun startCapture(a: JSONObject): String {
+        val ctx = ctx()
+        val pkg = a.optString("package", "").trim()
+        if (pkg.isEmpty()) {
+            throw IllegalArgumentException("package 必填。先用 list_apps 查准包名，别猜。")
+        }
+        val app = AppRepository.resolve(ctx, pkg)
+            ?: throw IllegalArgumentException(
+                "找不到包 `$pkg`。用 list_apps({query:\"...\"}) 查一下真实包名。"
+            )
+
+        val running = currentTarget()
+        if (running != null && running.packageName == pkg) {
+            return "已经在采 $pkg（${running.label}），没有重复启动。" +
+                "要重开一次就先 control_capture({action:\"stop\"})。"
+        }
+        if (running != null) {
+            return "现在正在采 ${running.packageName}（${running.label}），一个会话只能采一个应用。\n" +
+                "换目标要先 control_capture({action:\"stop\"})，再 start_capture。\n" +
+                "注意：停掉之后内存窗口会被新会话替换，旧数据没了——需要的话先 list_crashes / search_logs 取走。"
+        }
+
+        val prefs = Prefs(ctx)
+        // 没显式给的项沿用用户在 App 里设的值，避免「AI 开的采集和他自己开的行为不一样」
+        val globalMode = if (a.has("global_mode")) a.optBoolean("global_mode") else prefs.globalMode
+        val saveToFile = if (a.has("save_to_file")) a.optBoolean("save_to_file") else prefs.saveToFile
+        val includeEvents = prefs.includeEvents || globalMode
+        val buffers = if (a.has("buffers") && a.optString("buffers").isNotBlank()) {
+            LogBuffer.parse(a.optString("buffers"))
+        } else {
+            LogBuffer.parse(prefs.buffers)
+        }
+
+        CaptureService.start(ctx)
+        CaptureController.start(
+            app = app,
+            saveToFile = saveToFile,
+            includeEvents = includeEvents,
+            globalMode = globalMode,
+            buffers = buffers
+        )
+
+        val sb = StringBuilder(256)
+        sb.append("已发起采集：").append(pkg).append("（").append(app.label).append("）\n")
+        sb.append("模式：").append(if (globalMode) "整机（不按 uid 过滤，连系统层一起抓）" else "仅该应用 uid " + app.uid).append('\n')
+        sb.append("缓冲区：").append(LogBuffer.encode(buffers)).append('\n')
+        sb.append("落盘：").append(if (saveToFile) "开（追加到本地 .log）" else "关（只在内存窗口）").append('\n')
+        sb.append("\n引擎是异步起来的：等 2~3 秒再 loglens_status 看 capturing 是否变 true；" +
+            "如果一直 false，status 里的 phase 会说明卡在哪一步（多半是 Shizuku 没授权或读日志权限没拿到）。")
+        return sb.toString()
+    }
+
+    private fun controlCapture(a: JSONObject): String {
+        val action = a.optString("action", "").trim().lowercase()
+        if (action.isEmpty()) throw IllegalArgumentException("action 必填：pause / resume / stop")
+        val ctx = ctx()
+        val state = CaptureController.state.value
+
+        return when (action) {
+            "pause" -> {
+                if (state !is CaptureController.State.Capturing) return "现在没在采集，不用暂停。"
+                if (CaptureController.isPaused()) return "已经是暂停状态，窗口保持不动，没有重复操作。"
+                CaptureController.pause()
+                "已暂停：不再喂新行，内存窗口里已有的行原样留着。用 control_capture({action:\"resume\"}) 接着抓。"
+            }
+            "resume" -> {
+                if (state !is CaptureController.State.Capturing) return "现在没在采集，先 start_capture 或到 App 里开。"
+                if (!CaptureController.isPaused()) return "本来就没暂停，继续抓着呢。"
+                CaptureController.resume()
+                "已继续，接着往同一个窗口里追加。"
+            }
+            "stop" -> {
+                if (state !is CaptureController.State.Capturing) return "现在没在采集。"
+                CaptureController.stop()
+                CaptureService.stop(ctx)
+                CaptureService.cancelSticky(ctx)
+                "已停止采集，通知已撤。内存窗口里已有的行还在，可以继续 search_logs / list_crashes 读；" +
+                    "但环形缓冲不再进新行，而且下一次 start_capture 会把这批行替换掉——要留证据就趁现在取走。"
+            }
+            else -> throw IllegalArgumentException("action 只能是 pause / resume / stop，收到 `$action`")
+        }
+    }
+
+    private fun recheckChannel(): String {
+        ShellRunner.resetProbes()
+        val backend = ShellRunner.backendLabel()
+        val shizuku = if (ShellRunner.shizukuReady()) "已就绪" else "不可用"
+        val root = if (ShellRunner.rootAvailable()) {
+            "有（${ShellRunner.rootFlavor() ?: "未知面具"}）"
+        } else {
+            "没有"
+        }
+        val readLogs = if (ShellRunner.readLogsGranted()) "已授予" else "未授予"
+        val dump = if (ShellRunner.dumpGranted()) "已授予" else "未授予"
+        return buildString {
+            append("已清缓存重测通道。\n")
+            append("当前走：").append(backend).append('\n')
+            append("Shizuku：").append(shizuku).append('\n')
+            append("root：").append(root).append('\n')
+            append("READ_LOGS：").append(readLogs).append("  ·  DUMP：").append(dump).append('\n')
+            append("\nShizuku 能起进程但 READ_LOGS 没授予的话，采集要靠 shizuku 的 shell 身份转发；")
+            append("两者都没有就只能启动失败——先看 loglens_status 的 phase，再决定让用户去授权哪一条。")
+            if (ShellRunner.logAccessIsPerSession()) {
+                append("\n注意：这台机器是 Android 13+，READ_LOGS 每次会话都要系统确认一次，不是永久授权。")
+            }
+        }
+    }
+
+    // ── 诊断组实现 ───────────────────────────────────────────
+
+    private fun appProfile(a: JSONObject): String = withDiag {
+        val ctx = ctx()
+        val pkg = requirePkg(a)
+        val exitLimit = a.optInt("exit_limit", 15).coerceIn(1, 60)
+
+        val info = DiagRepo.pkgInfo(ctx, pkg)
+        val procs = DiagRepo.processes(pkg, info.uid)
+        val (exits, exitNote) = DiagRepo.exitInfo(pkg)
+
+        val sb = StringBuilder(1024)
+        sb.append("应用：").append(pkg).append("（").append(info.label).append("）\n")
+        sb.append("版本：").append(info.versionName).append("（").append(info.versionCode).append("）")
+            .append("  ·  targetSdk ").append(info.targetSdk).append('\n')
+        sb.append("uid：").append(info.uid)
+            .append("  ·  ").append(if (info.debuggable) "debuggable" else "release").append('\n')
+        sb.append("安装/更新：").append(DiagRepo.fmtFull(info.lastUpdateMs.takeIf { it > 0 })).append('\n')
+        sb.append("codePath：").append(info.codePath).append('\n')
+        sb.append("dataDir：").append(info.dataDir).append("\n\n")
+
+        sb.append("活着的进程（").append(procs.size).append(" 个）：\n")
+        if (procs.isEmpty()) {
+            sb.append("  没有——这个包现在没有常驻进程，可能已经死了或被系统回收。\n")
+        } else {
+            procs.forEach { p ->
+                sb.append("  pid ").append(p.pid).append("  ").append(p.name)
+                    .append("  启动于 ").append(DiagRepo.fmtFull(p.startMs.takeIf { it > 0 })).append('\n')
+            }
+        }
+
+        sb.append("\n最近退出记录（").append(exits.size).append(" 条")
+        if (exitLimit < exits.size) sb.append("，只列最近 ").append(exitLimit)
+        sb.append("）：\n")
+        if (exits.isEmpty()) {
+            sb.append("  没有记录。\n")
+            if (exitNote.isNotBlank()) sb.append("  说明：").append(exitNote.take(300)).append('\n')
+        } else {
+            exits.take(exitLimit).forEach { e ->
+                sb.append("  ").append(DiagRepo.fmt(e.at))
+                    .append("  ").append(e.exitCodeText)
+                if (e.is137) sb.append("  ← 被 -9 强杀")
+                sb.append('\n')
+                sb.append("      ").append(e.reason.take(200)).append('\n')
+            }
+        }
+        sb.append("\n137（exit=137）通常是系统 OOM/后台策略杀进程，不是应用自己崩的——" +
+            "这种情况别往「代码 bug」上归因，先看内存和后台限制。")
+        sb.toString()
+    }
+
+    private fun timeline(a: JSONObject): String = withDiag {
+        val pkg = requirePkg(a)
+        val limit = a.optInt("limit", 60).coerceIn(1, 300)
+        val marks = DiagRepo.timeline(pkg, limit = 4000)
+        if (marks.isEmpty()) {
+            return@withDiag "events 日志里没有 $pkg 的记录。\n" +
+                "可能原因：① 这次采集没带 events 缓冲（start_capture 的 buffers 里没有 events）；" +
+                "② 事件发生在采集开始之前；③ 这台机器的 events 缓冲已经被别的进程冲掉了。"
+        }
+        val newest = marks.takeLast(limit)
+        val sb = StringBuilder(512)
+        sb.append(pkg).append(" 的时间轴：共 ").append(marks.size).append(" 条事件")
+        if (newest.size < marks.size) sb.append("，只列最近 ").append(newest.size)
+        sb.append("\n图例：↑启动  ↓终止  ⚠异常退出\n")
+        sb.append("─".repeat(40)).append('\n')
+        newest.forEach { m ->
+            val icon = when (m.level) {
+                3 -> "⚠"
+                2 -> "↓"
+                1 -> "↑"
+                else -> "·"
+            }
+            sb.append(icon).append(' ').append(DiagRepo.fmt(m.at))
+                .append("  ").append(m.tag).append("  ").append(m.text.take(200)).append('\n')
+        }
+        sb.toString()
+    }
+
+    private fun binderStats(a: JSONObject): String = withDiag {
+        val limit = a.optInt("limit", 20).coerceIn(1, 50)
+        val (list, note) = DiagRepo.binderStats()
+        if (list.isEmpty()) {
+            return@withDiag "没拿到 binder 数据。" + if (note.isNotBlank()) "\n说明：${note.take(400)}" else
+                "\n多半是 shell 身份拿不到 dumpsys binder 的权限，或这台机器上没有这个服务。"
+        }
+        val sb = StringBuilder(512)
+        sb.append("binder 调用按 tag 汇总，共 ").append(list.size).append(" 组，下面是前 ").append(minOf(limit, list.size)).append(" 组：\n")
+        list.take(limit).forEachIndexed { i, b ->
+            sb.append(i + 1).append(". ").append(b.tag)
+                .append("  ×").append(b.count).append('\n')
+            if (b.sample.isNotBlank()) sb.append("   ").append(b.sample.take(300)).append('\n')
+        }
+        sb.append("\n计数特别高的 tag 往往是对应系统服务在被高频调用；")
+        sb.append("配合 search_logs 里的 ANR / TransactionTooLarge 一起看更有意义，单看这个列表不能定因。")
+        sb.toString()
+    }
+
+    private fun resourceReport(a: JSONObject): String = withDiag {
+        val ctx = ctx()
+        val pkg = requirePkg(a)
+        val uid = runCatching { DiagRepo.pkgInfo(ctx, pkg).uid }.getOrDefault(-1)
+        val sections = ResourceRepo.snapshot(pkg, uid)
+        val sb = StringBuilder(1024)
+        sb.append("资源分析：").append(pkg)
+        if (uid > 0) sb.append("  ·  uid ").append(uid)
+        sb.append("\n全部来自 dumpsys（shell 身份，不需要 root）。每一项只在命中时才下结论。\n")
+        sb.append("─".repeat(40)).append('\n')
+        sections.forEach { s ->
+            sb.append("\n【").append(s.title).append("】命中 ").append(s.found).append(" 条\n")
+            sb.append("结论：").append(s.conclusion).append('\n')
+            if (s.body.isNotBlank()) {
+                val body = if (s.body.length > 4000) s.body.take(4000) + "\n…[该段已截断]" else s.body
+                sb.append(body.trimEnd()).append('\n')
+            }
+        }
+        sb.append("\n这些是「资源被谁占着」的事实，不是根因结论。")
+        sb.append("要把它和崩溃/ANR 对上，用 timeline 看时间是否吻合，用 search_logs 找对应的日志行。")
+        sb.toString()
     }
 
     // ── 工具函数 ─────────────────────────────────────────────

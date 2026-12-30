@@ -486,7 +486,8 @@ fun SettingsScreen(
                     SectionHeader("AI 接入（MCP）")
                     Text(
                         "在手机上开一个本机端点，让你电脑上的 Claude Code / Cursor 直接读这份日志：" +
-                            "问状态、看崩溃清单、取前因、按语法搜。只读、要 token、默认脱敏。",
+                            "问状态、看崩溃清单、取前因、按语法搜、跑诊断，没在采集时还能自己开。" +
+                            "要 token、默认脱敏；会改状态的动作客户端会先问你。",
                         style = AppType.bodySmall,
                         color = colors.onSurfaceSecondary,
                         lineHeight = 18.sp

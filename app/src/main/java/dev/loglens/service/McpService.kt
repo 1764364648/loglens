@@ -70,7 +70,7 @@ class McpService : Service() {
     }
 
     private fun startServer(cfg: McpConfig) {
-        val port = McpServer.start(cfg.port, cfg.lanReachable, cfg.token).getOrThrow()
+        val port = McpServer.start(this, cfg.port, cfg.lanReachable, cfg.token).getOrThrow()
         startForegroundCompat(buildNotification(port, cfg.lanReachable, 0))
         foregroundStarted = true
     }

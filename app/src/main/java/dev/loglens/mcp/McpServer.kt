@@ -1,5 +1,6 @@
 package dev.loglens.mcp
 
+import android.content.Context
 import dev.loglens.BuildConfig
 import org.json.JSONArray
 import org.json.JSONException
@@ -51,8 +52,10 @@ object McpServer {
      * @return 实际监听端口
      */
     @Synchronized
-    fun start(port: Int, lan: Boolean, token: String): Result<Int> = runCatching {
+    fun start(context: Context, port: Int, lan: Boolean, token: String): Result<Int> = runCatching {
         stop()
+        // 控制类工具（开始/停止采集）要直接拉服务，诊断类要读包信息，都得有 Context
+        McpTools.install(context)
         currentToken = token
         boundLan = lan
         val host = if (lan) "0.0.0.0" else "127.0.0.1"
@@ -319,16 +322,28 @@ object McpServer {
     private val INSTRUCTIONS = """
 LogLens 是一个 Android 日志工具，这里暴露的是它内存窗口里的真实 logcat 行。
 
-先调 loglens_status 看清家底：是否在采集、抓的是哪个包、窗口里有多少行。
+**看**：先调 loglens_status 看清家底——是否在采集、抓的是哪个包、窗口里有多少行。
 崩溃优先看 list_crashes（已按异常签名分组），再用 get_crash 取完整堆栈与前因。
 需要找特定内容用 search_logs，查询语法与 Android Studio 一致（is:crash、tag:、level:e、age:10m）。
 拿到某一行后可以用 get_context 往前后看，判断它在序列里的位置。
 
-三条硬约束：
+**动手**：App 没在采集、或者抓的不是出问题的那个应用时，你有权自己动手。
+list_apps 查包名 → start_capture 开采集；control_capture 可以 pause / resume / stop；
+recheck_channel 用于用户刚在面具里点了「允许」之后重新探通道。
+
+**深入**：日志本身说不清的时候再动诊断组——app_profile（版本、进程、退出记录，含 137 强杀）、
+timeline（启动/终止/异常退出的时间轴）、binder_stats（IPC 狂刷排行）、resource_report（唤醒锁 /
+Alarm / 内存 / 电池 / Doze）。这四个跑 dumpsys，慢，且服务端做了串行化：同时只能一个在跑，
+拿到「另一个诊断正在跑」就等几秒再调，不要连环重试。
+
+四条硬约束：
 1. 只能基于这里返回的行下结论。日志里没出现的进程、线程、系统事件，不要编造也不要推测其存在。
 2. 定位不了就直说「仅凭这段日志定位不了」，讲清能排除什么、还剩哪几种可能，不要要求用户提供
    tombstone、ANR traces、源码、mapping 文件这类日志之外的材料——他手上的现场就这一份。
 3. 每行前面的 Lnn 是行 id，引用证据时用它，用户在手机界面上能按同一个编号找到那一行。
+4. start_capture 和 control_capture({action:"stop"}) 会把内存窗口里的旧数据替换或终结掉。
+   调用之前先确认手上的数据已经不需要了（该取的取走、该引用的记下），并且已经明确知道
+   用户就是要采这个包——不要为了「多抓一点」擅自重开，那会把用户刚刚复现出来的现场冲掉。
 
 输出按四段：现象 / 最可能的根因 / 证据（引用 Lnn）/ 怎么修。不要额外加「还缺什么」段落。
 """.trimIndent()
