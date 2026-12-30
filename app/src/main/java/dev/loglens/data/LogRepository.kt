@@ -29,6 +29,37 @@ class LogRepository(private val defaultCapacity: Int = 5000) {
     private var inCrash = false
 
     /**
+     * 滚动前因环：不管界面看不看，最近 [PRE_RING_MAX] 行都留一份引用。
+     *
+     * 这里是为了崩溃时能往回捞「前因」。不能靠 [buffer] —— 熄屏/后台时 `uiVisible=false`
+     * 根本不进 buffer，而崩溃恰恰常常发生在后台；也不能靠磁盘回读 —— 那要等分析时才 IO。
+     * 只存引用不拷贝，200 条的量级可以忽略。
+     */
+    private val preRing = ArrayDeque<LogEntry>()
+
+    /**
+     * 崩溃上下文保留区：崩溃**前因**与崩溃之后紧接着的那一段。
+     *
+     * [crashKeep] 只有崩溃本体（头 + 堆栈），可模型判根因要的是「崩之前它走到哪一步」
+     * 「崩之后系统做了什么」。这些原本是普通行，会跟 buffer 一起被挤出窗口，
+     * 于是分析时只能发一个没有前因的裸堆栈。所以崩溃一出现就从 [preRing] 把前因捞出来固化，
+     * 之后的 [TAIL_ROWS] 行也继续固化（ActivityManager 收尸、ANR 记录都紧跟在这段里）。
+     */
+    private val contextKeep = ArrayDeque<LogEntry>()
+    private var tailLeft = 0
+
+    /** 已固化到 [contextKeep] 的最大 id：连续崩溃时防止同一批前因重复入库 */
+    private var contextHigh = 0L
+
+    /**
+     * 系统侧关键行保留区：真正的诱因常常不在被监控应用的 pid 里。
+     *
+     * ANR、被杀、内存不足这些证据都挂在 ActivityManager / lowmemorykiller 的 tag 上，
+     * 抓一个刷屏应用时它们瞬间被淹掉。单独留一个小环，与应用的滚动无关。
+     */
+    private val sysKeep = ArrayDeque<LogEntry>()
+
+    /**
      * 行号发号器。
      *
      * 原来走 `synchronized(lock) { ++seq }`：每一行日志在解析阶段就要拿一次仓库的全局锁，
@@ -41,6 +72,28 @@ class LogRepository(private val defaultCapacity: Int = 5000) {
 
     /** 崩溃段最多留多少行：按崩溃量存，正常会话远达不到这个数 */
     private val CRASH_KEEP_MAX = 6000
+
+    /** 前因环：崩溃时最多回头捞这么多行 */
+    private val PRE_RING_MAX = 200
+    private val CONTEXT_BEFORE = 40
+
+    /** 崩溃之后还要固化多少行：够盖住堆栈体与紧随的收尸/ANR 记录 */
+    private val TAIL_ROWS = 30
+    private val CONTEXT_KEEP_MAX = 3000
+    private val SYS_KEEP_MAX = 1200
+
+    /**
+     * 系统侧关键 tag。
+     *
+     * 只按 tag 判断、不扫 message：这是每行的热路径，160 万行时多次 substring 搜索
+     * 是实打实的开销，而 ANR / 被杀 / 低内存的记录本来就都落在这几个 tag 上。
+     */
+    private val SYS_TAGS = hashSetOf(
+        "ActivityManager", "ActivityTaskManager", "lowmemorykiller", "system_server",
+        "Watchdog", "DEBUG", "libc", "Zygote", "InputDispatcher", "ANRHelper",
+        "am_anr", "am_crash", "am_kill", "am_proc_died", "am_low_memory",
+    )
+
     private var crashValue = 0
 
     @Volatile
@@ -79,16 +132,30 @@ class LogRepository(private val defaultCapacity: Int = 5000) {
                 buffer.addLast(entry)
                 while (buffer.size > capacity) buffer.removeFirst()
             }
+            // 滚动前因环：与界面可见性无关，熄屏/后台也要能回头捞
+            preRing.addLast(entry)
+            while (preRing.size > PRE_RING_MAX) preRing.removeFirst()
             // 崩溃头开启一段，后面的续行（堆栈体）跟着一起留；遇到普通行就收尾
             if (crash) {
+                tailLeft = TAIL_ROWS
                 inCrash = true
                 crashKeep.addLast(entry)
-            } else if (inCrash && entry.isContinuation) {
-                crashKeep.addLast(entry)
-            } else if (inCrash) {
-                inCrash = false
+                keepContextBeforeLocked(entry)
+            } else {
+                if (inCrash && entry.isContinuation) crashKeep.addLast(entry) else inCrash = false
+                // 崩溃之后紧跟的一段也算证据：堆栈末尾、收尸、ANR 记录都在这里
+                if (tailLeft > 0) {
+                    contextKeep.addLast(entry)
+                    tailLeft--
+                }
+            }
+            // 系统侧关键行单独留：跨进程诱因不看这些 tag 就永远看不到
+            if (entry.tag in SYS_TAGS) {
+                sysKeep.addLast(entry)
+                while (sysKeep.size > SYS_KEEP_MAX) sysKeep.removeFirst()
             }
             while (crashKeep.size > CRASH_KEEP_MAX) crashKeep.removeFirst()
+            while (contextKeep.size > CONTEXT_KEEP_MAX) contextKeep.removeFirst()
             if (uiVisible) {
                 pending.add(entry)
                 if (pending.size > capacity) {
@@ -158,12 +225,56 @@ class LogRepository(private val defaultCapacity: Int = 5000) {
     /** 内存里还留着的崩溃段（旧→新）。「只看崩溃」要能看到滚出主缓冲的那几次 */
     fun crashKept(): List<LogEntry> = synchronized(lock) { ArrayList(crashKeep) }
 
+    /**
+     * 给 AI 分析用的内存证据池（旧→新）：崩溃本体 + 崩溃前后上下文 + 系统侧关键行。
+     *
+     * 与 [crashKept] 分开：那个是「只看崩溃」列表的口径，必须只有崩溃行；
+     * 这个是把前因、后果一起端给模型，混进列表反而会让界面失去过滤意义。
+     */
+    fun analysisPool(): List<LogEntry> = synchronized(lock) {
+        if (crashKeep.isEmpty() && contextKeep.isEmpty() && sysKeep.isEmpty()) return emptyList()
+        val map = LinkedHashMap<Long, LogEntry>(crashKeep.size + contextKeep.size + sysKeep.size)
+        for (e in sysKeep) map[e.id] = e
+        for (e in contextKeep) map[e.id] = e
+        for (e in crashKeep) map[e.id] = e
+        map.values.sortedBy { it.id }
+    }
+
+    /**
+     * 崩溃前因固化：从 [preRing] 尾部往回取 [CONTEXT_BEFORE] 行。
+     *
+     * 用 [contextHigh] 水位去重，因为连续两次崩溃捞到的窗口会重叠；
+     * id 是单调递增的，所以窗口内必然也是递增序，水位判断成立。
+     */
+    private fun keepContextBeforeLocked(head: LogEntry) {
+        if (preRing.isEmpty()) return
+        val picked = ArrayList<LogEntry>(CONTEXT_BEFORE)
+        val it = preRing.descendingIterator()
+        while (it.hasNext() && picked.size < CONTEXT_BEFORE) {
+            val e = it.next()
+            if (e.id == head.id) continue
+            picked.add(e)
+        }
+        picked.reverse()
+        for (e in picked) {
+            if (e.id > contextHigh) {
+                contextKeep.addLast(e)
+                contextHigh = e.id
+            }
+        }
+    }
+
     fun clear() {
         synchronized(lock) {
             buffer.clear()
             pending.clear()
             crashKeep.clear()
+            contextKeep.clear()
+            sysKeep.clear()
+            preRing.clear()
             inCrash = false
+            tailLeft = 0
+            contextHigh = 0
             totalValue = 0
             crashValue = 0
         }
