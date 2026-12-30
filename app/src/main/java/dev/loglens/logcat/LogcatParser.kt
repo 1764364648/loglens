@@ -263,7 +263,7 @@ object LogcatParser {
             val level = LogLevel.fromChar(r.level)
             return LogEntry(
                 id = nextId(),
-                time = clock.fullDate(r.date) + " " + r.time,
+                time = (clock.fullDate(r.date) + " " + r.time).trim(),
                 pid = r.pid,
                 tid = r.tid,
                 level = level,
@@ -277,7 +277,7 @@ object LogcatParser {
             val level = LogLevel.fromChar(lvl[0])
             return LogEntry(
                 id = nextId(),
-                time = "${clock.fullDate(date)} $time",
+                time = "${clock.fullDate(date)} $time".trim(),
                 pid = pid.toIntOrNull() ?: 0,
                 tid = tid.toIntOrNull() ?: 0,
                 level = level,
@@ -290,7 +290,7 @@ object LogcatParser {
             val (date, time, lvl, tag, pid, msg) = m.destructured
             return LogEntry(
                 id = nextId(),
-                time = "${clock.fullDate(date)} $time",
+                time = "${clock.fullDate(date)} $time".trim(),
                 pid = pid.toIntOrNull() ?: 0,
                 tid = 0,
                 level = LogLevel.fromChar(lvl[0]),

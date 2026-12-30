@@ -54,6 +54,9 @@ object CrashEpisodes {
     private const val MAX_HEAD = 15
 
     private val FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss.SSS")
+
+    /** 只有时分秒、没有日期的行（`01:47:33` / `01:47:33.123`） */
+    private val TIME_ONLY = Regex("^\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,3})?$")
     private val EXCEPTION = Regex(
         """([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*\.(?:[A-Za-z_$][\w$]*Exception|[A-Za-z_$][\w$]*Error))"""
     )
@@ -201,6 +204,19 @@ object CrashEpisodes {
         for (y in intArrayOf(year, year - 1)) {
             val cand = parse("$y-$s") ?: (if (!s.contains('.')) parse("$y-$s.000") else null)
             if (cand != null && cand <= now + 600_000L) return cand
+        }
+        // 再退一层：有些行**连日期都没有**，只有 `01:47:33` 这种纯时间
+        // （events/brief 缓冲里解析不出日期时会退化成这样）。原来这里一律 -1，
+        // 于是 loglens_status 的 window_note 报「时间戳解析不出」，而窗口明明只覆盖 2 秒、
+        // 不可能是别的日子。按「今天」补日期；和补年一样，超前 10 分钟以上算昨天。
+        val timeOnly = TIME_ONLY.matchEntire(s)
+        if (timeOnly != null) {
+            val hms = if (s.contains('.')) s else "$s.000"
+            for (d in listOf(LocalDate.now(), LocalDate.now().minusDays(1))) {
+                val mmdd = String.format(java.util.Locale.US, "%02d-%02d", d.monthValue, d.dayOfMonth)
+                val cand = parse("${d.year}-$mmdd $hms")
+                if (cand != null && cand <= now + 600_000L) return cand
+            }
         }
         return -1L
     }

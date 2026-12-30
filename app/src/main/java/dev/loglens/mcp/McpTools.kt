@@ -47,7 +47,7 @@ import java.util.concurrent.locks.ReentrantLock
 object McpTools {
 
     /** 单次返回的硬上限：MCP 响应过大会把客户端整段丢弃，不如自己截断并明说 */
-    private const val MAX_LINES_PER_CALL = 500
+    private const val MAX_LINES_PER_CALL = 200
     private const val MAX_LINE_CHARS = 2000
     private const val MAX_TOTAL_CHARS = 900_000
 
@@ -156,7 +156,7 @@ object McpTools {
                 "返回带 `Lnn |` 编号的行，编号与 App 界面上一致，可直接引用。",
             schema = schema(
                 "query" to str("查询表达式，例如 `is:crash` 或 `tag:AndroidRuntime level:e`"),
-                "limit" to int("最多返回几行，默认 100", 1, MAX_LINES_PER_CALL, 100),
+                "limit" to int("最多返回几行，默认 50", 1, MAX_LINES_PER_CALL, 50),
                 "offset" to int("跳过前几行，用于翻页，默认 0", 0, 100_000, 0),
                 "redact" to bool("是否脱敏（token、手机号、路径等），默认开", true),
                 required = listOf("query")
@@ -341,6 +341,10 @@ object McpTools {
         o.put("capturing", state is CaptureController.State.Capturing)
         when (state) {
             is CaptureController.State.Capturing -> {
+                // 原来只有非采集态才写 phase，采集态只写 capturing=true。
+                // 同一份 status，空闲时读 phase、采集时读 capturing，字段集随状态变，
+                // 调用方每次都得猜这次该看哪个键。phase 一律给。
+                o.put("phase", if (CaptureController.isPaused()) "paused" else "capturing")
                 o.put("target_package", state.target.packageName)
                 o.put("target_label", state.target.label)
                 o.put("target_uid", state.target.uid)
@@ -431,7 +435,10 @@ object McpTools {
                     "可能原因：① 还没开始采集；② 这个应用这次没崩；③ 崩溃发生在采集之前（历史日志不算会话崩溃）。\n" +
                     "建议：先调 loglens_status 确认 capturing 和 memory_window_lines。"
             } else {
-                "最近没有符合 since=$sinceMs 的崩溃，但内存里共有 ${all.size} 组。去掉 since 再看。"
+                // 原来把 sinceMs 原样吐出来，实测显示成 since=600000 ——
+                // 用户输入的是 10m，读到一个毫秒数只会以为哪里算错了。
+                "最近 $sinceRaw 内没有崩溃，但内存里共有 ${all.size} 组。去掉 since 再看，" +
+                    "或调大 since（30s / 10m / 2h / 1d）。"
             }
         }
         val keep = filtered.take(limit)
@@ -531,12 +538,15 @@ object McpTools {
         val raw = a.optString("query", "").trim()
         if (raw.isEmpty()) return "query 不能为空。用 `is:crash`、`tag:AndroidRuntime`、`level:e` 这类表达式。"
 
-        val prog = QuerySyntax.parse(raw)
-            ?: return "查询语法解析失败：`$raw`\n" +
+        val prog = try {
+            QuerySyntax.parseOrThrow(raw)
+        } catch (e: QuerySyntax.ParseException) {
+            return "查询语法解析失败：${e.message}\n" +
                 "支持的写法：tag: / message: / level: / pid: / package: / is:crash / age:10m，" +
                 "取反用 - 前缀，与用 & 、或用 | 、可用括号。"
+        }
 
-        val limit = a.optInt("limit", 100).coerceIn(1, MAX_LINES_PER_CALL)
+        val limit = a.optInt("limit", 50).coerceIn(1, MAX_LINES_PER_CALL)
         val offset = a.optInt("offset", 0).coerceAtLeast(0)
         val redactOn = a.optBoolean("redact", true)
 
@@ -564,12 +574,29 @@ object McpTools {
             if (prog.eval(e, env)) hits.add(e)
         }
         if (hits.isEmpty()) {
-            return "窗口 ${window.size} 行 + 崩溃保留区 ${kept.size} 行里没有命中 `$raw`。\n" +
+            // 原来的尾巴是无条件追一句「崩溃相关的可以用 is:crash」：
+            // 对 `regex:abc` 这种查询完全是驴唇不对马嘴，而且它把事情说成
+            // 「只是没找对写法」，掩盖了「这个窗口里确实一条都没有」。
+            // 只有查询本来就跟崩溃无关时才给这条备选。
+            val tail = if (raw.contains("is:", ignoreCase = true)) {
+                "这个条件在当前窗口里一条都不成立。换个更宽的条件（比如去掉 level:/age:）再看。"
+            } else {
                 "崩溃相关的可以直接用 `is:crash`，或先调 list_crashes 看有哪些崩溃组。"
+            }
+            return "窗口 ${window.size} 行 + 崩溃保留区 ${kept.size} 行里没有命中 `$raw`。\n" + tail
         }
 
         val page = hits.drop(offset).take(limit)
-        if (page.isEmpty()) return "命中 ${hits.size} 行，但 offset=$offset 已经越过末尾。"
+        if (page.isEmpty()) {
+            // 只说「越界了」不够用：调用方还得自己猜能取到哪。
+            // 窗口是流式的，hits.size 每次调用都可能变，所以给出**这一次**的有效范围。
+            return if (hits.isEmpty()) {
+                "命中 0 行，没有可翻的页。"
+            } else {
+                "命中 ${hits.size} 行，但 offset=$offset 已经越过末尾。" +
+                    "这次能用的 offset 是 0..${hits.size - 1}（一次最多 ${MAX_LINES_PER_CALL} 行）。"
+            }
+        }
 
         val sb = StringBuilder(1024)
         sb.append("窗口 ").append(window.size).append(" 行 + 崩溃保留区 ").append(kept.size)
@@ -579,6 +606,13 @@ object McpTools {
             sb.append("（未完，用 offset=").append(offset + page.size).append(" 继续）")
         }
         sb.append("：\n")
+        if (offset > 0) {
+            // 翻页的隐性坑：窗口每秒都在滚，新行不断从前面挤进来，
+            // 同一个 offset 两次调用指到的不是同一批行。实测「命中 N 行」在一次翻页里
+            // 从 221 掉到 166，page 2 会跟 page 1 有重叠。翻页时得说清。
+            sb.append("注意：窗口在滚，offset 是「此刻命中的第几条」，翻页之间会有重复或漏行；" +
+                "要精确取一段请用 age:10m 这种时间条件把范围收窄。\n")
+        }
 
         var total = 0
         var cut = false
@@ -797,7 +831,16 @@ object McpTools {
         val saveToFile = if (a.has("save_to_file")) a.optBoolean("save_to_file") else prefs.saveToFile
         val includeEvents = prefs.includeEvents || globalMode
         val buffers = if (a.has("buffers") && a.optString("buffers").isNotBlank()) {
-            LogBuffer.parse(a.optString("buffers"))
+            // 实测传 "events,zzz"：zzz 被静默吃掉，回的还是「缓冲区：events」，
+            // 调用方以为要的缓冲都在采。手写入口认不出的词必须当场报错。
+            val parsed = LogBuffer.parseStrict(a.optString("buffers"))
+            if (parsed.unknown.isNotEmpty()) {
+                throw IllegalArgumentException(
+                    "认不出的缓冲区：" + parsed.unknown.joinToString("、") +
+                        "。可选 ${LogBuffer.ALL_IDS}，多个用逗号连起来。"
+                )
+            }
+            parsed.buffers
         } else {
             LogBuffer.parse(prefs.buffers)
         }

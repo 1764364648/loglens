@@ -52,6 +52,24 @@ object QuerySyntax {
         return Program(root, parser.highlights.distinct().filter { it.isNotBlank() }, parser.sawAge)
     }
 
+    /**
+     * 和 [parse] 同义，但把「为什么解析不了」用 [ParseException] 抛出来。
+     *
+     * [parse] 为了界面上的容错把异常吞成 null，MCP 侧却必须把原因说清：
+     * `regex:abc.*def` 被悄悄当普通文本查、回一句「没有命中」，和「真的没有数据」
+     * 长得一模一样，调用方分不清是语法不对还是没日志。
+     */
+    fun parseOrThrow(raw: String): Program {
+        val tokens = tokenize(raw) ?: throw ParseException("引号没有配对：$raw")
+        if (tokens.isEmpty()) throw ParseException("查询是空的")
+        val parser = Parser(tokens)
+        val root = parser.parseExpr()
+        if (!parser.atEnd()) {
+            throw ParseException("`$raw` 末尾多了括号或运算符，括号要成对")
+        }
+        return Program(root, parser.highlights.distinct().filter { it.isNotBlank() }, parser.sawAge)
+    }
+
     // ── 词法 ──────────────────────────────────────────────
     private sealed interface Tok {
         data class Word(val text: String) : Tok
@@ -264,9 +282,17 @@ object QuerySyntax {
                     return Node { e, _ ->
                         when (v) {
                             "crash", "fatal" -> e.isCrash || e.level == LogLevel.FATAL
-                            "stacktrace", "stack" -> e.isContinuation ||
+                            // isContinuation 的判据是「RAW 续行」，而 logcat 里大量 RAW 行
+                            // 是 `·/tag: ` 这种**空消息**（thermal-service 一路都是）。
+                            // 只按 isContinuation 算，is:stacktrace 实测命中 638 行、打开全是空行，
+                            // 等于把「没有堆栈」答成「有 638 行堆栈」。空消息一律不算堆栈。
+                            "stacktrace", "stack" -> e.message.isNotBlank() && (
                                 e.message.startsWith("at ") ||
-                                e.message.startsWith("Caused by")
+                                    e.message.startsWith("Caused by") ||
+                                    e.message.startsWith("... ") ||
+                                    (e.isContinuation &&
+                                        (e.message.startsWith("\t") || e.message.startsWith("    ")))
+                                )
                             "firebase" -> e.tag.startsWith("Firebase")
                             "raw" -> e.level == LogLevel.RAW
                             else -> if (lvl != null) e.level.priority >= lvl else false
@@ -283,6 +309,19 @@ object QuerySyntax {
                 }
                 "name" -> return Node { _, _ -> true } // 预设名由 UI 层处理，这里不拦
                 else -> {
+                    // `regex:` / `pattern:` 这类前缀是别的工具的写法，这里既没有实现
+                    // 也没有那么多 key 可认。原来一律当普通文本查，于是 `regex:abc.*def`
+                    // 得到的是「没有命中」——和「本来就一条都没有」长得一模一样，
+                    // 调用方分不清是没数据还是语法不对。宁可报错。
+                    val lower = word.lowercase()
+                    if (lower.startsWith("regex:") || lower.startsWith("pattern:") ||
+                        lower.startsWith("re:")
+                    ) {
+                        throw ParseException(
+                            "不支持 $word —— 本工具的查询没有正则前缀。" +
+                                "tag~:xxx 可以按正则匹配 tag；要匹配消息内容请用 message: 或直接写关键词。"
+                        )
+                    }
                     // 不认识的 key 当普通文本查，避免用户写习惯性前缀就整页空白
                     highlights.add(word)
                     return Node { e, env ->

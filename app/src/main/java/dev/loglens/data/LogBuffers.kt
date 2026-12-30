@@ -29,6 +29,28 @@ enum class LogBuffer(val id: String, val label: String, val note: String) {
             return parsed.ifEmpty { DEFAULT }
         }
 
+        /** 一次解析的结果：认得出的、和认不出的 */
+        class Parsed(val buffers: Set<LogBuffer>, val unknown: List<String>)
+
+        /**
+         * 同 [parse]，但把认不出的词原样交回来。
+         *
+         * [parse] 的「非法项忽略」在界面里是对的（勾选框给的就是合法值），
+         * 但 MCP 的 buffers 是调用方手写的字符串：实测传 `"events,zzz"` 时
+         * zzz 被默默吃掉，输出还理直气壮写着「缓冲区：events」，调用方以为
+         * 自己要的缓冲都在采——这是拿不到数据却让人以为拿到了。手写入口必须报错。
+         */
+        fun parseStrict(csv: String): Parsed {
+            val words = csv.split(',')
+                .map { it.trim().lowercase() }
+                .filter { it.isNotEmpty() }
+            val ok = words.mapNotNull { of(it) }.toSet()
+            val bad = words.filter { of(it) == null }.distinct()
+            return Parsed(ok.ifEmpty { DEFAULT }, bad)
+        }
+
+        val ALL_IDS: String = entries.joinToString("/") { it.id }
+
         fun encode(buffers: Set<LogBuffer>): String =
             LogBuffer.entries.filter { it in buffers }.joinToString(",") { it.id }
 

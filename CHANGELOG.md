@@ -1,3 +1,57 @@
+## 1.6.45 — 全路径巡检第二轮：把「说得像有」的地方改成「确实有」
+
+1.6.44 上把 13 个工具剩下的边界一次跑完，这一版只改实测撞到的七处。
+
+### 1. `search_logs` 的 `limit` 上限 500 → 200，默认 100 → 50
+
+实测 `limit:999` 时把整个崩溃保留区 166 行全文吐了出来。窗口只有 5000 行、崩溃区 200 行，
+单次调用拿到 166 行既没有增量信息，还可能一次性吃掉调用方的上下文预算。
+`list_crashes` 一直是夹 50，两边口径对齐。
+
+### 2. `is:stacktrace` 把「空续行」算成了堆栈
+
+`is:stacktrace` 判据是 `isContinuation`，而 logcat 里大量 RAW 行是 `·/tag:` 这种**空消息**
+（thermal-service 一路刷下来都是）。实测命中 638 行，打开第一条是
+`·/android.hardware.thermal-service.qti:` —— 空白。等于把「没有堆栈」答成「有 638 行堆栈」。
+现在要求消息非空，且必须真的以 `at ` / `Caused by` / `... ` / 缩进续行开头。
+
+### 3. `regex:abc.*def` 这类前缀不再静默降级成文本查询
+
+这些前缀落到 `else` 分支被当普通文本查，回的是「没有命中」——和「本来就没有这条日志」
+长得一模一样。现在 `regex:` / `pattern:` / `re:` 直接报错，并指路 `tag~:`（正则匹配 tag）
+和 `message:`。同时 `QuerySyntax` 新增 `parseOrThrow`，MCP 侧改用它，把解析失败的真实原因带出去
+（原来 `parse` 为界面容错一律吞成 null）。
+
+### 4. 空命中的尾巴不再无条件推 `is:crash`
+
+对 `regex:abc` 这种查询，追一句「崩溃相关的可以直接用 is:crash」是驴唇不对马嘴，
+还会把事情说成「只是没找对写法」。查询本身含 `is:` 时改说「这个条件当前窗口里一条都不成立」。
+
+### 5. `start_capture` 认不出的缓冲区当场报错
+
+实测传 `buffers:"events,zzz"`：`LogBuffer.parse` 把 zzz 默默过滤，输出仍写「缓冲区：events」，
+调用方以为要的缓冲都在采。新增 `LogBuffer.parseStrict`，返回认不出的词，MCP 侧抛
+`认不出的缓冲区：zzz。可选 main/system/crash/events/kernel/radio`。
+
+### 6. `list_crashes` 的 `since` 报错不再吐毫秒数
+
+`since=10m` 没有命中时，提示写的是 `since=600000`——用户输入的是 10 分钟，读到一个毫秒数
+只会以为算错了。改为回显原输入，并给可选的写法。
+
+### 7. `loglens_status` 的 `phase` 字段补全
+
+原来只有 idle/preparing/failed 才写 `phase`，采集态只写 `capturing=true`。
+同一份 status 字段集随状态变，调用方每次都得猜这次该看哪个键。现在采集态写
+`phase=capturing` / `phase=paused`，`capturing` 照旧。
+
+### 附带的四处口径
+
+- `search_logs` 的 `offset` 越界时给出**这一次**能用的范围（`0..N-1`）；
+- 翻页（`offset>0`）时提示「窗口在滚，翻页之间会有重复或漏行」，并指路 `age:10m` 收窄；
+- `CrashEpisodes.parseTime` 支持**没有日期**的纯时间（`01:47:33`）：按当天补，超前 10 分钟算昨天。
+  单应用模式那些只带时分秒的行，之前让 `window_note` 报「时间戳解析不出」，其实窗口只覆盖两秒；
+- `LogcatParser` 拼接时间戳时 `trim()`，不再出现前导空格。
+
 ## 1.6.41 — MCP 真机实测：pause 崩进程、行号错位、假计数
 
 这一版全部来自真机实测（1.6.40 上通跑 13 个工具），不是静态审计。
