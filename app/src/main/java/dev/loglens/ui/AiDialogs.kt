@@ -400,6 +400,8 @@ fun AiAnalyzeDialog(
     val scope = rememberCoroutineScope()
 
     // 追问：片段只发一次，后面只追加「上一轮结论 + 新问题」，最多 MAX_ROUNDS 轮
+    /** 本次输入命中服务端前缀缓存的 token 数：追问时片段不重发，靠这个让用户自己确认 */
+    var cacheHit by remember { mutableStateOf(0) }
     var turns by remember { mutableStateOf<List<AiAnalyzer.Turn>>(emptyList()) }
     var followUp by remember { mutableStateOf("") }
     var askOpen by remember { mutableStateOf(false) }
@@ -421,6 +423,7 @@ fun AiAnalyzeDialog(
                 when (val r = AiAnalyzer.analyze(cfg, segment, q, env, prior)) {
                     is AiAnalyzer.Outcome.Ok -> {
                         answer = r.answer
+                        cacheHit = r.cacheHit
                         turns = if (q.isBlank()) {
                             listOf(AiAnalyzer.Turn("assistant", r.answer))
                         } else {
@@ -682,6 +685,7 @@ fun AiAnalyzeDialog(
                     append("本次发送 ${segment.lines.size} 行 · 约 ${segment.estTokens} token")
                     if (segment.historyLines > 0) append(" · 磁盘回读 ${segment.historyLines} 行")
                     if (segment.collapsedLines > 0) append(" · 已折叠 ${segment.collapsedLines} 行")
+                    if (cacheHit > 0) append(" · 命中缓存 $cacheHit token")
                     if (elapsed > 0) append(" · 用时 ${elapsed}s")
                 },
                 fontSize = 11.sp,

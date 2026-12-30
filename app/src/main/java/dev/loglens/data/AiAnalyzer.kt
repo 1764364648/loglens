@@ -24,7 +24,11 @@ object AiAnalyzer {
     private const val MAX_TOKENS = 1600
 
     sealed class Outcome {
-        data class Ok(val answer: String) : Outcome()
+        data class Ok(
+            val answer: String,
+            /** 本次输入里命中服务端前缀缓存的 token 数；0 表示没命中或端点没返回 */
+            val cacheHit: Int = 0
+        ) : Outcome()
         data class Fail(val message: String) : Outcome()
     }
 
@@ -227,16 +231,32 @@ object AiAnalyzer {
     }
 
     private fun parseAnswer(body: String): Outcome = runCatching {
-        val arr = JSONObject(body).optJSONArray("choices")
+        val root = JSONObject(body)
+        val arr = root.optJSONArray("choices")
         val first = arr?.optJSONObject(0)
         val content = first?.optJSONObject("message")?.optString("content", "").orEmpty()
         if (content.isBlank()) {
             val reason = first?.optString("finish_reason", "").orEmpty()
             Outcome.Fail(if (reason.isBlank()) "模型返回空内容" else "模型返回空内容（finish_reason=$reason）")
         } else {
-            Outcome.Ok(content.trim())
+            Outcome.Ok(content.trim(), cacheHitTokens(root))
         }
     }.getOrElse { Outcome.Fail("看不懂的响应：${body.take(200)}") }
+
+    /**
+     * 这次输入里有多少 token 走了服务端前缀缓存。
+     *
+     * 追问时片段不重发，效果全靠这个机制：DeepSeek 只完整匹配「已落盘的缓存前缀单元」才命中，
+     * 命中价是未命中的 1/50。把数字显示给用户，等于让他自己确认「片段真的没再发一遍」。
+     * 兼容两种字段：`prompt_cache_hit_tokens`（Chat Completions 口径）和
+     * `prompt_tokens_details.cached_tokens`（部分端点只给这个）。
+     */
+    internal fun cacheHitTokens(root: JSONObject): Int {
+        val usage = root.optJSONObject("usage") ?: return 0
+        val direct = usage.optInt("prompt_cache_hit_tokens", 0)
+        val nested = usage.optJSONObject("prompt_tokens_details")?.optInt("cached_tokens", 0) ?: 0
+        return maxOf(direct, nested)
+    }
 
     private fun httpError(code: Int, body: String): String {
         val msg = runCatching {
