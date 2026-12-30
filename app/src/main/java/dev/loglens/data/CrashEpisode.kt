@@ -1,5 +1,6 @@
 package dev.loglens.data
 
+import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -47,6 +48,8 @@ object CrashEpisodes {
     private const val NEAR_MS = 500L
     /** 相邻崩溃标记行并进同一组的最大时间差（同一次 native 崩溃的多行头） */
     private const val MERGE_MS = 2000L
+    /** tombstone 块内「不看 pid 也吸收」的时间间隙 */
+    private const val BLOCK_GAP_MS = 300L
     private const val MAX_TAIL = 40
     private const val MAX_HEAD = 15
 
@@ -82,9 +85,10 @@ object CrashEpisodes {
                     // `signal 6 (SIGABRT)`、`Abort message: ...` 各自都会被 isCrash 判中。
                     // 原来遇到下一个 isCrash 一律 break，于是一次崩溃被切成 2~3 个独立的「崩溃」，
                     // 真机上实测：同一 pid、同一毫秒出现三条不同签名的崩溃，看起来像崩了三次。
-                    // 同 pid 且时间紧邻（≤2s）时并进同一组。
-                    val samePid = pid <= 0 || e.pid == pid
-                    if (samePid && within(ts, end, n, MERGE_MS)) {
+                    //
+                    // 这里不再要求 pid 相同：tombstone 头那几行的 pid 常为 0 或与主进程行不一致，
+                    // 按 pid 卡会把同一块又拆开。只按时间紧邻（≤2s）判断。
+                    if (within(ts, end, n, MERGE_MS)) {
                         end = n
                         continue
                     }
@@ -93,7 +97,10 @@ object CrashEpisodes {
                 val samePid = pid <= 0 || e.pid == pid
                 val cont = e.isContinuation && samePid
                 val near = samePid && within(ts, end, n, LOOKAHEAD_MS)
-                if (cont || near) end = n else break
+                // tombstone 块中间的 Build fingerprint / pid: / ABI: 等行 pid 与崩溃进程对不上，
+                // 按 pid 卡会把它排除掉、块在后面那行就断了。时间极近（≤300ms）时不论 pid 都吸收。
+                val tight = within(ts, end, n, BLOCK_GAP_MS)
+                if (cont || near || tight) end = n else break
             }
 
             var start = i
@@ -168,8 +175,28 @@ object CrashEpisodes {
         return kotlin.math.abs(tb - ta) <= limitMs
     }
 
-    /** "yyyy-MM-dd HH:mm:ss.SSS" → epoch 毫秒；解析不了返回 -1 */
-    fun parseTime(t: String): Long = runCatching {
-        LocalDateTime.parse(t, FMT).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
-    }.getOrDefault(-1L)
+    /**
+     * 时间解析不了就没有判据可用（[within] 会退回「总是近」），合并与时间窗全部失效。
+     *
+     * **实测踩过的坑**：logcat 原生时间戳是 `12-30 22:24:09.033` —— 没有年份。
+     * 原来只按 `yyyy-MM-dd HH:mm:ss.SSS` 解析，必然失败返回 -1，于是：
+     * `within` 恒为 true（同一次 native 崩溃照样被拆成两三组），
+     * 崩溃前因的时间窗也形同虚设（12-30 的崩溃下面挂 12-29 的堆栈）。
+     * 现在补当前年份再解析；跨年那几天会差一年，但块内只做相对比较，影响可以忽略。
+     */
+    fun parseTime(t: String): Long {
+        if (t.isBlank()) return -1L
+        val s = t.trim()
+        val zone = ZoneId.systemDefault()
+        fun parse(x: String): Long? = runCatching {
+            LocalDateTime.parse(x, FMT).atZone(zone).toInstant().toEpochMilli()
+        }.getOrNull()
+
+        parse(s)?.let { return it }
+        val year = LocalDate.now().year
+        parse("$year-$s")?.let { return it }
+        // 少数通道不打毫秒
+        if (!s.contains('.')) parse("$year-$s.000")?.let { return it }
+        return -1L
+    }
 }
