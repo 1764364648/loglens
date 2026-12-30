@@ -503,7 +503,8 @@ object McpTools {
         sb.append("时间：").append(picked.time).append("  ·  ")
             .append(proc?.let { "$it (pid ${picked.pid})" } ?: "pid ${picked.pid}")
             .append("  ·  ").append(picked.kind).append("  ·  同签名共 ").append(picked.repeats).append(" 次\n")
-        sb.append("说明：每行前面是 `Lnn` 编号，`>>` 标在崩溃头那一行；已脱敏。\n")
+        sb.append("说明：每行前面的 `Lnn` 是全局行 id（和手机列表里同一条一致），")
+        sb.append("`>>` 标在崩溃头那一行；已脱敏。\n")
         sb.append("─".repeat(40)).append('\n')
         sb.append(seg.text)
         return sb.toString()
@@ -577,7 +578,24 @@ object McpTools {
             }
         }
         if (cut) sb.append("…[本次输出已达体积上限，请缩小 limit 或加更严格的过滤条件]")
-        sb.append("\n每行开头的 Lnn 是行 id，可直接用于 get_context({id:nn})。")
+        // 窗口覆盖多长时间必须写出来：整机模式下 5000 行只够零点几秒，
+        // 实测从 search_logs 拿到 id 到调 get_context 中间隔了 16 秒，那行已经被挤出去了。
+        // 只说「可直接用于 get_context」而不给时间预算，等于给了一个会失效的承诺。
+        val spanSec = window.firstOrNull()?.let { a0 ->
+            window.lastOrNull()?.let { a1 ->
+                val t0 = LogTime.millisOf(a1.time)
+                val t1 = LogTime.millisOf(a0.time)
+                if (t0 != null && t1 != null && t1 > t0) ((t1 - t0) / 1000.0) else null
+            }
+        }
+        sb.append("\n每行开头的 Lnn 是全局行 id，可直接用于 get_context({id:nn})，")
+        sb.append("和手机列表里同一条的编号一致。\n")
+        if (spanSec != null) {
+            sb.append("注意：这 5000 行窗口只覆盖约 ")
+                .append(String.format(java.util.Locale.US, "%.1f", spanSec))
+                .append(" 秒，窗口每秒都在滚——要取上下文就趁现在，")
+                .append("崩溃本体在崩溃保留区里不受影响。")
+        }
         return sb.toString()
     }
 
@@ -636,9 +654,18 @@ object McpTools {
                 id > newest -> "它比窗口最新的一行（L$newest）还新，可能是不属于这个服务的 id"
                 else -> "当前窗口是 L$oldest ~ L$newest，没有这个 id"
             }
+            val span = runCatching {
+                val t0 = LogTime.millisOf(all.first().time)
+                val t1 = LogTime.millisOf(all.last().time)
+                if (t0 != null && t1 != null && t0 > t1) {
+                    String.format(java.util.Locale.US, "%.1f", (t0 - t1) / 1000.0)
+                } else null
+            }.getOrNull()
             return "窗口和崩溃保留区里都没有 id=$id 这一行：$where。\n" +
-                "窗口只保留最近 ${all.size} 行、且整机模式下滚动很快——想要前因就趁早查，\n" +
-                "或者直接用 list_crashes / get_crash，崩溃本体单独留了一份，不会被挤掉。"
+                "当前窗口 ${all.size} 行覆盖 " + (span?.let { "$it 秒" } ?: "很短一段") +
+                "（" + all.last().time + " → " + all.first().time + "），" +
+                "整机模式下滚得很快，超出这个区间就查不到了。\n" +
+                "要前因就趁早查；崩溃本体在崩溃保留区里单独留了一份，不会被挤掉。"
         }
         val from = (idx - before).coerceAtLeast(0)
         val to = (idx + after).coerceAtMost(all.lastIndex)

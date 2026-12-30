@@ -89,7 +89,7 @@ object ResourceRepo {
             found > 0 -> "目标持有 $found 个唤醒锁，持有期间屏幕灭了也不睡"
             else -> "当前没有目标的唤醒锁（抓取那一刻）"
         }
-        if (found == 0 && body.isEmpty()) body.append("（唤醒锁列表里没有目标包名/uid）")
+        if (!blocked(r) && found == 0 && body.isEmpty()) body.append("（唤醒锁列表里没有目标包名/uid）")
         return Section("唤醒锁 Wake Locks", found, conclusion, body.toString().trim(), blocked(r))
     }
 
@@ -112,7 +112,7 @@ object ResourceRepo {
             found > 0 -> "统计段里命中 $found 条与目标相关的 alarm 记录（次数多说明被频繁唤醒）"
             else -> "本次统计段没有目标的 alarm 记录"
         }
-        if (body.isEmpty()) body.append("（没有命中行）")
+        if (!blocked(r) && body.isEmpty()) body.append("（没有命中行）")
         return Section("定时唤醒 Alarm", found, conclusion, body.toString().trim(), blocked(r))
     }
 
@@ -137,7 +137,7 @@ object ResourceRepo {
             found > 0 -> "已取到目标的内存分段，重点看 TOTAL PSS 与 Java/Native Heap 是否持续涨"
             else -> "meminfo 里没有目标进程"
         }
-        if (keep.isEmpty()) keep.append("（没有内存分段）")
+        if (!blocked(r) && keep.isEmpty()) keep.append("（没有内存分段）")
         return Section("内存占用", found, conclusion, keep.toString().trim(), blocked(r))
     }
 

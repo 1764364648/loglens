@@ -155,8 +155,8 @@ object LogSegment {
     ): PreparedSegment {
         if (lines.isEmpty()) return PreparedSegment(emptyList(), "", 0, redactOn, emptyList())
         val w = widen(lines, ep, contextPool)
-        if (w.from > w.to) return PreparedSegment(emptyList(), "", 0, redactOn, emptyList())
-        return render(w.src.subList(w.from, w.to + 1), redactOn, dedupe, headId = w.src.getOrNull(w.headIdx)?.id)
+        if (w.slice.isEmpty()) return PreparedSegment(emptyList(), "", 0, redactOn, emptyList())
+        return render(w.slice, redactOn, dedupe, headId = w.headId)
     }
 
     /**
@@ -165,10 +165,8 @@ object LogSegment {
      * 定位不到就沿用原列表和原下标，不做任何猜测。
      */
     private data class Widen(
-        val src: List<LogEntry>,
-        val from: Int,
-        val to: Int,
-        val headIdx: Int
+        val slice: List<LogEntry>,
+        val headId: Long?
     )
 
     private const val HEAD_CONTEXT = 15
@@ -182,12 +180,19 @@ object LogSegment {
      */
     private const val CONTEXT_WINDOW_MS = 12_000L
 
+    /** 前因里最多放几条别的进程的行（同 pid 够多时只用它们补位） */
+    private const val OTHER_CONTEXT = 3
+
+    /** 为找前因最多往回扫多少行：整机模式行密度高，纯按行数倒回会拉进整屏刷屏 */
+    private const val OTHER_SCAN = 400
+
     /** 取本体时向后最多跨多久：稀疏池里崩溃头后面紧接的可能已是下一场崩溃 */
     private const val BODY_GAP_MS = 2_000L
 
     private fun widen(lines: List<LogEntry>, ep: CrashEpisode, pool: List<LogEntry>?): Widen {
         val same = pool == null || pool === lines
-        val headId = if (same) null else lines.getOrNull(ep.headIdx)?.id
+        val headFromLines = if (same) null else lines.getOrNull(ep.headIdx)
+        val headId = headFromLines?.id
         if (headId != null) {
             // 方向必须统一。`analysisPool()` / `snapshot()` 都是「新→旧」，而 `crashKept()` 是「旧→新」。
             // 原来直接拿 pool 当下标空间用「往前取前因、往后取本体」，在倒序池里就全反了：
@@ -198,40 +203,71 @@ object LogSegment {
             val p: List<LogEntry> = if (asc) pool else pool.asReversed()
             val idx = p.indexOfFirst { it.id == headId }
             if (idx >= 0) {
-                val tail = ep.to - ep.headIdx
-                // 前因最多回溯 CONTEXT_WINDOW_MS：分析池是筛选后的稀疏池，
-                // 光按行数往前取 15 行，可能一路倒回前一天的旧崩溃。
                 val headMs = CrashEpisodes.parseTime(p[idx].time)
                 val headPid = p[idx].pid
-                var from = idx
-                var back = 0
-                while (from > 0 && back < HEAD_CONTEXT) {
-                    val prev = p[from - 1]
+
+                // 前因：优先同 pid。
+                //
+                // 整机模式下 5000 行窗口只覆盖不到一秒，崩溃头周边十几行往往是
+                // AdbDebuggingManager / wificond / SWAP_BufferProc 这类别的进程的刷屏，
+                // 实测一段 5 行本体的 SIGSEGV，前因 15 行里 13 行跟崩溃毫无关系。
+                // 那种前因看着「有内容」，实际只会把模型注意力带偏。
+                // 所以往回扫的时候按 pid 分账：同 pid 最多 HEAD_CONTEXT 行，
+                // 别的 pid 只在同 pid 不足时补一点（补位上限 OTHER_CONTEXT），
+                // 让「谁杀了我」「谁在报错」这类系统事件还有机会进来。
+                val wanted = ArrayList<LogEntry>()
+                val own = ArrayList<LogEntry>()
+                val other = ArrayList<LogEntry>()
+                var i = idx - 1
+                var scanned = 0
+                while (i >= 0 && scanned < OTHER_SCAN) {
+                    val prev = p[i]
                     val prevMs = CrashEpisodes.parseTime(prev.time)
                     // 时间解析不出来时按原来的行为放行，靠行数上限兜住
                     if (headMs > 0 && prevMs > 0 && headMs - prevMs > CONTEXT_WINDOW_MS) break
                     // 撞上另一场崩溃的崩溃头就停：再往前全是上一场崩溃的堆栈，
                     // 挂到这一场下面只会让模型把两件事串成一件。
                     if (prev.isCrash && headPid > 0 && prev.pid > 0 && prev.pid != headPid) break
-                    from--
-                    back++
+                    if (headPid <= 0 || prev.pid <= 0 || prev.pid == headPid) {
+                        if (own.size < HEAD_CONTEXT) own.add(prev)
+                    } else if (other.size < OTHER_CONTEXT) {
+                        other.add(prev)
+                    }
+                    if (own.size >= HEAD_CONTEXT && other.size >= OTHER_CONTEXT) break
+                    i--
+                    scanned++
                 }
-                // 往后取本体也要卡时间窗：证据池是稀疏池，崩溃头后面紧跟的可能就是
-                // 下一场崩溃的堆栈，光按行数往后延 tail 行会把两场崩溃缝在一起。
+                // 同 pid 一条都没有时（崩溃头是 standalone 的一行），别的进程就是唯一线索，
+                // 这时候放宽补位额度；同 pid 已经有了，就只补少量
+                val otherTake = if (own.isEmpty()) HEAD_CONTEXT else (HEAD_CONTEXT - own.size).coerceIn(0, OTHER_CONTEXT)
+                wanted.addAll(own)
+                wanted.addAll(other.take(otherTake))
+
+                // 本体：从崩溃头往后取 tail 行，卡时间窗。
                 // 不按 pid 卡——tombstone 的 `pid:` / `Build fingerprint` 行 pid 对不上，
                 // 卡 pid 反而会把同一块重新撕开。
-                var to = idx
+                val tail = ep.to - ep.headIdx
+                val body = ArrayList<LogEntry>(tail + 1)
+                body.add(p[idx])
+                var k = idx + 1
                 var fwd = 0
-                while (to < p.lastIndex && fwd < tail) {
-                    val nextMs = CrashEpisodes.parseTime(p[to + 1].time)
+                while (k <= p.lastIndex && fwd < tail) {
+                    val nextMs = CrashEpisodes.parseTime(p[k].time)
                     if (headMs > 0 && nextMs > 0 && nextMs - headMs > BODY_GAP_MS) break
-                    to++
+                    body.add(p[k])
+                    k++
                     fwd++
                 }
-                if (from <= to) return Widen(p, from, to, idx)
+
+                // 前因按时间正序排在前面
+                val slice = ArrayList<LogEntry>(wanted.size + body.size)
+                slice.addAll(wanted.sortedBy { it.id })
+                slice.addAll(body)
+                return Widen(slice, headId)
             }
         }
-        return Widen(lines, ep.from, ep.to, ep.headIdx)
+        val fallback = lines.subList(ep.from.coerceIn(0, lines.lastIndex), (ep.to + 1).coerceAtMost(lines.size))
+        return Widen(fallback, lines.getOrNull(ep.headIdx)?.id)
     }
 
     /**
@@ -286,8 +322,8 @@ object LogSegment {
                 "\u27ea崩溃 ${k + 1}/${keep.size}：${ep.title} · pid ${ep.pid}" +
                     " · 本体 ${ep.bodyLines} 行 · 同签名共 ${ep.repeats} 次\u27eb"
             )
-            if (w.from > w.to) return@forEachIndexed
-            val seg = render(w.src.subList(w.from, w.to + 1), redactOn, dedupe, headId = w.src.getOrNull(w.headIdx)?.id)
+            if (w.slice.isEmpty()) return@forEachIndexed
+            val seg = render(w.slice, redactOn, dedupe, headId = w.headId)
             ids.addAll(seg.ids)
             out.addAll(seg.lines)
             collapsed += seg.collapsedLines

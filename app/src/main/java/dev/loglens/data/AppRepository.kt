@@ -84,7 +84,9 @@ object AppRepository {
         // 资源 overlay（`*.overlay`）：运行时装进 /data/app，按分区判据会被当成第三方，
         // 实测 6 个 overlay（frameworkres / systemui / wifi.resources…）全混进了
         // 「非系统 301 个」里。它们没有进程、没有启动器，在「选应用抓日志」里只是噪声。
-        if (info.packageName.endsWith(".overlay")) return true
+        // 不只看结尾：实测 `com.google.android.overlay.gmsconfig.common` 这种
+        // 「.overlay.」在中间的资源包同样混进了第三方列表，它也没有进程。
+        if (info.packageName.contains(".overlay")) return true
         // 系统 uid 段（< 10000）：这些不是普通应用，没有自己的可抓进程
         if (info.uid in 1 until android.os.Process.FIRST_APPLICATION_UID) return true
         val dir = info.sourceDir
