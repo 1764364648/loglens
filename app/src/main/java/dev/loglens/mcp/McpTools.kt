@@ -379,13 +379,28 @@ object McpTools {
             // 实测：刚 start_capture 6 秒时，窗口最新一行是 8 分钟前的——采集正在补
             // 「采集启动之前」那段历史，窗口会一直往前追，追平后才滚到实时。
             // 不写这一条，调用方看到窗口时间和现在差 8 分钟，只会认为数据丢了/卡住了。
-            val newestMs = LogTime.millisOf(snap.first().time)
-            val lagSec = newestMs?.let { (System.currentTimeMillis() - it) / 1000 } ?: 0
-            o.put("window_lag_sec", lagSec)
-            if (state is CaptureController.State.Capturing && lagSec > 5) {
-                o.put("window_note", "窗口最新一行比现在早 ${lagSec} 秒：采集还在补启动前的历史，" +
-                    "追平后才会滚到实时。这不是数据丢了。")
+            val newestMs = CrashEpisodes.parseTime(snap.first().time)
+            if (newestMs > 0L) {
+                val lagSec = (System.currentTimeMillis() - newestMs) / 1000
+                o.put("window_lag_sec", lagSec)
+                if (state is CaptureController.State.Capturing && lagSec > 5) {
+                    o.put("window_note", "窗口最新一行比现在早 ${lagSec} 秒：采集还在补启动前的历史，" +
+                        "追平后才会滚到实时。这不是数据丢了。")
+                }
+            } else {
+                // 解析不出来就说解析不出来，别拿 0 顶上——0 读起来是「和现在同步」
+                o.put("window_note", "窗口最新一行的时间戳解析不出，算不了落后多少秒（这不是 0，是算不出）")
             }
+            // 这个数决定「拿到 id 之后有多少时间可以换 get_context」：
+            // 整机模式下 5000 行往往只覆盖一两秒，是使用者最容易踩的一脚。
+            spanSecondsOf(snap)?.let {
+                o.put("window_span_sec", String.format(java.util.Locale.US, "%.1f", it))
+            }
+        } else {
+            o.put(
+                "window_note",
+                "窗口是空的：要么还没开始采集，要么刚被新会话替换/清空过。此时没有任何行可供 search_logs / get_context 查询。"
+            )
         }
         o.put("redact_default", true)
         return o.toString(2)
@@ -581,13 +596,7 @@ object McpTools {
         // 窗口覆盖多长时间必须写出来：整机模式下 5000 行只够零点几秒，
         // 实测从 search_logs 拿到 id 到调 get_context 中间隔了 16 秒，那行已经被挤出去了。
         // 只说「可直接用于 get_context」而不给时间预算，等于给了一个会失效的承诺。
-        val spanSec = window.firstOrNull()?.let { a0 ->
-            window.lastOrNull()?.let { a1 ->
-                val t0 = LogTime.millisOf(a1.time)
-                val t1 = LogTime.millisOf(a0.time)
-                if (t0 != null && t1 != null && t1 > t0) ((t1 - t0) / 1000.0) else null
-            }
-        }
+        val spanSec = spanSecondsOf(window)
         sb.append("\n每行开头的 Lnn 是全局行 id，可直接用于 get_context({id:nn})，")
         sb.append("和手机列表里同一条的编号一致。\n")
         if (spanSec != null) {
@@ -654,18 +663,17 @@ object McpTools {
                 id > newest -> "它比窗口最新的一行（L$newest）还新，可能是不属于这个服务的 id"
                 else -> "当前窗口是 L$oldest ~ L$newest，没有这个 id"
             }
-            val span = runCatching {
-                val t0 = LogTime.millisOf(all.first().time)
-                val t1 = LogTime.millisOf(all.last().time)
-                if (t0 != null && t1 != null && t0 > t1) {
-                    String.format(java.util.Locale.US, "%.1f", (t0 - t1) / 1000.0)
-                } else null
-            }.getOrNull()
+            val span = spanSecondsOf(all)
+            // 窗口是「新→旧」存的，时间范围要按「旧 → 新」写，不然读起来像时光倒流
+            val oldestTime = all.last().time
+            val newestTime = all.first().time
             return "窗口和崩溃保留区里都没有 id=$id 这一行：$where。\n" +
-                "当前窗口 ${all.size} 行覆盖 " + (span?.let { "$it 秒" } ?: "很短一段") +
-                "（" + all.last().time + " → " + all.first().time + "），" +
-                "整机模式下滚得很快，超出这个区间就查不到了。\n" +
-                "要前因就趁早查；崩溃本体在崩溃保留区里单独留了一份，不会被挤掉。"
+                "当前窗口 ${all.size} 行只覆盖 " +
+                (span?.let { String.format(java.util.Locale.US, "%.1f 秒", it) } ?: "极短一段") +
+                "（$oldestTime → $newestTime），整机模式下滚得很快，出了这个区间就查不到了。\n" +
+                "要前因就趁早查；崩溃本体在崩溃保留区里单独留了一份，不会被挤掉。\n" +
+                "想覆盖更长的时间，只能缩小目标（start_capture 不传 global_mode），" +
+                "整机模式的行密度就是这么高。"
         }
         val from = (idx - before).coerceAtLeast(0)
         val to = (idx + after).coerceAtMost(all.lastIndex)
@@ -1129,16 +1137,40 @@ object McpTools {
     private fun procNameOf(pid: Int, kept: List<LogEntry>): String? {
         if (pid <= 0) return null
         runCatching { AppGraph.procs.nameOf(pid) }.getOrNull()?.let { if (it.isNotBlank()) return it }
+
+        // 第一轮：不带 e.pid 预筛，直接按行内自带的 PID 比对。
+        // AndroidRuntime 的 `Process: x, PID: n` 这一行在 logcat 里的 pid 字段经常是 0，
+        // level 也解析不出来（实测显示成 `·`）。原来先用 `if (e.pid != pid) continue`
+        // 过一遍，正好把唯一能给出进程名的那行筛掉了——于是 JAVA 崩溃只剩「pid 17420」，
+        // 而同一次 native 崩溃因为 `Fatal signal … pid n (pkg)` 是同一行，反而认得出来。
+        for (e in kept) {
+            PROC_LINE_RE.find(e.message)?.let { m ->
+                if (m.groupValues[2].toIntOrNull() == pid) return m.groupValues[1]
+            }
+        }
+        // 第二轮：`Fatal signal … in tid n (t) pid m (pkg)` 这种自带进程名的一行
         for (e in kept) {
             if (e.pid != pid) continue
             PID_NAME_RE.find(e.message)?.let { m ->
                 if (m.groupValues[1].toIntOrNull() == pid) return m.groupValues[2]
             }
-            PROC_LINE_RE.find(e.message)?.let { m ->
-                if (m.groupValues[2].toIntOrNull() == pid) return m.groupValues[1]
-            }
         }
         return null
+    }
+
+    /**
+     * 一段行覆盖多少秒。
+     *
+     * 用 [CrashEpisodes.parseTime] 而不是 [LogTime.millisOf]：后者对带年份的完整时间戳
+     * 返回过 null（实测 5000 行窗口的时间跨度算不出来，提示退化成「很短一段」）。
+     * 这里两个都给不出来的情况才算算不出。
+     */
+    private fun spanSecondsOf(list: List<LogEntry>): Double? {
+        if (list.size < 2) return null
+        val a = CrashEpisodes.parseTime(list.first().time)
+        val b = CrashEpisodes.parseTime(list.last().time)
+        if (a <= 0L || b <= 0L) return null
+        return kotlin.math.abs(a - b) / 1000.0
     }
 
     /** 与界面列表、AI 弹窗完全相同的行格式，用户能用同一串文本在两处对着看 */
