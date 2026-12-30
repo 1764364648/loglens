@@ -31,6 +31,24 @@ internal class CaptureDeps(
     },
     val binderAlive: () -> Boolean = { ShizukuHelper.isBinderAlive() },
     val permissionGranted: () -> Boolean = { ShizukuHelper.isPermissionGranted() },
+    /**
+     * 采集这条路到底能不能走。
+     *
+     * 之前会话只问 [binderAlive] 和 [permissionGranted]，等于把 Shizuku 当成唯一通道：
+     * 只有 root 或只有自授权 READ_LOGS 的机器上，UI 明明显示「已就绪」，
+     * 引擎一进门就被「Shizuku 服务未运行」挡回去——日志一行不读、phase 直接 failed。
+     * 现在问的是 [ShellRunner.backend]，它就是引擎真正会走的那条路。
+     */
+    val canStart: () -> Boolean = {
+        // 先问最快的那条：binder 活着且已授权，这条路本来最常用，也完全不动进程
+        if (ShizukuHelper.isBinderAlive() && ShizukuHelper.isPermissionGranted()) {
+            true
+        } else {
+            // 再问完整判定。backend() 里 root 那条绑了开机落盘、READ_LOGS 那条就是
+            // 一次 checkSelfPermission，热路径上不贵；只有冷启动第一次可能起一次 su 探针。
+            runCatching { ShellRunner.backend() != ShellRunner.Backend.NONE }.getOrDefault(false)
+        }
+    },
     val uidOf: (String) -> Int? = { runCatching { ShellRunner.uidOf(it) }.getOrNull() },
     val pidsFor: (String, Int) -> List<Int> = { pkg, uid ->
         runCatching { ShellRunner.pidsFor(pkg, uid) }.getOrDefault(emptyList())

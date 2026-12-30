@@ -33,6 +33,17 @@ object AppRepository {
     @Volatile
     private var snapshot: Snapshot? = null
 
+    /**
+     * 最近一次枚举失败的原因。
+     *
+     * 原来异常被 `runCatching{}.getOrDefault(emptyList())` 吃干净，结果表现为
+     * 「已扫描 0 个应用」——看着像手机上一个应用都没有，实际上是被系统拒了。
+     * MCP 的 list_apps 会把它带出来。
+     */
+    @Volatile
+    var lastError: String? = null
+        private set
+
     /** 装/卸应用后想让列表立刻刷新时调用 */
     fun invalidate() {
         snapshot = null
@@ -60,12 +71,19 @@ object AppRepository {
 
         val pm = context.packageManager
         val self = context.packageName
-        val infos = runCatching {
+        var err: String? = null
+        val infos = try {
             pm.getInstalledApplications(0)
-        }.getOrDefault(emptyList())
+        } catch (t: Throwable) {
+            err = "${t.javaClass.simpleName}: ${t.message ?: "PackageManager 拒绝枚举"}"
+            emptyList()
+        }
+        lastError = err
 
         val items = buildItems(pm, infos, self)
-        snapshot = Snapshot(SystemClock.elapsedRealtime(), items)
+        // 空结果不进缓存：缓存住 6 小时的「0 个应用」，会让之后每一次调用都拿不到东西，
+        // 而授权/重装之后第一次调用本来应该能把列表补回来
+        if (items.isNotEmpty()) snapshot = Snapshot(SystemClock.elapsedRealtime(), items)
         items
     }
 

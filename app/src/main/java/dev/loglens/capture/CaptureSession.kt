@@ -186,18 +186,19 @@ internal class CaptureSession(private val deps: CaptureDeps) {
         val app = args.app
         val ctx = deps.appContext
 
-        if (!deps.binderAlive()) {
+        if (!deps.canStart()) {
             if (session.get() != sid) return
             restarting = false
-            _state.value = State.Failed("Shizuku 服务未运行。请先启动 Shizuku（无线调试方式），再回到本页重试。")
-            SelfLog.w("capture", "启动中止：Shizuku binder 不可用 target=${app.packageName}")
-            return
-        }
-        if (!deps.permissionGranted()) {
-            if (session.get() != sid) return
-            restarting = false
-            _state.value = State.Failed("尚未获得 Shizuku 授权。请点击「请求授权」并在弹窗中允许。")
-            SelfLog.w("capture", "启动中止：未获得 Shizuku 授权 target=${app.packageName}")
+            // 保留原来那两条更具体的提示：有 Shizuku 但没授权，和一条通道都没有，是两种病
+            _state.value = State.Failed(
+                if (deps.binderAlive() && !deps.permissionGranted()) {
+                    "Shizuku 服务在运行，但本应用还没被授权。请在 Shizuku 里允许本应用，再回来重试。"
+                } else {
+                    "一条可用的读取通道都没有（root / Shizuku / 自授权）。" +
+                        "先去「更多设置 → 读取通道与符号化」授一条，再回来重试。"
+                }
+            )
+            SelfLog.w("capture", "启动中止：没有任何可用通道 target=${app.packageName}")
             return
         }
 

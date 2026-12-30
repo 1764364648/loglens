@@ -130,7 +130,14 @@ object DiagRepo {
 
     fun processes(pkg: String, uid: Int): List<Proc> {
         val rows = psRows().filter { (_, u, name) ->
-            (uid > 0 && u == uid) || name == pkg || name.startsWith("$pkg:")
+            val byName = name == pkg || name.startsWith("$pkg:")
+            if (byName) return@filter true
+            // 自授权通道下 ps 是以 App 自己的 uid 跑的，按 uid 匹配会把这条探针命令
+            // 也算成「目标应用的进程」——实测 app_profile 就把 `ps -A -o PID,UID,ARGS`
+            // 和包着它的 `sh -c` 当成了目标的两个活进程。探针自己必须先剔掉。
+            val head = name.substringBefore(' ')
+            val probe = head == "ps" || head == "sh" || head == "su" || head == "toybox"
+            !probe && uid > 0 && u == uid
         }
         if (rows.isEmpty()) return emptyList()
         val boot = bootMs()

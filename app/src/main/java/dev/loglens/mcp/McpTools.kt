@@ -17,6 +17,7 @@ import dev.loglens.diag.ResourceRepo
 import dev.loglens.service.CaptureService
 import dev.loglens.shizuku.ShellRunner
 import dev.loglens.data.Prefs
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
@@ -347,7 +348,12 @@ object McpTools {
                 o.put("elapsed_sec", (System.currentTimeMillis() - state.startedAt) / 1000)
             }
             is CaptureController.State.Preparing -> o.put("phase", "preparing")
-            is CaptureController.State.Failed -> o.put("phase", "failed")
+            // 失败不给原因，等于让调用方瞎猜（实测里它只回了一个 phase=failed，
+            // 而真实原因是「没有任何可用通道」）。Failed 自带 message，直接带上。
+            is CaptureController.State.Failed -> {
+                o.put("phase", "failed")
+                o.put("reason", state.message)
+            }
             else -> o.put("phase", "idle")
         }
         o.put("total_lines_read", st.total)
@@ -588,8 +594,14 @@ object McpTools {
         }
 
         if (hits.isEmpty()) {
-            return "没有匹配 `$query` 的应用（已扫描 ${scope.size} 个${if (withSystem) "" else "非系统"}应用）。\n" +
-                "换个关键词，或者 include_system=true 把系统应用也列出来。"
+            val err = AppRepository.lastError
+            return if (err != null) {
+                "枚举应用失败：$err\n已扫描 ${scope.size} 个${if (withSystem) "" else "非系统"}应用。" +
+                    "这不是「手机上一个应用都没有」，是 PackageManager 这一次没给出列表。"
+            } else {
+                "没有匹配 `$query` 的应用（已扫描 ${scope.size} 个${if (withSystem) "" else "非系统"}应用）。\n" +
+                    "换个关键词，或者 include_system=true 把系统应用也列出来。"
+            }
         }
         val keep = hits.take(limit)
         val sb = StringBuilder(256)
@@ -649,12 +661,34 @@ object McpTools {
         )
 
         val sb = StringBuilder(256)
-        sb.append("已发起采集：").append(pkg).append("（").append(app.label).append("）\n")
+        // 引擎是异步起来的，但「已发起」四个字太容易让人以为成功了：实测里紧接着
+        // status 就是 phase=failed，而真正原因（没有任何可用通道）只藏在会话里。
+        // 这里等一小会儿，成败当场说清，省掉调用方再来一次「起没起来」的追问。
+        var waited = 0L
+        while (waited < 2_000L) {
+            val s = CaptureController.state.value
+            if (s is CaptureController.State.Capturing || s is CaptureController.State.Failed) break
+            runBlocking { delay(200L) }
+            waited += 200L
+        }
+        when (val s = CaptureController.state.value) {
+            is CaptureController.State.Failed -> {
+                sb.append("采集没有起来：").append(pkg).append("（").append(app.label).append("）\n")
+                sb.append("原因：").append(s.message).append('\n')
+                return sb.toString()
+            }
+            is CaptureController.State.Capturing -> {
+                sb.append("已在采集：").append(pkg).append("（").append(app.label).append("）\n")
+            }
+            else -> {
+                sb.append("已发起采集：").append(pkg).append("（").append(app.label).append("），还在准备中\n")
+            }
+        }
         sb.append("模式：").append(if (globalMode) "整机（不按 uid 过滤，连系统层一起抓）" else "仅该应用 uid " + app.uid).append('\n')
         sb.append("缓冲区：").append(LogBuffer.encode(buffers)).append('\n')
         sb.append("落盘：").append(if (saveToFile) "开（追加到本地 .log）" else "关（只在内存窗口）").append('\n')
-        sb.append("\n引擎是异步起来的：等 2~3 秒再 loglens_status 看 capturing 是否变 true；" +
-            "如果一直 false，status 里的 phase 会说明卡在哪一步（多半是 Shizuku 没授权或读日志权限没拿到）。")
+        sb.append("\n等 2~3 秒再 loglens_status 看 capturing 和 total_lines_read；" +
+            "如果 failed，status 里的 reason 会写清是哪一条通道没就位。")
         return sb.toString()
     }
 
@@ -829,7 +863,16 @@ object McpTools {
         val sb = StringBuilder(1024)
         sb.append("资源分析：").append(pkg)
         if (uid > 0) sb.append("  ·  uid ").append(uid)
-        sb.append("\n全部来自 dumpsys（shell 身份，不需要 root）。每一项只在命中时才下结论。\n")
+        // 别写死「shell 身份」：这台机器只有自授权时，dumpsys 是以 App 身份跑的，
+        // 拿不到电池 / meminfo 却被开头一句「shell 身份」骗着以为都该有数
+        val channel = when (runCatching { ShellRunner.backend() }.getOrNull()) {
+            ShellRunner.Backend.ROOT -> "root"
+            ShellRunner.Backend.SHIZUKU -> "Shizuku 的 shell 身份"
+            ShellRunner.Backend.SELF_GRANT -> "自授权（App 自己的身份）"
+            else -> "当前没有可用通道"
+        }
+        sb.append("\n全部来自 dumpsys，本次通道：$channel。每一项只在命中时才下结论，"
+            + "拿不到的会直接写「拿不到」，不会当成 0。\n")
         sb.append("─".repeat(40)).append('\n')
         sections.forEach { s ->
             sb.append("\n【").append(s.title).append("】命中 ").append(s.found).append(" 条\n")
