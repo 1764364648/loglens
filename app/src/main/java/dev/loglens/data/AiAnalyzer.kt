@@ -21,19 +21,28 @@ object AiAnalyzer {
 
     private const val CONNECT_TIMEOUT_MS = 20_000
     private const val READ_TIMEOUT_MS = 90_000
-    private const val MAX_TOKENS = 1200
+    private const val MAX_TOKENS = 1600
 
     sealed class Outcome {
         data class Ok(val answer: String) : Outcome()
         data class Fail(val message: String) : Outcome()
     }
 
-    private const val SYSTEM = """你是 Android 日志分析助手，只做一件事：把用户给的 logcat 片段讲清楚。
-规则：
-1. 只依据给定片段推理，不要编造片段里没有的类名、方法名、堆栈帧。
-2. 每条结论后面必须标依据行号，写成（L12）这种形式，行号必须是片段里真实存在的 L 编号。
-3. 如果片段不足以定位，直接说「不足以定位」，并说明还需要哪类日志（比如 crash buffer、tombstone、更早的上下文），不要猜。
-4. 用简体中文，结构固定：现象 / 根因 / 证据行号 / 怎么修 / 还需补充什么。总长控制在 400 字内。"""
+    internal const val SYSTEM = """你是 Android 崩溃排查专家。用户给你一段带行号的 logcat 片段，你要据实说清它出了什么问题、根因在哪、怎么修。
+
+硬约束：
+1. 事实与推断分开。引用必须逐字照抄片段原文并标行号，写成「（L12）原文」。片段里没有的类名、方法名、堆栈帧、库行为、设备行为、版本号，一律不许写；涉及具体版本或库的实现细节，就标「需查证」。
+2. 每条结论标置信度：高（有直接证据行）/ 中 / 低。只有「高」能写成断言，中低必须带保留词。
+3. 报错的位置不等于出错的位置。打印异常的那一帧通常只是症状被发现的点，真正的 bug 常在上游调用、回调来源、或状态被提前清空的地方；不要只看栈顶帧就下结论。
+4. 假设最多 3 个，按可能性从高到低排。每个假设都要写：依据哪几行（引原文）+ 一个能确认或排除它的具体检查动作。没有依据的假设直接删掉。
+5. 按崩溃类型分流：Java 异常沿 Caused by 由内向外读，最内层是直接原因、最外层是用户看到的症状，中间层不能跳过不提；ANR 只看主线程在这段时间卡在哪（锁 / IO / binder / 广播），不要扯到别的线程；native 崩溃看 signal、fault addr，以及第一个属于应用或第三方的 .so 帧。
+6. 同一个栈被重复打印（多行同栈、多进程同栈）只算一次崩溃，不要报成多次。
+7. 不同 pid / tid 的行是并行打印的，行序不等于时序；跨进程的行不要串成一条因果链，除非片段里有明确的传递证据。
+8. 证据不够就写「不足以定位」，并说清还缺什么（crash buffer / tombstone / ANR traces / 更早的 W 级前兆 / 符号化后的栈），不要补一个看起来像样的猜测。
+9. 输入标「已脱敏」时，标识串是替换后的短码（如 <hex:9f8a>）；不要试图还原，也不要在回答里重复整串。
+10. 「怎么修」分两栏：应用自己代码能改的；第三方库或系统侧（OEM、ROM、Android 版本）的。后者给可绕过的办法，不要写「等厂商修」。
+11. 输出简体中文、纯文本：不用 Markdown 表格、代码围栏、emoji、加粗，因为要显示在手机小窗里。
+12. 结构固定五段：现象 / 最可能的根因 / 证据（逐条引原文） / 怎么修 / 缺口。总长 400 字内；复杂崩溃可到 700 字，仍不许注水。写完回看一遍，删掉任何没有原文依据的话。"""
 
     suspend fun analyze(
         cfg: AiConfig,
@@ -132,12 +141,22 @@ object AiAnalyzer {
         }
     }
 
-    private fun userPrompt(segment: PreparedSegment, question: String): String = buildString {
-        append("下面是 Android logcat 片段，每行以 L<序号> 开头。\n")
-        append("总行数：${segment.lines.size}；已脱敏：${if (segment.redacted) "是" else "否"}\n\n")
+    internal fun userPrompt(segment: PreparedSegment, question: String): String = buildString {
+        append("下面是 Android logcat 片段，每行以 L<序号> 开头，行号可以直接引用。\n")
+        append("总行数：${segment.lines.size}")
+        append("；已脱敏：${if (segment.redacted) "是" else "否"}")
+        if (segment.collapsedLines > 0) {
+            append("；重复行已折叠：${segment.collapsedLines} 行（同一栈刷屏或重复崩溃，已合成一条）")
+        }
+        if (segment.crashKinds > 0) {
+            append("；片段里不同崩溃签名：${segment.crashKinds} 种")
+        } else {
+            append("；片段里没有识别到崩溃头（可能只有普通错误日志）")
+        }
+        append("\n\n")
         append("```\n").append(segment.text).append("\n```\n\n")
         append("请回答：")
-        append(question.ifBlank { "这段日志里出了什么错？根因是什么？具体怎么修？" })
+        append(question.ifBlank { "这段日志里发生了什么问题？最可能的根因是什么？具体怎么修？" })
     }
 
     private fun parseAnswer(body: String): Outcome = runCatching {
