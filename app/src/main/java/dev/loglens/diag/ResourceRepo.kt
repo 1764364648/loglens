@@ -17,6 +17,26 @@ object ResourceRepo {
         val body: String
     )
 
+    /**
+     * dumpsys 被权限挡掉时，stdout 里是错误文本而不是空串。
+     *
+     * 只看 `stdout.isBlank()` 会把「没有权限」当成「没有这条记录」——实测自授权下
+     * `dumpsys deviceidle whitelist` 读不到，代码就断言「目标不在 Doze 白名单里
+     * （息屏后会被限制后台）」，一个纯属编造的结论。
+     */
+    private fun blocked(r: ShellRunner.Result): Boolean {
+        if (r.stdout.isBlank()) return true
+        val t = r.stdout + "\n" + r.stderr
+        return DENIED.any { t.contains(it, ignoreCase = true) }
+    }
+
+    private val DENIED = listOf(
+        "Permission Denial", "can't dump", "not allowed to",
+        "requires android.permission", "SecurityException"
+    )
+
+    private const val BLOCKED_NOTE = "拿不到——当前通道没有 dumpsys 权限（自授权只能读日志），要这些数据需要 Shizuku 的 shell 身份或 root"
+
     fun snapshot(packageName: String, uid: Int): List<Section> {
         val appId = if (uid > 0) uid % 100_000 else -1
         val uidText = if (appId >= 0) "u0a$appId" else ""
@@ -57,7 +77,7 @@ object ResourceRepo {
             }
         }
         val conclusion = when {
-            r.stdout.isBlank() -> "拿不到 dumpsys power 输出"
+            blocked(r) -> BLOCKED_NOTE
             found > 0 -> "目标持有 $found 个唤醒锁，持有期间屏幕灭了也不睡"
             else -> "当前没有目标的唤醒锁（抓取那一刻）"
         }
@@ -80,7 +100,7 @@ object ResourceRepo {
             }
         }
         val conclusion = when {
-            r.stdout.isBlank() -> "拿不到 dumpsys alarm 输出"
+            blocked(r) -> BLOCKED_NOTE
             found > 0 -> "统计段里命中 $found 条与目标相关的 alarm 记录（次数多说明被频繁唤醒）"
             else -> "本次统计段没有目标的 alarm 记录"
         }
@@ -105,7 +125,7 @@ object ResourceRepo {
             if (keep.length > 1600) break
         }
         val conclusion = when {
-            r.stdout.isBlank() -> "拿不到 meminfo（目标可能没在跑，或 shell 无权限）"
+            blocked(r) -> BLOCKED_NOTE
             found > 0 -> "已取到目标的内存分段，重点看 TOTAL PSS 与 Java/Native Heap 是否持续涨"
             else -> "meminfo 里没有目标进程"
         }
@@ -120,13 +140,20 @@ object ResourceRepo {
             .map { it.trim() }
             .filter { l -> l.startsWith("level:") || l.startsWith("temperature:") || l.startsWith("status:") || l.startsWith("health:") }
             .joinToString("\n") { "• $it" }
-        val conclusion = if (keep.isBlank()) "拿不到电池数据" else "温度字段单位是 0.1℃，比如 380 是 38℃"
+        val conclusion = when {
+            blocked(r) -> BLOCKED_NOTE
+            keep.isBlank() -> "电池接口有输出，但没有 level/temperature 字段（可能机型不支持）"
+            else -> "温度字段单位是 0.1℃，比如 380 是 38℃"
+        }
         return Section("电池与温度", if (keep.isBlank()) 0 else 1, conclusion, keep.ifBlank { "（无输出）" })
     }
 
     /** 待机白名单：目标是否被系统 Doze 限制 */
     private fun doze(pkg: String): Section {
         val r = ShellRunner.exec("dumpsys deviceidle whitelist", 12_000)
+        if (blocked(r)) {
+            return Section("待机限制 Doze", 0, BLOCKED_NOTE, "（没有读到白名单，不据此推断目标受不受限）")
+        }
         val whitelisted = r.stdout.lineSequence().any { it.contains(pkg, ignoreCase = true) }
         val body = if (whitelisted) "• 目标在 Doze 白名单里" else "• 目标不在 Doze 白名单里（息屏后会被限制后台）"
         return Section(

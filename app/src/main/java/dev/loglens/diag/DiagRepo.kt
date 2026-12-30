@@ -136,6 +136,14 @@ object DiagRepo {
         return rest[19].toLongOrNull()
     }
 
+    /** 探针自身的可执行名：这些行是按 uid 匹配时混进来的，不是目标应用的进程 */
+    private val PROBE_BINS = setOf(
+        "ps", "sh", "su", "toybox", "logcat", "cat", "dumpsys", "am", "pm",
+        "pidof", "grep", "awk", "sed", "id", "getprop", "dmesg", "ls", "echo", "sleep"
+    )
+
+    private fun String.isProbeBin(): Boolean = this in PROBE_BINS
+
     /**
      * @param blocked 非 null 表示「这条通道读不到进程表」，与「真的没有进程」是两件事，
      *                上层必须分开说，否则就是给出一个假结论。
@@ -150,9 +158,11 @@ object DiagRepo {
             // 自授权通道下 ps 是以 App 自己的 uid 跑的，按 uid 匹配会把这条探针命令
             // 也算成「目标应用的进程」——实测 app_profile 就把 `ps -A -o PID,UID,ARGS`
             // 和包着它的 `sh -c` 当成了目标的两个活进程。探针自己必须先剔掉。
-            val head = name.substringBefore(' ')
-            val probe = head == "ps" || head == "sh" || head == "su" || head == "toybox"
-            !probe && uid > 0 && u == uid
+            // 名单要长期维护：实测漏掉 logcat 时，`logcat -g` 这条探针被当成目标应用的
+            // 活进程报了出去（「活着的进程（1 个）：pid 14597 logcat -g」）。
+            // 按 basename 比，避免 `/system/bin/ps` 这种带路径的写法漏过去。
+            val head = name.substringBefore(' ').substringAfterLast('/')
+            !head.isProbeBin() && uid > 0 && u == uid
         }
         if (rows.isEmpty()) {
             val denied = listOf("Permission Denial", "denied", "not allowed", "Operation not permitted")
@@ -161,7 +171,19 @@ object DiagRepo {
                 .map { it.trim() }
                 .firstOrNull { it.contains("Denial", true) || it.contains("denied", true) }
                 ?: errText.take(200)
-            return Procs(emptyList(), if (denied) detail else null)
+            if (denied) return Procs(emptyList(), detail)
+            // 自授权通道下 ps 以本应用 uid 运行，/proc 只让它看见自己 uid 的进程。
+            // 查的是别的应用时，「查不到」永远不能读成「目标没在跑」。
+            val b = ShellRunner.backend()
+            if (b != ShellRunner.Backend.ROOT && b != ShellRunner.Backend.SHIZUKU) {
+                return Procs(
+                    emptyList(),
+                    "当前通道（自授权 READ_LOGS）下 ps 以本应用 uid 运行，只看得到本应用自己的进程，" +
+                        "看不到其他应用的进程表——这次没在输出里认出 $pkg，但这不等于它没在跑。" +
+                        "要看别的应用需要 Shizuku 的 shell 身份或 root。"
+                )
+            }
+            return Procs(emptyList(), null)
         }
         val boot = bootMs()
         val pids = rows.map { it.first }
