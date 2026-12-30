@@ -82,6 +82,9 @@ private fun AppRoot(host: LogApp) {
         mutableStateOf(AppRepository.resolve(context, prefs.lastPackage))
     }
     var pendingStart by remember { mutableStateOf(false) }
+    // MCP 页有两个入口（设置页、工具箱），返回时要回到来的那一处，
+    // 否则从设置点进去、按返回却掉到工具箱，等于白跑一趟
+    var mcpReturn by remember { mutableStateOf(Screen.Tools) }
 
     // 预录开关在冷启动路径上真正生效：之前只有进设置页拨开关才会拉起，
     // 重启后开关亮着却没有任何预录在跑（ADR 里那条已知缺陷）。
@@ -117,7 +120,8 @@ private fun AppRoot(host: LogApp) {
     // 二级页返回：从诊断/取证回来落回工具箱，其余一律回首页
     BackHandler(enabled = screen != Screen.Home) {
         screen = when (screen) {
-            Screen.Diag, Screen.Forensic, Screen.Net, Screen.Resources, Screen.Feedback, Screen.Mcp -> Screen.Tools
+            Screen.Diag, Screen.Forensic, Screen.Net, Screen.Resources, Screen.Feedback -> Screen.Tools
+            Screen.Mcp -> mcpReturn
             else -> Screen.Home
         }
     }
@@ -178,6 +182,10 @@ private fun AppRoot(host: LogApp) {
         Screen.Settings -> SettingsScreen(
             prefs = prefs,
             selected = selected,
+            onOpenMcp = {
+                mcpReturn = Screen.Settings
+                screen = Screen.Mcp
+            },
             onBack = { screen = Screen.Home }
         )
 
@@ -208,12 +216,15 @@ private fun AppRoot(host: LogApp) {
                 }
                 screen = Screen.Resources
             },
-            onOpenMcp = { screen = Screen.Mcp },
+            onOpenMcp = {
+                mcpReturn = Screen.Tools
+                screen = Screen.Mcp
+            },
             onOpenFeedback = { screen = Screen.Feedback },
             onBack = { screen = Screen.Home }
         )
 
-        Screen.Mcp -> McpScreen(onBack = { screen = Screen.Tools })
+        Screen.Mcp -> McpScreen(onBack = { screen = mcpReturn })
 
         Screen.Resources -> ResourceScreen(
             prefs = prefs,

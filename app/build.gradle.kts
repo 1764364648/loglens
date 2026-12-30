@@ -21,8 +21,8 @@ android {
         applicationId = "dev.loglens"
         minSdk = 26
         targetSdk = 36
-        versionCode = 63
-        versionName = "1.6.22"
+        versionCode = 64
+        versionName = "1.6.23"
         vectorDrawables { useSupportLibrary = true }
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64") }
     }
@@ -109,6 +109,9 @@ dependencies {
 
     // 纯 JVM 单测：解析、查询语法、过滤、ps 表解析这些不需要真机的逻辑
     testImplementation("junit:junit:4.13.2")
+    // Android 的 org.json 在 JVM 单测里是 stub（not mocked），换成同 API 的官方实现，
+    // 这样 MCP 的协议层能在真机上跑之前先握手一遍
+    testImplementation("org.json:json:20240303")
 
 
 }

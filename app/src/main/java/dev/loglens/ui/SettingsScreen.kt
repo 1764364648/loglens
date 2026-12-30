@@ -23,6 +23,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import dev.loglens.ui.mx.AlertDialog
+import dev.loglens.ui.mx.OutlinedButton
 import dev.loglens.ui.mx.TextButton
 import androidx.compose.runtime.Composable
 import top.yukonga.miuix.kmp.theme.MiuixTheme
@@ -75,6 +76,7 @@ import dev.loglens.ui.theme.LocalLogPalette
 fun SettingsScreen(
     prefs: Prefs,
     selected: AppRepository.AppItem?,
+    onOpenMcp: () -> Unit,
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
@@ -471,6 +473,36 @@ fun SettingsScreen(
                 }
             }
 
+            // ── 5. AI 接入（MCP） ─────────────────────────────
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = colors.surfaceVariant)
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    SectionHeader("AI 接入（MCP）")
+                    Text(
+                        "在手机上开一个本机端点，让你电脑上的 Claude Code / Cursor 直接读这份日志：" +
+                            "问状态、看崩溃清单、取前因、按语法搜。只读、要 token、默认脱敏。",
+                        style = AppType.bodySmall,
+                        color = colors.onSurfaceSecondary,
+                        lineHeight = 18.sp
+                    )
+                    OutlinedButton(
+                        onClick = onOpenMcp,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp),
+                        shape = RoundedCornerShape(14.dp)
+                    ) {
+                        Text("打开 AI 接入")
+                    }
+                }
+            }
+
             // ── 5. 读取通道与符号化 ───────────────────────────
             Card(
                 modifier = Modifier.fillMaxWidth(),
@@ -543,34 +575,43 @@ fun SettingsScreen(
                         backend == ShellRunner.Backend.SELF_GRANT
                     ) {
                         Spacer(Modifier.height(6.dp))
-                        Row {
-                            TextButton(
-                                onClick = {
-                                    if (granting) return@TextButton
-                                    granting = true
-                                    scope.launch {
-                                        val report = withContext(Dispatchers.IO) {
-                                            ShellRunner.selfGrantReadLogs(context.packageName)
+                        // 这里原来把两个 TextButton 并排放，第一个写着「已自授权 READ_LOGS + DUMP」，
+                        // 文案一长就把「重新检测」压成 0 宽，汉字逐字竖排堆成一列碎字。
+                        // 修法分两步：状态不再是按钮（它 disabled 时点不动，本来就不是按钮语义），
+                        // 文字自己吃 weight 允许换行，按钮固定内容宽度、不参与压缩。
+                        Text(
+                            text = when {
+                                granting -> "正在自授权…"
+                                selfGranted -> "已自授权 READ_LOGS + DUMP"
+                                else -> "还没自授权：采集暂时要靠 Shizuku 活着"
+                            },
+                            style = AppType.labelSmall,
+                            color = if (selfGranted) colors.onSurface else colors.onSurfaceSecondary,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            if (!selfGranted) {
+                                TextButton(
+                                    onClick = {
+                                        if (granting) return@TextButton
+                                        granting = true
+                                        scope.launch {
+                                            val report = withContext(Dispatchers.IO) {
+                                                ShellRunner.selfGrantReadLogs(context.packageName)
+                                            }
+                                            granting = false
+                                            selfGranted = report.ok
+                                            shellTick++
+                                            lastGrant = if (report.ok) "已自授权：之后不再依赖 Shizuku 活着"
+                                            else "没成功：${report.detail}"
+                                            Toast.makeText(context, lastGrant, Toast.LENGTH_LONG).show()
                                         }
-                                        granting = false
-                                        selfGranted = report.ok
-                                        shellTick++
-                                        lastGrant = if (report.ok) "已自授权：之后不再依赖 Shizuku 活着"
-                                        else "没成功：${report.detail}"
-                                        Toast.makeText(context, lastGrant, Toast.LENGTH_LONG).show()
-                                    }
-                                },
-                                enabled = !granting && !selfGranted
-                            ) {
-                                Text(
-                                    when {
-                                        granting -> "授权中…"
-                                        selfGranted -> "已自授权 READ_LOGS + DUMP"
-                                        else -> "重试自授权（自动那次没成功）"
-                                    }
-                                )
+                                    },
+                                    enabled = !granting
+                                ) {
+                                    Text("重试授权")
+                                }
                             }
-                            Spacer(Modifier.width(4.dp))
                             TextButton(
                                 onClick = {
                                     // 用户可能刚去面具里点了「允许」，清缓存重测，不必重启 App
