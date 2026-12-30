@@ -61,17 +61,24 @@ class LogRepository(private val defaultCapacity: Int = 5000) {
      * 刻意放到锁**外**：缓冲区的锁是日志列队、UI 拉取的必经之路，正则不该占着它。
      * 代价是聚合与入队不再严格同序，但聚合只关心「同一签名累计了几次」，与顺序无关。
      */
-    fun add(entry: LogEntry) {
+    /**
+     * @param uiVisible false = 只统计、只留崩溃段，不进 UI 缓冲（熄屏/后台时用）。
+     *   落盘由调用方另外写，这里管的是「内存里有没有、界面要不要为它重组」。
+     */
+    fun add(entry: LogEntry, uiVisible: Boolean = true) {
         var crash = false
         synchronized(lock) {
-            buffer.addLast(entry)
+            // 统计与 UI 无关：省电期间抓到的行照样要计入总数和崩溃次数
             totalValue++
             // 历史回放里的崩溃不算「会话崩溃」，否则一开始捕获就凭空多出几次
             if (entry.isLiveCrash) {
                 crashValue++
                 crash = true
             }
-            while (buffer.size > capacity) buffer.removeFirst()
+            if (uiVisible) {
+                buffer.addLast(entry)
+                while (buffer.size > capacity) buffer.removeFirst()
+            }
             // 崩溃头开启一段，后面的续行（堆栈体）跟着一起留；遇到普通行就收尾
             if (crash) {
                 inCrash = true
@@ -82,11 +89,13 @@ class LogRepository(private val defaultCapacity: Int = 5000) {
                 inCrash = false
             }
             while (crashKeep.size > CRASH_KEEP_MAX) crashKeep.removeFirst()
-            pending.add(entry)
-            if (pending.size > capacity) {
-                // 极端刷屏场景，丢弃待消费队列头部，避免内存膨胀
-                val drop = pending.size - capacity
-                pending.subList(0, drop).clear()
+            if (uiVisible) {
+                pending.add(entry)
+                if (pending.size > capacity) {
+                    // 极端刷屏场景，丢弃待消费队列头部，避免内存膨胀
+                    val drop = pending.size - capacity
+                    pending.subList(0, drop).clear()
+                }
             }
         }
         if (crash) CrashStats.record(entry)

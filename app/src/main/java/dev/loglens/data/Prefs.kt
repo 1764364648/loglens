@@ -25,6 +25,11 @@ class Prefs(context: Context) {
         get() = sp.getBoolean(KEY_SAVE, true)
         set(value) = sp.edit().putBoolean(KEY_SAVE, value).apply()
 
+    /** 熄屏 / 退到后台时只落盘、不喂列表（省电）；关掉就是全部进内存 */
+    var powerSaveQuiet: Boolean
+        get() = sp.getBoolean(KEY_POWER_QUIET, true)
+        set(value) = sp.edit().putBoolean(KEY_POWER_QUIET, value).apply()
+
     /** 崩溃行高亮 */
     var highlightCrash: Boolean
         get() = sp.getBoolean(KEY_HIGHLIGHT, true)
@@ -235,6 +240,7 @@ class Prefs(context: Context) {
     }
 
     private companion object {
+        const val KEY_POWER_QUIET = "power_quiet"
         const val KEY_QUERY_HISTORY = "query_history"
         const val KEY_PKG = "last_pkg"
         const val KEY_HIGHLIGHT_RULES = "highlight_rules"

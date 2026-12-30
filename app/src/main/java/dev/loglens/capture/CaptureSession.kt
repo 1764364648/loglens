@@ -5,6 +5,7 @@ import dev.loglens.data.AppRepository
 import dev.loglens.data.LogBuffer
 import dev.loglens.data.LogEntry
 import dev.loglens.data.Prefs
+import dev.loglens.data.UiPresence
 import dev.loglens.diag.SelfLog
 import dev.loglens.logcat.CrashNotifier
 import dev.loglens.logcat.FileLogWriter
@@ -285,9 +286,14 @@ internal class CaptureSession(private val deps: CaptureDeps) {
 
                     override fun onEntry(entry: LogEntry) {
                         if (engine !== self) return
-                        deps.logs().add(entry)
+                        val c = ctx
+                        // 熄屏 / 退到后台：只落盘、不喂 UI（省电）。
+                        // 崩溃和它的堆栈例外——该进内存、该进保留区、该发通知的照旧。
+                        val quiet = c != null && !entry.isCrash && !entry.isContinuation &&
+                            UiPresence.quiet(c)
+                        deps.logs().add(entry, uiVisible = !quiet)
                         writer?.enqueue(entry)
-                        val c = ctx ?: return
+                        c ?: return
                         // 历史回放里的崩溃不通知、不写现场快照：那是开始捕获之前的事
                         if (!entry.isLiveCrash) return
                         // 快照要带「崩溃前 200 行」，这一步是内存读取（微秒级），留在读线程；

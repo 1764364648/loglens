@@ -47,6 +47,7 @@ import dev.loglens.data.AiConfig
 import dev.loglens.data.AppRepository
 import dev.loglens.data.AppGraph
 import dev.loglens.data.Prefs
+import dev.loglens.data.UiPresence
 import dev.loglens.data.Symbolizer
 import dev.loglens.shizuku.ShellRunner
 import kotlinx.coroutines.launch
@@ -97,6 +98,7 @@ fun SettingsScreen(
 
     var saveToFile by remember { mutableStateOf(prefs.saveToFile) }
     var crashNotify by remember { mutableStateOf(prefs.crashNotify) }
+    var powerSaveQuiet by remember { mutableStateOf(prefs.powerSaveQuiet) }
     var logFileMaxMb by remember { mutableStateOf(prefs.logFileMaxMb) }
     var logFileKeep by remember { mutableStateOf(prefs.logFileKeep) }
     var showPrivacy by remember { mutableStateOf(false) }
@@ -348,6 +350,16 @@ fun SettingsScreen(
                     ) {
                         saveToFile = it
                         prefs.saveToFile = it
+                    }
+                    HorizontalDivider(color = colors.outlineVariant)
+                    SettingRow(
+                        title = "熄屏 / 后台只落盘",
+                        subtitle = "不往列表里塞，内存和界面都不动；日志照样写进文件，回来在历史文件里看",
+                        checked = powerSaveQuiet
+                    ) {
+                        powerSaveQuiet = it
+                        prefs.powerSaveQuiet = it
+                        UiPresence.enabled = it
                     }
                     HorizontalDivider(color = colors.outlineVariant)
                     SettingRow(

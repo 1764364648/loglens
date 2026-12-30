@@ -5,6 +5,7 @@ import dev.loglens.capture.CaptureController
 import dev.loglens.data.AppGraph
 import dev.loglens.data.Prefs
 import dev.loglens.data.Symbolizer
+import dev.loglens.data.UiPresence
 import dev.loglens.diag.SelfLog
 import dev.loglens.shizuku.ShellRunner
 import dev.loglens.service.CaptureService
@@ -25,6 +26,9 @@ class LogApp : Application() {
         // 前者决定「现在能不能不经 Shizuku 直接读日志」，后者决定崩溃堆栈显示成什么样
         ShellRunner.init(this)
         Symbolizer.init(this)
+        // 熄屏/后台省电：决定日志要不要进内存喂列表，必须在采集之前装好
+        UiPresence.enabled = prefs.powerSaveQuiet
+        UiPresence.install(this)
         CaptureController.init(this)
         CaptureService.ensureChannel(this)
         SelfLog.init(this)
