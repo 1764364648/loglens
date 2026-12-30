@@ -65,6 +65,7 @@ fun AiSettingsDialog(
     var model by remember { mutableStateOf(cfg.model) }
     var key by remember { mutableStateOf("") }
     var enabled by remember { mutableStateOf(cfg.enabled) }
+    var autoSend by remember { mutableStateOf(cfg.autoSend) }
 
     // 模型名不让用户凭记忆敲：拿 Key 去问端点有哪些模型，回来从列表里挑。
     var models by remember { mutableStateOf<List<String>>(emptyList()) }
@@ -112,10 +113,13 @@ fun AiSettingsDialog(
         summary = "调用走你自己的 Key，LogLens 不代理也不转存",
         onDismissRequest = onDismiss
     ) {
+        // 外层固定整窗高度，内容区用 weight 吃掉剩余空间：
+        // 内容再长也只会自己滚，底部按钮永远在它下面，不会压字
+        Column(Modifier.fillMaxWidth().heightIn(max = 470.dp)) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = 400.dp)
+                .weight(1f, fill = false)
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
@@ -240,6 +244,18 @@ fun AiSettingsDialog(
                 lineHeight = 16.sp,
                 color = colors.onSurfaceVariant
             )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Switch(checked = autoSend, onCheckedChange = { autoSend = it })
+                Spacer(Modifier.width(10.dp))
+                Text("打开就自动发送", fontSize = 13.sp)
+            }
+            Text(
+                if (autoSend) "点 AI 入口后立刻发出去，弹窗里直接看正在分析——不用再按一次。"
+                else "点 AI 入口后只把要发的内容摆出来，你按「发送」才真的外发。",
+                fontSize = 11.sp,
+                lineHeight = 16.sp,
+                color = colors.onSurfaceVariant
+            )
             if (cfg.hasKey()) {
                 TextButton(onClick = {
                     cfg.clearKey()
@@ -248,7 +264,7 @@ fun AiSettingsDialog(
             }
         }
 
-        Spacer(Modifier.height(14.dp))
+        Spacer(Modifier.height(12.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             OutlinedCancelButton(onClick = onDismiss, modifier = Modifier.weight(1f))
             Button(
@@ -256,6 +272,7 @@ fun AiSettingsDialog(
                     cfg.baseUrl = base
                     cfg.model = model
                     cfg.enabled = enabled
+                    cfg.autoSend = autoSend
                     // 单独那个「我知道日志会外发」的开关撤了：启用开关本身就是那个同意。
                     cfg.consented = enabled
                     if (key.isNotBlank()) cfg.setApiKey(key)
@@ -263,6 +280,7 @@ fun AiSettingsDialog(
                 },
                 modifier = Modifier.weight(1f)
             ) { Text("保存") }
+        }
         }
     }
 }
@@ -287,6 +305,7 @@ fun AiAnalyzeDialog(
     val colors = MaterialTheme.colorScheme
     var redactOn by remember { mutableStateOf(true) }
     var dedupe by remember { mutableStateOf(true) }
+    var autoSend by remember { mutableStateOf(cfg.autoSend) }
 
     // 既没选中也没崩溃时不弹空窗：工具自己挑最近的报错行带进去。
     // lines 传进来是时间正序，autoPick 要的是新→旧。
@@ -326,10 +345,15 @@ fun AiAnalyzeDialog(
         }
     }
 
-    // 打开即分析：用户要的是「点一下就看到结论」，不是再按一次「发送」。
-    // 发出去的是哪几行仍然摆在弹窗里（默认折叠），要核对点一下展开。
-    LaunchedEffect(Unit) {
-        if (segment.lines.isNotEmpty()) send()
+    // 自动发送由用户自己决定（设置里可改，弹窗里也能直接切）：
+    // 默认是「点一下就看到结论」，关掉之后外发这件事必须由用户亲手按。
+    // 只有真正第一次进来才自动发，收发完不会因为切开关重发一遍。
+    var sentOnce by remember { mutableStateOf(false) }
+    LaunchedEffect(autoSend) {
+        if (autoSend && !sentOnce && segment.lines.isNotEmpty()) {
+            sentOnce = true
+            send()
+        }
     }
 
     Dialog(
@@ -343,10 +367,13 @@ fun AiAnalyzeDialog(
         summary = "${segment.lines.size} 行 · 约 ${segment.estTokens} token · 发往 ${hostOf(cfg.baseUrl)}",
         onDismissRequest = { if (!busy) onDismiss() }
     ) {
+        // 外层给整窗一个高度，内容区 weight 吃掉剩余：这样按钮行始终在内容下面，
+        // 内容再长也只在自己那块里滚，不会像之前那样压到「设置 / 分析中」上
+        Column(Modifier.fillMaxWidth().heightIn(max = 500.dp)) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = 420.dp)
+                .weight(1f, fill = false)
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
@@ -402,6 +429,17 @@ fun AiAnalyzeDialog(
                 Spacer(Modifier.width(10.dp))
                 Text("折叠重复（连续刷屏合成一条 · 同一崩溃只留首次）", fontSize = 12.sp)
             }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Switch(
+                    checked = autoSend,
+                    onCheckedChange = {
+                        autoSend = it
+                        cfg.autoSend = it
+                    }
+                )
+                Spacer(Modifier.width(10.dp))
+                Text("自动发送（关掉后要自己按「发送」）", fontSize = 12.sp)
+            }
 
             Row(
                 modifier = Modifier
@@ -446,7 +484,7 @@ fun AiAnalyzeDialog(
             }
         }
 
-        Spacer(Modifier.height(14.dp))
+        Spacer(Modifier.height(12.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             OutlinedCancelButton(onClick = onOpenSettings, modifier = Modifier.weight(1f), label = "设置")
             val done = answer != null || error != null
@@ -463,10 +501,12 @@ fun AiAnalyzeDialog(
                         done -> "关闭"
                         busy -> "分析中…"
                         segment.lines.isEmpty() -> "没有可发的日志"
-                        else -> "重试"
+                        answer == null && error == null && sentOnce -> "重试"
+                        else -> "发送"
                     }
                 )
             }
+        }
         }
     }
 }

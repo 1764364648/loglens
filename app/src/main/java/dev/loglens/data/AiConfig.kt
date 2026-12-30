@@ -33,6 +33,14 @@ class AiConfig(context: Context) {
         get() = sp.getBoolean(KEY_CONSENT, false)
         set(v) = sp.edit { putBoolean(KEY_CONSENT, v) }
 
+    /**
+     * 打开 AI 弹窗就自动发送。默认开（点一下就看到结论），
+     * 关掉后由用户在弹窗里自己按「发送」——有人就是不想不打招呼就外发。
+     */
+    var autoSend: Boolean
+        get() = sp.getBoolean(KEY_AUTO_SEND, true)
+        set(v) = sp.edit { putBoolean(KEY_AUTO_SEND, v) }
+
     /** OpenAI 兼容端点，形如 https://api.deepseek.com/v1（末尾斜杠会自动去掉） */
     var baseUrl: String
         get() = sp.getString(KEY_BASE, DEFAULT_BASE) ?: DEFAULT_BASE
@@ -123,6 +131,7 @@ class AiConfig(context: Context) {
         const val DEFAULT_BASE = "https://api.deepseek.com/v1"
         private const val KEY_ENABLED = "enabled"
         private const val KEY_CONSENT = "consented"
+        private const val KEY_AUTO_SEND = "auto_send"
         private const val KEY_BASE = "base_url"
         private const val KEY_MODEL = "model"
         private const val KEY_ENC = "key_enc"
