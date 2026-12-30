@@ -14,6 +14,7 @@ import dev.loglens.MainActivity
 import dev.loglens.R
 import dev.loglens.capture.CaptureController
 import dev.loglens.data.AppGraph
+import dev.loglens.diag.SelfLog
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -43,6 +44,15 @@ class CaptureService : Service() {
     override fun onCreate() {
         super.onCreate()
         ensureChannel(this)
+        // 系统对 startForegroundService 有 5 秒硬约束：从 startForegroundService 到
+        // startForeground 之间只要有一次没走到，系统就抛
+        // ForegroundServiceDidNotStartInTimeException 把整个进程杀掉。
+        // 实测就这么闪退过：调用方先 startService、再置会话状态，两者之间服务主线程抢跑，
+        // onStartCommand 读到还是 Idle，直接 shutdown 返回，一次 startForeground 都没调，
+        // 5 秒后进程被 SIGABRT 掉（客户端只看到「连接被拒绝」）。
+        // 所以这里第一件事就进前台，文案先给一条谁都不冒犯的占位，onStartCommand 再按真实状态换。
+        runCatching { startForegroundCompat(placeholderNotification()) }
+            .onFailure { SelfLog.w("capture", "拉起前台服务失败：${it.javaClass.simpleName} ${it.message}") }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -68,6 +78,9 @@ class CaptureService : Service() {
                 // 系统按 START_STICKY 把服务拉起来时 intent 是 null：此刻没有会话，直接收摊。
                 // 不能先发一条「等待开始」的通知——那会变成撤不掉的残岛。
                 if (CaptureController.state.value is CaptureController.State.Idle) {
+                    // 马上要收摊，但契约不能欠：onCreate 可能没经过（服务已存在时只走 onStartCommand），
+                    // 没 startForeground 就返回，5 秒后系统照样杀进程。
+                    runCatching { startForegroundCompat(placeholderNotification()) }
                     shutdown()
                     return START_NOT_STICKY
                 }
@@ -179,6 +192,26 @@ class CaptureService : Service() {
         is CaptureController.State.Preparing -> "${state.label} 启动中…"
         is CaptureController.State.Failed -> state.message.take(120)
         CaptureController.State.Idle -> "等待开始"
+    }
+
+    /**
+     * 占位通知：不读任何会话状态，只为了让 startForeground 有个合法的 Notification 可发。
+     * 真正的文案由 [buildNotification] 在会话状态确定之后负责替换。
+     */
+    private fun placeholderNotification(): Notification {
+        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Notification.Builder(this, CHANNEL_ID)
+        } else {
+            @Suppress("DEPRECATION")
+            Notification.Builder(this)
+        }
+        return builder
+            .setContentTitle("日志透镜")
+            .setContentText("正在准备采集…")
+            .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .build()
     }
 
     private fun buildNotification(
@@ -442,13 +475,24 @@ class CaptureService : Service() {
             nm.createNotificationChannel(channel)
         }
 
-        fun start(context: Context) {
+        /**
+         * 拉起前台服务。
+         *
+         * @return 是否真的把 startForegroundService 发出去了。Android 12+ 在后台会直接抛
+         * ForegroundServiceStartNotAllowedException（应用不可见且没有豁免），这不是崩溃级的
+         * 情况，但必须让调用方知道「服务没起来」，否则 MCP 那边会报「已发起采集」而实际什么都没发生。
+         */
+        fun start(context: Context): Boolean = runCatching {
             val intent = Intent(context, CaptureService::class.java).setAction(ACTION_START)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 context.startForegroundService(intent)
             } else {
                 context.startService(intent)
             }
+            true
+        }.getOrElse { e ->
+            SelfLog.w("capture", "拉起前台服务失败：${e.javaClass.simpleName} ${e.message}")
+            false
         }
 
         fun stop(context: Context) {

@@ -153,7 +153,13 @@ object ResourceRepo {
             keep.isBlank() -> "电池接口有输出，但没有 level/temperature 字段（可能机型不支持）"
             else -> "温度字段单位是 0.1℃，比如 380 是 38℃"
         }
-        return Section("电池与温度", if (keep.isBlank()) 0 else 1, conclusion, keep.ifBlank { "（无输出）" }, blocked(r))
+        // 没通道时不能补「（无输出）」：那读起来像「读到了，是空的」，实际根本没读到
+        val body = when {
+            blocked(r) -> ""
+            keep.isBlank() -> "（dumpsys battery 有输出，但没有 level/temperature/status/health 字段，可能这台机型换了格式）"
+            else -> keep
+        }
+        return Section("电池与温度", if (keep.isBlank()) 0 else 1, conclusion, body, blocked(r))
     }
 
     /** 待机白名单：目标是否被系统 Doze 限制 */

@@ -794,7 +794,12 @@ object McpTools {
             LogBuffer.parse(prefs.buffers)
         }
 
-        CaptureService.start(ctx)
+        // 顺序不能反：先把会话状态置成 Preparing，再去拉前台服务。
+        // 反过来有一个真实存在的竞态窗口——`startForegroundService` 之后服务在**主线程**排队
+        // onCreate/onStartCommand，而本方法跑在 mcp-conn 线程上，中间随时可能被抢占；
+        // 服务醒来时若读到 state 还是 Idle，会判定「没有会话」直接收摊返回，
+        // 一次 startForeground 都没调，5 秒后系统抛 ForegroundServiceDidNotStartInTimeException
+        // 把整个进程杀掉（客户端只看到连接被拒）。实测就是这么闪退的。
         CaptureController.start(
             app = app,
             saveToFile = saveToFile,
@@ -802,6 +807,9 @@ object McpTools {
             globalMode = globalMode,
             buffers = buffers
         )
+        // 已经确定失败就别白拉一个前台服务出来闪一下
+        val svcStarted = CaptureController.state.value is CaptureController.State.Failed ||
+            CaptureService.start(ctx)
 
         val sb = StringBuilder(256)
         // 引擎是异步起来的，但「已发起」四个字太容易让人以为成功了：实测里紧接着
@@ -813,6 +821,9 @@ object McpTools {
             if (s is CaptureController.State.Capturing || s is CaptureController.State.Failed) break
             runBlocking { delay(200L) }
             waited += 200L
+        }
+        if (!svcStarted) {
+            sb.append("注意：前台服务没能拉起（后台启动受限），采集可能撑不住后台回收。\n")
         }
         when (val s = CaptureController.state.value) {
             is CaptureController.State.Failed -> {
@@ -1012,8 +1023,8 @@ object McpTools {
         val keepRest = if (budget > 0) rest.takeLast(budget) else emptyList()
         val newest = (keepCore + keepRest).sortedBy { it.at ?: 0L }
         val sb = StringBuilder(512)
-        sb.append(pkg).append(" 的时间轴：共 ").append(marks.size).append(" 条事件，")
-            .append("其中生命周期事件（启动/终止/异常）").append(core.size).append(" 条")
+        sb.append(pkg).append(" 与会话相关的 events 共 ").append(marks.size).append(" 条，")
+            .append("其中进程级启停与异常（启动/强制停止/ANR/崩溃）").append(core.size).append(" 条")
         if (core.size > keepCore.size) sb.append("，只列最近 ").append(keepCore.size)
         if (keepRest.isNotEmpty()) sb.append("；另附最近 ").append(keepRest.size).append(" 条其他事件")
         sb.append('\n')
@@ -1030,8 +1041,11 @@ object McpTools {
                 .append("  ").append(m.tag).append("  ").append(m.text.take(200)).append('\n')
         }
         if (core.isEmpty()) {
-            sb.append("\n这台机器的 events 里没有启动/终止记录——不代表应用没启停过，")
-                .append("可能是 events 缓冲里只留下了 activity 生命周期之类的条目。")
+            sb.append("\n这台机器的 events 里没有进程级启停记录——不代表应用没启停过。")
+                .append("下面那些 wm_* / input_focus 是 activity 级事件（哪个页面获得焦点、")
+                .append("哪个页面被暂停），不是进程启动或被杀；两者不能互相顶替。\n")
+                .append("进程是否被杀可以看 app_profile 的退出记录（需要 Shizuku/root），")
+                .append("或 search_logs 里 `-tag:wm_ & level:e`。")
         }
         sb.toString()
     }
@@ -1044,7 +1058,13 @@ object McpTools {
                 "\n多半是 shell 身份拿不到 dumpsys binder 的权限，或这台机器上没有这个服务。"
         }
         val sb = StringBuilder(512)
-        sb.append("binder 调用按 tag 汇总，共 ").append(list.size).append(" 组，下面是前 ").append(minOf(limit, list.size)).append(" 组：\n")
+        sb.append("binder 相关日志按 tag 汇总，共 ").append(list.size).append(" 组，")
+            .append("下面是前 ").append(minOf(limit, list.size)).append(" 组：\n")
+        // 必须说清这是「日志里带 Binder 字样的行数」，不是 dumpsys binder_calls_stats 的真实调用量：
+        // 实测排第一的 PgedBinderAdapter ×5 是 SDK 自己的 DEBUG 行，跟 IPC 流量毫无关系。
+        sb.append("口径：这里是日志里提到 binder 的行按 tag 计数，不是系统的 binder 调用统计；\n")
+        sb.append("`×n` 是这类日志出现了几行，不等于发生了 n 次 IPC。真要看调用量需要 root 读 `binder_calls_stats`，\n")
+        sb.append("当前通道读不到时本工具会直接说「没拿到」。\n")
         list.take(limit).forEachIndexed { i, b ->
             sb.append(i + 1).append(". ").append(b.tag)
                 .append("  ×").append(b.count).append('\n')

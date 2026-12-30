@@ -169,7 +169,9 @@ private fun AppRoot(host: LogApp) {
             onPickApp = { screen = Screen.Picker },
             onStart = {
                 selected?.let { app ->
-                    CaptureService.start(context)
+                    // 先置会话状态、后拉前台服务：反序会让服务主线程在 state 还是 Idle 时抢跑，
+                    // 收摊返回却没 startForeground，5 秒后被系统以
+                    // ForegroundServiceDidNotStartInTimeException 杀掉（与 MCP 侧同一处坑）。
                     CaptureController.start(
                         app = app,
                         saveToFile = prefs.saveToFile,
@@ -177,6 +179,9 @@ private fun AppRoot(host: LogApp) {
                         globalMode = prefs.globalMode,
                         buffers = LogBuffer.parse(prefs.buffers)
                     )
+                    if (CaptureController.state.value !is CaptureController.State.Failed) {
+                        CaptureService.start(context)
+                    }
                     pendingStart = true
                 }
             },
