@@ -1,5 +1,41 @@
 ## 1.6.22 — AI 接入：手机开一个 MCP 端点，让电脑上的 AI 读日志
 
+## 1.6.26 — 通道判定全面体检
+
+把 root / Shizuku / 自授权三条路的判定、探测、UI 口径逐一过了一遍，改掉七处。
+
+**1. 设置页把探测摊在主线程上。** 「读取通道与符号化」里 `backend()`、`hasSelfDump()`、
+`rootHint()`、`rootFlavor()`、`Symbolizer.status()` 全是在 composable 里现算的，而它们每一个都可能起进程：
+`su -c id` 8 秒超时、`dumpsys activity lastanr` 8 秒、`su -v` 6 秒。首帧能冻好几秒。
+现在收成一个 `ChannelSnapshot`，在 `LaunchedEffect` + IO 里算一次，UI 只读结果。
+
+**2. 设置页拿「曾经授过」当「现在有」。** `selfGranted` 初始化写的是 `selfGrantEver()`——
+那是落盘的「这台机器曾授成功过」。权限被系统收回后它仍是 true，页面照旧写「已自授权 READ_LOGS + DUMP」，
+自动自授权那条也会被它挡住、永远不重授。改成读当前真实状态，并且把 READ_LOGS 与 DUMP 分开显示
+（之前不管 DUMP 授没授都写「+ DUMP」）。
+
+**3. 首页把「权限位在」当「真能读」。** `backend()` 判自授权用的是 `checkSelfPermission`，
+部分 ROM 记成 granted 但 logcat 照旧被 logd 拒，页面却显示「已就绪」，采集静默收不到一行。
+现在首页在走自授权时多跑一次 `deepCheck()`：DEGRADED 就把副标题写成「权限位记着 granted，
+但真读一次被系统挡住了」，胶囊从「已就绪」改成「读不到」（红色）。
+`deepCheck` 只在 `backend == SELF_GRANT` 时跑，有 root / Shizuku 的机器不会白起探针。
+
+**4. 「开始捕获」不再把 DEGRADED 当就绪。** 卡片说读不到、按钮还让人点开始，是最难解释的组合。
+
+**5. 设置入口被通道状态灰掉了。** 首页「更多设置」原来 `clickable(enabled = ready)`，
+而 `ready = backend != NONE`。也就是说：读不到日志时，唯一能修通道的那一页正好点不动。
+改成只在采集中不可点。整张卡的 `.alpha(if (ready)...)` 也去掉，免得看着就是灰的。
+
+**6. 冷启动预录只认 Shizuku。** `MainActivity` 判断 `isBinderAlive() && isPermissionGranted()`，
+只有自授权 / root 的机器上，预录开关亮着却永远不启动。改成问 `backend() != NONE`，
+并挪进 IO（那次判定可能起 su 探针）。
+
+**7. 日志页权限复查不管可见性。** `PermissionBanner` 每 20 秒 `healthCheck()` 一次，
+熄屏、退后台照跑。有 root / Shizuku 时它会 pingBinder，纯属白耗。加 `UiPresence` 门控。
+
+另外 MCP 的 `recheck_channel` 多回一行自授权健康度，别让电脑上的 AI 以为「权限位在」就等于「能读」。
+
+
 ## 1.6.25 — 修「明明能抓，首页却要你去开 Shizuku」
 
 截图里的状态：卡片写着「当前通道 · 自授权 / READ_LOGS 已授给本包，本进程直接读，不需要 Shizuku 常驻」，

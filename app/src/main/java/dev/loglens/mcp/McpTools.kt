@@ -700,12 +700,21 @@ object McpTools {
         }
         val readLogs = if (ShellRunner.readLogsGranted()) "已授予" else "未授予"
         val dump = if (ShellRunner.dumpGranted()) "已授予" else "未授予"
+        val health = runCatching { ShellRunner.healthCheck() }.getOrDefault(ShellRunner.Health.UNKNOWN)
         return buildString {
             append("已清缓存重测通道。\n")
             append("当前走：").append(backend).append('\n')
             append("Shizuku：").append(shizuku).append('\n')
             append("root：").append(root).append('\n')
             append("READ_LOGS：").append(readLogs).append("  ·  DUMP：").append(dump).append('\n')
+            append("自授权健康度：").append(
+                when (health) {
+                    ShellRunner.Health.OK -> "正常"
+                    ShellRunner.Health.DEGRADED -> "权限位在，但真读一次被挡（采集会收不到行）"
+                    ShellRunner.Health.REVOKED -> "以前授过，现已被系统收回"
+                    ShellRunner.Health.UNKNOWN -> "没授过，或没法判断"
+                }
+            ).append('\n')
             append("\nShizuku 能起进程但 READ_LOGS 没授予的话，采集要靠 shizuku 的 shell 身份转发；")
             append("两者都没有就只能启动失败——先看 loglens_status 的 phase，再决定让用户去授权哪一条。")
             if (ShellRunner.logAccessIsPerSession()) {

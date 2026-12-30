@@ -18,11 +18,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import dev.loglens.capture.CaptureController
 import dev.loglens.data.AppRepository
 import dev.loglens.data.LogBuffer
 import dev.loglens.data.Prefs
 import dev.loglens.service.CaptureService
+import dev.loglens.shizuku.ShellRunner
 import dev.loglens.shizuku.ShizukuHelper
 import dev.loglens.ui.AppPickerScreen
 import dev.loglens.ui.DiagScreen
@@ -90,10 +93,15 @@ private fun AppRoot(host: LogApp) {
     // 重启后开关亮着却没有任何预录在跑（ADR 里那条已知缺陷）。
     LaunchedEffect(Unit) {
         val target = selected
+        // 通道只看 Shizuku 是不对的：只有自授权 / root 的机器上，预录开关亮着却永远不启动。
+        // 这里改成问 backend()——它就是采集真正会走的那条路（root → Shizuku → 自授权）。
+        // backend() 里可能要起 su / logcat 探针，放在主线程会把首帧冻住
+        val canCapture = withContext(Dispatchers.IO) {
+            runCatching { ShellRunner.backend() != ShellRunner.Backend.NONE }.getOrDefault(false)
+        }
         if (prefs.preRecord && target != null &&
             CaptureController.state.value is CaptureController.State.Idle &&
-            ShizukuHelper.isBinderAlive() &&
-            runCatching { ShizukuHelper.isPermissionGranted() }.getOrDefault(false)
+            canCapture
         ) {
             CaptureController.startPassive(target)
         }

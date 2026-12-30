@@ -118,6 +118,9 @@ fun HomeScreen(
     // 但首页这张卡一直只认 Shizuku，授了自授权也照旧写「Shizuku 服务」，看着像没认出来。
     var backend by remember { mutableStateOf(ShellRunner.Backend.NONE) }
     var selfGranted by remember { mutableStateOf(false) }
+    // 权限位说 granted、可真读一次被挡住（ROM / 会话没允许）时，要能和「真就绪」区分开，
+    // 否则卡片写着「已就绪」，采集却一行都收不到
+    var selfHealth by remember { mutableStateOf(ShellRunner.Health.UNKNOWN) }
 
     // 高频开关留在首页，改一次立刻写回
     var saveToFile by remember { mutableStateOf(prefs.saveToFile) }
@@ -180,12 +183,23 @@ fun HomeScreen(
                 if (revChanged || granted != lastBackendGranted) {
                     lastChannelKey = binderRev
                     lastBackendGranted = granted
-                    backend = withContext(Dispatchers.IO) {
-                        runCatching { ShellRunner.backend() }.getOrDefault(ShellRunner.Backend.NONE)
+                    val snap = withContext(Dispatchers.IO) {
+                        val b = runCatching { ShellRunner.backend() }
+                            .getOrDefault(ShellRunner.Backend.NONE)
+                        val sg = runCatching { ShellRunner.readLogsGranted() }.getOrDefault(false)
+                        // 只有真走自授权时才深查一次：有 root / Shizuku 时采集不靠它，
+                        // 深查只会白起一个 logcat 探针（Android 13 上还会弹一次系统框）
+                        val h = if (b == ShellRunner.Backend.SELF_GRANT) {
+                            runCatching { ShellRunner.deepCheck() }
+                                .getOrDefault(ShellRunner.Health.UNKNOWN)
+                        } else {
+                            ShellRunner.Health.OK
+                        }
+                        Triple(b, sg, h)
                     }
-                    selfGranted = withContext(Dispatchers.IO) {
-                        runCatching { ShellRunner.readLogsGranted() }.getOrDefault(false)
-                    }
+                    backend = snap.first
+                    selfGranted = snap.second
+                    selfHealth = snap.third
                 }
             }
             // 服务一就绪就弹一次授权，免得多点一步
@@ -217,7 +231,9 @@ fun HomeScreen(
     val preparing = state is CaptureController.State.Preparing
     // 能不能开工看的是「有任意一条通道」，不是「Shizuku 授权成功」：
     // 只认 Shizuku 会让自授权/root 的机器被灰成不可用。
-    val ready = backend != ShellRunner.Backend.NONE
+    // 自授权 DEGRADED（权限位在但读不到）不算就绪：让用户选完应用点开始，只会静默收不到行
+    val ready = backend != ShellRunner.Backend.NONE &&
+        selfHealth != ShellRunner.Health.DEGRADED
     val needManual = alive && !granted && ShizukuHelper.needManualGrant(context)
 
     fun openShizuku() {
@@ -287,9 +303,12 @@ fun HomeScreen(
                 needManualGrant = needManual,
                 // backend 是缓存值，可能还停在授权前那一拍；selfGranted 是探针直读的结果，
                 // 两者取或，避免「刚授完权、卡片已显示就绪、按钮还拦着去开 Shizuku」的空窗
+                // 自授权要「权限位在」且「真读一次没被挡」才算就绪：
+                // 只有权限位时给「开始捕获」，点下去只会静默收不到行
                 localReady = backend == ShellRunner.Backend.ROOT ||
-                    backend == ShellRunner.Backend.SELF_GRANT ||
-                    selfGranted,
+                    (backend == ShellRunner.Backend.SELF_GRANT &&
+                        selfHealth != ShellRunner.Health.DEGRADED) ||
+                    (selfGranted && selfHealth != ShellRunner.Health.DEGRADED),
                 selected = selected,
                 capturing = capturing,
                 preparing = preparing,
@@ -320,6 +339,7 @@ fun HomeScreen(
             needManual = needManual,
             backend = backend,
             selfGranted = selfGranted,
+            selfHealth = selfHealth,
             selected = selected,
             lastCrash = lastCrash,
             state = state,
@@ -350,6 +370,7 @@ private fun HomeContent(
     needManual: Boolean,
     backend: ShellRunner.Backend,
     selfGranted: Boolean,
+    selfHealth: ShellRunner.Health,
     selected: AppRepository.AppItem?,
     lastCrash: String,
     state: CaptureController.State,
@@ -417,7 +438,10 @@ private fun HomeContent(
                                 ShellRunner.Backend.ROOT -> "su 可用，直接以 root 读，连弹窗都不会有"
                                 ShellRunner.Backend.SHIZUKU ->
                                     if (granted) "就绪，shell 身份可用" else "已连上，还没拿到 shell 身份"
-                                ShellRunner.Backend.SELF_GRANT -> "READ_LOGS 已授给本包，本进程直接读，不需要 Shizuku 常驻"
+                                ShellRunner.Backend.SELF_GRANT ->
+                                    if (selfHealth == ShellRunner.Health.DEGRADED)
+                                        "权限位记着 granted，但真读一次被系统挡住了——现在采不到日志"
+                                    else "READ_LOGS 已授给本包，本进程直接读，不需要 Shizuku 常驻"
                                 ShellRunner.Backend.NONE -> when {
                                     !installed -> "没装 Shizuku。装一个并用无线调试启动服务，才读得到别的应用日志"
                                     !alive -> "Shizuku 已装，但服务没在运行"
@@ -431,12 +455,16 @@ private fun HomeContent(
                     Spacer(Modifier.width(8.dp))
                     StatusChip(
                         label = when (backend) {
-                            ShellRunner.Backend.ROOT, ShellRunner.Backend.SELF_GRANT -> "已就绪"
+                            ShellRunner.Backend.ROOT -> "已就绪"
+                            ShellRunner.Backend.SELF_GRANT ->
+                                if (selfHealth == ShellRunner.Health.DEGRADED) "读不到" else "已就绪"
                             ShellRunner.Backend.SHIZUKU -> if (granted) "已就绪" else "未授权"
                             ShellRunner.Backend.NONE -> if (!installed) "未安装" else if (!alive) "未启动" else "未授权"
                         },
                         color = when (backend) {
-                            ShellRunner.Backend.ROOT, ShellRunner.Backend.SELF_GRANT -> palette.info
+                            ShellRunner.Backend.ROOT -> palette.info
+                            ShellRunner.Backend.SELF_GRANT ->
+                                if (selfHealth == ShellRunner.Health.DEGRADED) palette.error else palette.info
                             ShellRunner.Backend.SHIZUKU -> if (granted) palette.info else palette.error
                             ShellRunner.Backend.NONE -> palette.error
                         }
@@ -503,7 +531,11 @@ private fun HomeContent(
                     Spacer(Modifier.height(2.dp))
                     if (selected == null) {
                         Text(
-                            text = if (ready) "按 uid 过滤，覆盖该应用的全部进程" else "先完成授权再选",
+                            text = when {
+                                ready -> "按 uid 过滤，覆盖该应用的全部进程"
+                                selfHealth == ShellRunner.Health.DEGRADED -> "权限位在但读不到日志，先去设置页修通道"
+                                else -> "先完成授权再选"
+                            },
                             style = AppType.bodySmall,
                             color = colors.onSurfaceSecondary,
                             maxLines = 1
@@ -603,9 +635,7 @@ private fun HomeContent(
 
         // ── 3. 常用采集设置 ────────────────────────────────────
         Card(
-            modifier = Modifier
-                .fillMaxWidth()
-                .alpha(if (ready) 1f else 0.55f),
+            modifier = Modifier.fillMaxWidth(), // 这一卡里含设置入口，不再按通道状态变灰
             shape = RoundedCornerShape(16.dp),
             colors = CardDefaults.cardColors(containerColor = colors.surfaceVariant)
         ) {
@@ -646,7 +676,9 @@ private fun HomeContent(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(12.dp))
-                        .clickable(enabled = ready) { onOpenSettings() }
+                        // 这里是唯一能修通道的入口，不跟 ready 绑定——
+                        // 读不到日志时正好最需要进这一页，灰掉等于把人关在门外
+                        .clickable(enabled = !capturing) { onOpenSettings() }
                         .padding(vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {

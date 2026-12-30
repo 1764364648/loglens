@@ -85,6 +85,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.loglens.capture.CaptureController
+import dev.loglens.data.UiPresence
 import dev.loglens.shizuku.ShellRunner
 import dev.loglens.data.AiConfig
 import dev.loglens.data.CrashArchive
@@ -714,8 +715,12 @@ internal fun PermissionBanner() {
 
     LaunchedEffect(Unit) {
         while (true) {
-            health = withContext(Dispatchers.IO) {
-                runCatching { ShellRunner.healthCheck() }.getOrDefault(ShellRunner.Health.UNKNOWN)
+            // 只在页面可见、且没熄屏时才查。healthCheck 在 root / Shizuku 在位时会 pingBinder，
+            // 20 秒一次的 IPC 在熄屏后纯属白耗——用户不在看，提醒了也没人读。
+            if (UiPresence.visible() && !UiPresence.quiet(context)) {
+                health = withContext(Dispatchers.IO) {
+                    runCatching { ShellRunner.healthCheck() }.getOrDefault(ShellRunner.Health.UNKNOWN)
+                }
             }
             delay(20_000)
         }

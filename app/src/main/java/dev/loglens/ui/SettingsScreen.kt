@@ -516,35 +516,69 @@ fun SettingsScreen(
                     var shellTick by remember { mutableStateOf(0) }
                     var symTick by remember { mutableStateOf(0) }
                     var granting by remember { mutableStateOf(false) }
-                    val scope = rememberCoroutineScope()
-                    val backend = remember(shellTick) { ShellRunner.backend() }
-                    var selfGranted by remember { mutableStateOf(ShellRunner.selfGrantEver()) }
                     var lastGrant by remember { mutableStateOf<String?>(null) }
+                    val scope = rememberCoroutineScope()
 
-                    // 进这一页就自动把 READ_LOGS + DUMP 授到本包，不用用户去点。
-                    // 自授权的意义是「以后不靠 Shizuku 活着」，做成手动按钮等于没人会做这件事。
-                    LaunchedEffect(Unit) {
-                        if (ShellRunner.rootAvailable() || selfGranted) return@LaunchedEffect
-                        if (!ShellRunner.shizukuReady() && !ShellRunner.hasSelfReadLogs()) return@LaunchedEffect
-                        granting = true
-                        val report = withContext(Dispatchers.IO) {
-                            ShellRunner.selfGrantReadLogs(context.packageName)
+                    // 这一屏的每个判定都要起进程（su -c id / logcat -d / dumpsys lastanr / su -v），
+                    // 以前直接写在 composable 里，等于在主线程上同步等它们——首帧能冻好几秒。
+                    // 现在统一扔进 IO，算完再落 state。
+                    var backend by remember { mutableStateOf(ShellRunner.Backend.NONE) }
+                    var readLogsOn by remember { mutableStateOf(false) }
+                    var dumpOn by remember { mutableStateOf(false) }
+                    var selfHealth by remember { mutableStateOf(ShellRunner.Health.UNKNOWN) }
+                    var rootHintText by remember { mutableStateOf("") }
+                    var rootFlavorText by remember { mutableStateOf<String?>(null) }
+                    var probed by remember { mutableStateOf(false) }
+                    var autoTried by remember { mutableStateOf(false) }
+
+                    LaunchedEffect(shellTick) {
+                        val snap = withContext(Dispatchers.IO) {
+                            ChannelSnapshot(
+                                backend = runCatching { ShellRunner.backend() }
+                                    .getOrDefault(ShellRunner.Backend.NONE),
+                                readLogs = runCatching { ShellRunner.readLogsGranted() }.getOrDefault(false),
+                                dump = runCatching { ShellRunner.hasSelfDump() }.getOrDefault(false),
+                                // deepCheck 才会真读一次 logcat：权限位在、但 ROM / 会话把它挡住时判 DEGRADED。
+                                // 只在进这一页 / 点重新检测时跑，不挂轮询。
+                                health = runCatching { ShellRunner.deepCheck() }
+                                    .getOrDefault(ShellRunner.Health.UNKNOWN),
+                                rootHint = runCatching { ShellRunner.rootHint() }.getOrDefault(""),
+                                rootFlavor = runCatching { ShellRunner.rootFlavor() }.getOrNull()
+                            )
                         }
-                        granting = false
-                        selfGranted = report.ok
-                        shellTick++
-                        lastGrant = if (report.ok) "已自授权：之后不再依赖 Shizuku 活着"
-                        else "自动自授权没成功：${report.detail}"
+                        backend = snap.backend
+                        readLogsOn = snap.readLogs
+                        dumpOn = snap.dump
+                        selfHealth = snap.health
+                        rootHintText = snap.rootHint
+                        rootFlavorText = snap.rootFlavor
+                        probed = true
+
+                        // 自动自授权：只有 Shizuku 在位、且 READ_LOGS 还没落到本包时才做。
+                        // 判断用「当前权限位」而不是「曾经授过」—— 权限被系统收回后，ever 仍是 true，
+                        // 用它当门禁就会永远不重授，页面上还写着「已自授权」。
+                        if (!autoTried && snap.backend == ShellRunner.Backend.SHIZUKU && !snap.readLogs) {
+                            autoTried = true
+                            granting = true
+                            val report = withContext(Dispatchers.IO) {
+                                ShellRunner.selfGrantReadLogs(context.packageName)
+                            }
+                            granting = false
+                            lastGrant = if (report.ok) "已自授权：之后不再依赖 Shizuku 活着"
+                            else "自动自授权没成功：${report.detail}"
+                            if (report.ok) shellTick++
+                        }
                     }
 
                     Text(
                         text = "当前通道：" + when (backend) {
-                            ShellRunner.Backend.ROOT -> ShellRunner.rootFlavor()?.let { "root（$it）" } ?: "root"
+                            ShellRunner.Backend.ROOT ->
+                                rootFlavorText?.let { "root（$it）" } ?: "root"
                             ShellRunner.Backend.SELF_GRANT ->
                                 if (ShellRunner.logAccessIsPerSession()) "自授权 READ_LOGS（每次启动需点一次允许）"
                                 else "自授权 READ_LOGS"
                             ShellRunner.Backend.SHIZUKU -> "Shizuku"
-                            ShellRunner.Backend.NONE -> "未授权"
+                            ShellRunner.Backend.NONE -> if (!probed) "正在检测…" else "未授权"
                         },
                         style = AppType.bodyMedium
                     )
@@ -553,21 +587,30 @@ fun SettingsScreen(
                         text = when (backend) {
                             ShellRunner.Backend.ROOT ->
                                 "root 在位：logcat 直接在本进程里跑，不依赖 Shizuku 存活。"
-                            ShellRunner.Backend.SELF_GRANT -> (
-                                if (ShellRunner.hasSelfDump())
-                                    "READ_LOGS 与 DUMP 都在本包里：不用开着 Shizuku 也能采集和诊断。"
-                                else
-                                    "READ_LOGS 已在本包里（采集不用 Shizuku），DUMP 还没授予，诊断页与资源分析仍走 Shizuku。"
-                                ) + (if (ShellRunner.logAccessIsPerSession())
-                                "注意：Android 13 起系统要求每次会话在弹窗里点一次「允许访问一次」才放行全部日志，这是系统限制，App 绕不过；想免弹窗只能开 root 或用 Shizuku。"
-                            else "")
+                            ShellRunner.Backend.SELF_GRANT -> buildString {
+                                append(
+                                    if (readLogsOn && dumpOn)
+                                        "READ_LOGS 与 DUMP 都在本包里：不用开着 Shizuku 也能采集和诊断。"
+                                    else if (readLogsOn)
+                                        "READ_LOGS 已在本包里（采集不用 Shizuku），DUMP 还没授予，诊断页与资源分析仍走 Shizuku。"
+                                    else
+                                        "权限位记着 grant，可真读一次被挡住了——采集现在拿不到日志。点下面「重试授权」或改用 Shizuku / root。"
+                                )
+                                if (ShellRunner.logAccessIsPerSession()) {
+                                    append(
+                                        "注意：Android 13 起系统要求每次会话在弹窗里点一次「允许访问一次」才放行全部日志，" +
+                                            "这是系统限制，App 绕不过；想免弹窗只能开 root 或用 Shizuku。"
+                                    )
+                                }
+                            }
                             ShellRunner.Backend.SHIZUKU ->
-                                if (selfGranted)
+                                if (readLogsOn)
                                     "Shizuku 在位，READ_LOGS 也已授到本包：Shizuku 被杀掉后采集还能继续，只有诊断页要用它。"
                                 else
                                     "现在只靠 Shizuku：它被系统杀掉或手机重启后采集会断流，得重新激活一次无线调试。"
                             ShellRunner.Backend.NONE ->
-                                "还没有可用通道。先在首页把 Shizuku 启动并授权，这一页会自动把 READ_LOGS 授到本包，不用你点。"
+                                if (!probed) "正在检测通道…"
+                                else "还没有可用通道。先在首页把 Shizuku 启动并授权，这一页会自动把 READ_LOGS 授到本包，不用你点。"
                         },
                         style = AppType.bodySmall,
                         color = colors.onSurfaceSecondary
@@ -583,15 +626,21 @@ fun SettingsScreen(
                         Text(
                             text = when {
                                 granting -> "正在自授权…"
-                                selfGranted -> "已自授权 READ_LOGS + DUMP"
+                                readLogsOn && dumpOn -> "已自授权 READ_LOGS + DUMP"
+                                readLogsOn -> "已自授权 READ_LOGS；DUMP 未授予（诊断仍要 Shizuku）"
+                                dumpOn -> "只授到 DUMP，READ_LOGS 还没到手"
+                                selfHealth == ShellRunner.Health.DEGRADED ->
+                                    "权限位在，但真读一次被挡住 —— 等于没授"
+                                selfHealth == ShellRunner.Health.REVOKED ->
+                                    "以前授过，现在被系统收回了"
                                 else -> "还没自授权：采集暂时要靠 Shizuku 活着"
                             },
                             style = AppType.labelSmall,
-                            color = if (selfGranted) colors.onSurface else colors.onSurfaceSecondary,
+                            color = if (readLogsOn) colors.onSurface else colors.onSurfaceSecondary,
                             modifier = Modifier.fillMaxWidth()
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            if (!selfGranted) {
+                            if (!readLogsOn && !granting) {
                                 TextButton(
                                     onClick = {
                                         if (granting) return@TextButton
@@ -601,11 +650,10 @@ fun SettingsScreen(
                                                 ShellRunner.selfGrantReadLogs(context.packageName)
                                             }
                                             granting = false
-                                            selfGranted = report.ok
-                                            shellTick++
                                             lastGrant = if (report.ok) "已自授权：之后不再依赖 Shizuku 活着"
                                             else "没成功：${report.detail}"
                                             Toast.makeText(context, lastGrant, Toast.LENGTH_LONG).show()
+                                            shellTick++
                                         }
                                     },
                                     enabled = !granting
@@ -626,7 +674,7 @@ fun SettingsScreen(
                         }
                     }
                     if (backend == ShellRunner.Backend.NONE) {
-                        val hint = remember(shellTick) { ShellRunner.rootHint() }
+                        val hint = rootHintText
                         if (hint.isNotBlank()) {
                             Text(
                                 text = hint,
@@ -980,3 +1028,18 @@ private fun PrivacyLine(title: String, body: String) {
         )
     }
 }
+
+/**
+ * 一次探测拿到的通道快照。
+ *
+ * 这些值以前是在 composable 里逐个现算的，等于把 su / logcat / dumpsys 的等待直接摊在主线程上。
+ * 收成一个不可变快照之后，IO 线程算一次、UI 只读结果，也顺带保证了同一屏上的几个数字来自同一时刻。
+ */
+private data class ChannelSnapshot(
+    val backend: ShellRunner.Backend,
+    val readLogs: Boolean,
+    val dump: Boolean,
+    val health: ShellRunner.Health,
+    val rootHint: String,
+    val rootFlavor: String?
+)
