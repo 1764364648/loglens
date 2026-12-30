@@ -105,6 +105,38 @@ class LogSegmentTest {
     }
 
     @Test
+    fun `磁盘历史行用 H 前缀且不参与回跳`() {
+        val seg = PreparedSegment(
+            lines = listOf("L1 | >> FATAL EXCEPTION: main"),
+            text = "L1 | >> FATAL EXCEPTION: main",
+            rawChars = 32,
+            redacted = true,
+            ids = listOf(5L)
+        )
+        val hist = LogEntry(
+            id = -1, time = "2026-12-30 12:59:59.900", pid = 17141, tid = 1,
+            level = LogLevel.WARN, tag = "ActivityManager", message = "low memory"
+        )
+        val merged = seg.withHistory(listOf(hist))
+
+        assertEquals(2, merged.lines.size)
+        assertEquals(1, merged.historyLines)
+        // H 前缀和正文 L 分开编号，引 L1 时不会指到历史行
+        assertTrue(merged.lines[0].startsWith("H1 | "))
+        assertTrue(merged.lines[1].startsWith("L1 | "))
+        // 历史行在内存列表里不存在，id 填 -1，点结论跳不过去也不该跳错
+        assertEquals(-1L, merged.ids[0])
+        assertEquals(5L, merged.ids[1])
+        assertTrue(merged.text.contains("low memory"))
+    }
+
+    @Test
+    fun `没有历史行时不改变片段`() {
+        val seg = PreparedSegment(listOf("L1 | x"), "L1 | x", 5, true, listOf(1L))
+        assertEquals(seg, seg.withHistory(emptyList()))
+    }
+
+    @Test
     fun `池里找不到崩溃头时保持原样不瞎补`() {
         fun t(n: Long) = "2026-11-28 10:00:00.00$n"
         val view = listOf(

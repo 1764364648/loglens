@@ -34,6 +34,7 @@ import dev.loglens.data.AiAnalyzer
 import dev.loglens.data.AiConfig
 import dev.loglens.data.CrashEpisode
 import dev.loglens.data.LogEntry
+import dev.loglens.data.LogHistory
 import dev.loglens.data.LogSegment
 import dev.loglens.data.Symbolizer
 import dev.loglens.ui.mx.Button
@@ -45,7 +46,9 @@ import dev.loglens.ui.mx.OutlinedTextField
 import dev.loglens.ui.mx.Switch
 import dev.loglens.ui.mx.Text
 import dev.loglens.ui.mx.TextButton
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * AI 设置（BYOK）。
@@ -337,12 +340,35 @@ fun AiAnalyzeDialog(
         }
     }
     val ids: Set<Long> = if (auto != null && auto.ids.isNotEmpty()) auto.ids else picked
-    val segment = remember(redactOn, dedupe, ids, episodes, contextPool) {
+    val baseSegment = remember(redactOn, dedupe, ids, episodes, contextPool) {
         when {
             episodes.size == 1 -> LogSegment.buildEpisode(lines, episodes[0], redactOn, dedupe, contextPool)
             episodes.size > 1 -> LogSegment.buildEpisodes(lines, episodes, redactOn, dedupe, 5, contextPool)
             else -> LogSegment.build(lines, ids, 0, redactOn, dedupe)
         }
+    }
+
+    // 崩溃头刚好在片段第一行 → 内存里已经没有前因了（筛过视图、或者崩溃早已滚出窗口）。
+    // 每行都落了盘，去磁盘按「更早时刻 + 同 pid」回读，这是环形缓冲唯一的兜底。
+    val needsHistory = episodes.size == 1 && baseSegment.lines.firstOrNull()?.contains(">>") == true
+    var history by remember(baseSegment) { mutableStateOf(LogHistory.Tail(emptyList(), 0)) }
+    LaunchedEffect(needsHistory, baseSegment) {
+        if (!needsHistory) {
+            history = LogHistory.Tail(emptyList(), 0)
+            return@LaunchedEffect
+        }
+        val ep = episodes.first()
+        history = withContext(Dispatchers.IO) {
+            val root = appContext.getExternalFilesDir(null)
+            if (root == null) {
+                LogHistory.Tail(emptyList(), 0)
+            } else {
+                LogHistory.before(java.io.File(root, "capture"), ep.time, ep.pid, 15)
+            }
+        }
+    }
+    val segment = remember(baseSegment, history) {
+        if (history.lines.isEmpty()) baseSegment else baseSegment.withHistory(history.lines)
     }
     var busy by remember { mutableStateOf(false) }
     var answer by remember { mutableStateOf<String?>(null) }
@@ -412,6 +438,22 @@ fun AiAnalyzeDialog(
                     fontSize = 11.sp,
                     lineHeight = 16.sp,
                     color = colors.onSurfaceVariant
+                )
+            }
+            // 补没补上都要说清楚：补到就说补了几行、最早到哪；补不到就直说没有，
+            // 不能让用户以为「带全了」。
+            if (needsHistory) {
+                Text(
+                    if (history.lines.isEmpty()) {
+                        "崩溃前因已不在内存窗口，磁盘日志里也没找到更早的同进程记录" +
+                            "（磁盘只保留最近几份，最早的可能已被滚动删除）"
+                    } else {
+                        "崩溃前因已不在内存窗口，已从磁盘日志回读 ${history.lines.size} 行" +
+                            "（H 前缀，最早到 ${history.earliest}）"
+                    },
+                    fontSize = 11.sp,
+                    lineHeight = 16.sp,
+                    color = if (history.lines.isEmpty()) colors.error else colors.primary
                 )
             }
             if (episodes.size == 1) {

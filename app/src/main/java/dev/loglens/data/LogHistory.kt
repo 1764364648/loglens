@@ -1,0 +1,125 @@
+package dev.loglens.data
+
+import java.io.File
+import java.io.RandomAccessFile
+
+/**
+ * 从磁盘日志里回读「某时刻之前、某进程的最近若干行」。
+ *
+ * 为什么需要：内存环形缓冲只有几千行，崩溃前因（那几条 W/I 级的前兆）很容易被挤出去。
+ * 但落盘是逐行无差别写的（熄屏 / 后台也照落），所以磁盘才是唯一能兜底的地方。
+ *
+ * 边界要诚实：磁盘本身也是滚动删除的（默认 3 份 × 32MB），日志量特别大时
+ * 磁盘同样只覆盖最近一段时间。所以这里返回的是「能追到的最早时刻」，
+ * 追不到就是空，绝不用别的东西凑数。
+ */
+object LogHistory {
+
+    data class Tail(
+        /** 正序（旧→新）的前因行 */
+        val lines: List<LogEntry>,
+        /** 实际扫了几个分片，0 表示没找到文件 */
+        val files: Int,
+        /** 磁盘里能追到的最早一行时间；空表示没读到任何匹配 */
+        val earliest: String = ""
+    )
+
+    /**
+     * 落盘格式（见 `FileLogWriter.enqueue`）：
+     * `2026-12-30 13:11:02.345  17141  17152  E AndroidRuntime: FATAL EXCEPTION: main`
+     * 续行是四个空格加正文，没有时间/pid。
+     */
+    private val LINE = Regex(
+        """^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3})\s+(\d+)\s+(\d+)\s+(\S)\s+([^:]+):[ ]?(.*)$"""
+    )
+
+    /**
+     * @param beforeTime 只要比这个时刻更早的行（崩溃头那一行本身已经在片段里了）
+     * @param pid        只取同一个进程；<=0 时不做进程过滤
+     * @param limit      最多取几行
+     * @param maxBytes   每个分片最多读尾部这么多字节，避免把 32MB 整份读进内存
+     */
+    fun before(
+        dir: File,
+        beforeTime: String,
+        pid: Int,
+        limit: Int = 15,
+        maxBytes: Long = 1_500_000L
+    ): Tail {
+        if (beforeTime.isBlank() || limit <= 0) return Tail(emptyList(), 0)
+
+        val files = runCatching {
+            dir.listFiles { f -> f.isFile && f.name.endsWith(".log") }
+                ?.sortedByDescending { it.lastModified() }
+                ?: emptyList()
+        }.getOrDefault(emptyList())
+        if (files.isEmpty()) return Tail(emptyList(), 0)
+
+        val out = ArrayList<LogEntry>()   // 倒序收集，最后反转
+        var earliest = ""
+        var scanned = 0
+
+        for (f in files) {
+            scanned++
+            // 从尾往头扫：越靠后越新，凑够就能停，不必读更旧的分片
+            val rows = readTail(f, maxBytes) ?: continue
+            // 续行先攒着，遇到它上面那条头行时一起并进去（倒序扫，所以是「上面」）
+            val pendingCont = ArrayList<String>()
+            for (i in rows.indices.reversed()) {
+                val raw = rows[i]
+                if (raw.isBlank()) continue
+                if (raw.startsWith("    ")) {
+                    pendingCont.add(raw.trim())
+                    continue
+                }
+                val m = LINE.find(raw) ?: continue
+                val time = m.groupValues[1]
+                val msg = m.groupValues[6]
+                val cont = if (pendingCont.isEmpty()) {
+                    ""
+                } else {
+                    pendingCont.asReversed().joinToString("\n")
+                }
+                pendingCont.clear()
+
+                if (time >= beforeTime) continue          // 只要更早的
+                // 倒序扫：越往后遇到的越早，直接覆盖，循环结束时留下的就是最早一行
+                earliest = time
+                val p = m.groupValues[2].toIntOrNull() ?: continue
+                if (pid > 0 && p != pid) continue
+
+                out.add(
+                    LogEntry(
+                        id = -1L,                          // 磁盘行不在内存列表里，没有可回跳的 id
+                        time = time,
+                        pid = p,
+                        tid = m.groupValues[3].toIntOrNull() ?: 0,
+                        level = LogLevel.fromChar(m.groupValues[4].first()),
+                        tag = m.groupValues[5].trim(),
+                        message = if (cont.isEmpty()) msg else "$msg\n$cont"
+                    )
+                )
+                if (out.size >= limit) break
+            }
+            if (out.size >= limit) break
+        }
+
+        out.reverse()
+        return Tail(out, scanned, earliest)
+    }
+
+    /** 读文件尾部最多 [maxBytes] 字节，按行切开。从中间切进去的第一行是残行，丢掉。 */
+    private fun readTail(f: File, maxBytes: Long): List<String>? = runCatching {
+        RandomAccessFile(f, "r").use { raf ->
+            val len = raf.length()
+            if (len <= 0L) return@use null
+            val start = (len - maxBytes).coerceAtLeast(0L)
+            raf.seek(start)
+            val buf = ByteArray((len - start).toInt())
+            raf.readFully(buf)
+            var s = String(buf, Charsets.UTF_8)
+            if (start > 0L) s = s.substringAfter('\n', "")
+            s.split('\n')
+        }
+    }.getOrNull()
+}

@@ -26,10 +26,39 @@ data class PreparedSegment(
      * 不给标记，模型得自己在几十行里找入口，容易抓错行；给了标记它才知道
      * 「症状是从这一行开始被记录的」，也才理解得了「这一行不等于根因」。
      */
-    val crashHeads: Int = 0
+    val crashHeads: Int = 0,
+    /** 来自磁盘回读的更早历史行数（H 前缀），0 表示整个片段都在内存窗口内 */
+    val historyLines: Int = 0
 ) {
     /** 粗估：中英混排按 3 字符 ≈ 1 token，只用于给用户一个量级 */
     val estTokens: Int get() = text.length / 3 + 1
+
+    /**
+     * 把磁盘回读的前因插到片段最前面。
+     *
+     * 编号用 `H` 前缀，和正文的 `L` 分开：混在一套编号里，模型引「（L5）」时
+     * 可能指的是插进来的历史行而不是正文第 5 行，用户对着看就对不上。
+     * 这些行的 id 填 -1——它们在当前内存列表里不存在，点结论也跳不过去。
+     */
+    fun withHistory(entries: List<LogEntry>): PreparedSegment {
+        if (entries.isEmpty()) return this
+        val rows = entries.mapIndexed { i, e -> "H${i + 1} | " + fmtRow(e) }
+        val merged = rows + lines
+        return copy(
+            lines = merged,
+            text = Symbolizer.symbolize(merged.joinToString("\n")),
+            rawChars = merged.sumOf { it.length },
+            ids = List(rows.size) { -1L } + ids,
+            historyLines = rows.size
+        )
+    }
+
+    private fun fmtRow(e: LogEntry): String = buildString {
+        if (e.time.isNotEmpty()) append(e.time).append(' ')
+        append(e.level.letter).append('/').append(e.tag)
+        if (e.pid > 0) append('(').append(e.pid).append(')')
+        append(": ").append(e.message)
+    }
 }
 
 object LogSegment {

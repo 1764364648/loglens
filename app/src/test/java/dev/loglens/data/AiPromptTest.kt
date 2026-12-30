@@ -20,7 +20,8 @@ class AiPromptTest {
         redacted: Boolean = true,
         collapsed: Int = 0,
         crashKinds: Int = 0,
-        crashHeads: Int = 0
+        crashHeads: Int = 0,
+        historyLines: Int = 0
     ) = PreparedSegment(
         lines = lines,
         text = lines.joinToString("\n"),
@@ -29,7 +30,8 @@ class AiPromptTest {
         ids = lines.indices.map { it.toLong() },
         collapsedLines = collapsed,
         crashKinds = crashKinds,
-        crashHeads = crashHeads
+        crashHeads = crashHeads,
+        historyLines = historyLines
     )
 
     @Test
@@ -203,6 +205,24 @@ class AiPromptTest {
         )
         assertTrue(p.contains("Android 13（SDK 33）"))
         assertFalse(p.contains("崩溃类型"))
+    }
+
+    @Test
+    fun `userPrompt 说明 H 前缀来自磁盘回读`() {
+        val p = AiAnalyzer.userPrompt(
+            seg(listOf("H1 | low memory", "L1 | >> FATAL"), crashKinds = 1, historyLines = 1),
+            ""
+        )
+        assertTrue(p.contains("H 前缀的 1 行"))
+        assertTrue(p.contains("磁盘日志回读"))
+        // 没有历史行时不出现这句
+        val none = AiAnalyzer.userPrompt(seg(listOf("L1 | >> FATAL")), "")
+        assertFalse(none.contains("的 0 行"))
+    }
+
+    @Test
+    fun `system 允许引用历史行`() {
+        assertTrue(AiAnalyzer.SYSTEM.contains("（H3）原文"))
     }
 
     @Test
