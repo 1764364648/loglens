@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -64,7 +65,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** 追问上限：片段已占住大半上下文，再叠多轮只会更贵更散 */
+/**
+ * 追问上限。通用的对话产品（ChatGPT、Claude）不限轮次，它们限制的是用量和上下文窗口；
+ * 挂在某个任务结果下面的「追问」组件则普遍有预算——每轮都要重带上下文，成本随轮次线性涨。
+ * 我们片段只发一次 + 前缀缓存，所以每轮其实很便宜，3 轮是给这段分析划个边界，不是省钱的硬墙。
+ */
 private const val MAX_ROUNDS = 3
 
 /**
@@ -616,12 +621,23 @@ fun AiAnalyzeDialog(
                     }
                 }
                 if (round >= MAX_ROUNDS) {
+                    // 到上限不等于把人的路堵死：业界做法是「提问停止，但给出明确出口」。
+                    // 这里给的是一个就地出口——同一段日志重开一轮独立分析，不用关弹窗再去找。
                     Text(
-                        "已追问 $MAX_ROUNDS 轮。再往上挂上下文只会更贵更散，重开弹窗重新分析更省。",
+                        "已追问 $MAX_ROUNDS 轮，这段对话的上下文已经够长了，再往上挂每轮都会重算一遍。" +
+                            "接着分析同一段日志，重开一轮更省。",
                         fontSize = 11.sp,
                         lineHeight = 16.sp,
                         color = colors.onSurfaceVariant
                     )
+                    Spacer(Modifier.height(6.dp))
+                    OutlinedButton(
+                        onClick = { runSend("") },
+                        enabled = !busy,
+                        modifier = Modifier.heightIn(min = 32.dp)
+                    ) {
+                        Text("重开一轮（同一段日志）", fontSize = 12.sp)
+                    }
                 }
             }
 
