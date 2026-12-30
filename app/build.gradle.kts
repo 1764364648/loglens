@@ -21,8 +21,8 @@ android {
         applicationId = "dev.loglens"
         minSdk = 26
         targetSdk = 36
-        versionCode = 51
-        versionName = "1.6.10"
+        versionCode = 52
+        versionName = "1.6.11"
         vectorDrawables { useSupportLibrary = true }
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64") }
     }

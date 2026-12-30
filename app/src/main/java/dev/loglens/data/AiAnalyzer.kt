@@ -29,6 +29,15 @@ object AiAnalyzer {
     }
 
     /**
+     * 一轮已经发生过的对话。
+     *
+     * 追问时把上一轮的「问」和「答」按原样带回去，模型才知道用户在接着说什么；
+     * 片段本身只发一次（首轮的 user 消息里已经包含），追问只追加问题，
+     * 否则每问一句都要把几十行日志重发一遍，token 成倍涨还容易把重点冲淡。
+     */
+    data class Turn(val role: String, val content: String)
+
+    /**
      * 日志之外、但排查崩溃必须知道的运行环境。
      *
      * 这些信息 logcat 里通常没有：一个 `NullPointerException` 在 Android 12 和 14 上、
@@ -70,7 +79,9 @@ object AiAnalyzer {
         cfg: AiConfig,
         segment: PreparedSegment,
         question: String,
-        env: AnalyzeEnv = AnalyzeEnv()
+        env: AnalyzeEnv = AnalyzeEnv(),
+        /** 追问时把之前几轮带上；为空就是首轮 */
+        prior: List<Turn> = emptyList()
     ): Outcome = withContext(Dispatchers.IO) {
         val key = cfg.apiKey() ?: return@withContext Outcome.Fail("还没填 API Key")
         if (segment.text.isBlank()) return@withContext Outcome.Fail("没有可发送的日志")
@@ -83,9 +94,11 @@ object AiAnalyzer {
             put("temperature", 0.2)
             put("max_tokens", MAX_TOKENS)
             put(
-                "messages", JSONArray().apply {
-                    put(JSONObject().put("role", "system").put("content", SYSTEM))
-                    put(JSONObject().put("role", "user").put("content", userPrompt(segment, question, env)))
+                "messages",
+                JSONArray().apply {
+                    buildMessages(segment, question, env, prior).forEach {
+                        put(JSONObject().put("role", it.role).put("content", it.content))
+                    }
                 }
             )
         }
@@ -241,5 +254,28 @@ object AiAnalyzer {
             if (hint.isNotEmpty()) append("（").append(hint).append("）")
             if (msg.isNotBlank()) append("：").append(msg.take(200))
         }
+    }
+}
+
+/**
+ * 组 messages。
+ *
+ * 抽出来是为了能单测：追问最容易错的地方就是「片段被重发一遍」——
+ * 那会让 token 翻倍，还会把模型注意力从追问本身拽回日志。
+ */
+internal fun buildMessages(
+    segment: PreparedSegment,
+    question: String,
+    env: AiAnalyzer.AnalyzeEnv,
+    prior: List<AiAnalyzer.Turn>
+): List<AiAnalyzer.Turn> = buildList {
+    add(AiAnalyzer.Turn("system", AiAnalyzer.SYSTEM))
+    if (prior.isEmpty()) {
+        add(AiAnalyzer.Turn("user", AiAnalyzer.userPrompt(segment, question, env)))
+    } else {
+        // 首轮保持原样（片段 + 环境 + 空问题），后面按原顺序接上，最后是这次的追问
+        add(AiAnalyzer.Turn("user", AiAnalyzer.userPrompt(segment, "", env)))
+        addAll(prior)
+        add(AiAnalyzer.Turn("user", question))
     }
 }

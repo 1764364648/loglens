@@ -1,5 +1,6 @@
 package dev.loglens.ui
 
+
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -58,6 +59,9 @@ import dev.loglens.ui.mx.TextButton
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+/** 追问上限：片段已占住大半上下文，再叠多轮只会更贵更散 */
+private const val MAX_ROUNDS = 3
 
 /**
  * AI 设置（BYOK）。
@@ -395,23 +399,43 @@ fun AiAnalyzeDialog(
     val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
 
-    val send: () -> Unit = {
+    // 追问：片段只发一次，后面只追加「上一轮结论 + 新问题」，最多 MAX_ROUNDS 轮
+    var turns by remember { mutableStateOf<List<AiAnalyzer.Turn>>(emptyList()) }
+    var followUp by remember { mutableStateOf("") }
+    var askOpen by remember { mutableStateOf(false) }
+    val round = turns.count { it.role == "assistant" }
+
+    /**
+     * @param q 空 = 首轮（片段 + 环境 + 原问题），非空 = 追问（片段不重发，只把那句话接上）
+     */
+    val runSend: (String) -> Unit = { q ->
         if (!busy) {
+            val prior = if (q.isBlank()) emptyList() else turns
+            if (q.isBlank()) answer = null
             busy = true
             error = null
-            answer = null
             stopped = false
             copied = false
             jumpFailed = false
             sendJob = scope.launch {
-                when (val r = AiAnalyzer.analyze(cfg, segment, "", env)) {
-                    is AiAnalyzer.Outcome.Ok -> answer = r.answer
+                when (val r = AiAnalyzer.analyze(cfg, segment, q, env, prior)) {
+                    is AiAnalyzer.Outcome.Ok -> {
+                        answer = r.answer
+                        turns = if (q.isBlank()) {
+                            listOf(AiAnalyzer.Turn("assistant", r.answer))
+                        } else {
+                            turns + AiAnalyzer.Turn("user", q) + AiAnalyzer.Turn("assistant", r.answer)
+                        }
+                        followUp = ""
+                        askOpen = false
+                    }
                     is AiAnalyzer.Outcome.Fail -> error = r.message
                 }
                 busy = false
             }
         }
     }
+    val send: () -> Unit = { runSend("") }
 
     /**
      * 停止 = 不再等结果。
@@ -487,6 +511,9 @@ fun AiAnalyzeDialog(
                         answer = null
                         error = null
                         stopped = false
+                        turns = emptyList()
+                        askOpen = false
+                        followUp = ""
                         send()
                     }) { Text("重跑") }
                 }
@@ -524,6 +551,46 @@ fun AiAnalyzeDialog(
                             color = colors.error
                         )
                     }
+                }
+
+                // 追问：带着同一段日志和上一轮结论继续问，片段不重发。
+                // 不做成自由聊天——片段本身几十行，再叠多轮历史模型会跑偏，token 也翻倍。
+                if (round < MAX_ROUNDS) {
+                    if (!askOpen) {
+                        TextButton(
+                            onClick = { askOpen = true },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("继续追问（同一段日志 · 第 ${round + 1} 轮，最多 $MAX_ROUNDS 轮）")
+                        }
+                    } else {
+                        OutlinedTextField(
+                            value = followUp,
+                            onValueChange = { followUp = it },
+                            label = { Text("接着问，比如「哪一行该改」") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            OutlinedCancelButton(
+                                onClick = { askOpen = false; followUp = "" },
+                                modifier = Modifier.weight(1f),
+                                label = "收起"
+                            )
+                            Button(
+                                onClick = { runSend(followUp.trim()) },
+                                enabled = !busy && followUp.isNotBlank(),
+                                modifier = Modifier.weight(1f)
+                            ) { Text(if (busy) "分析中…" else "追问") }
+                        }
+                    }
+                } else {
+                    Text(
+                        "已追问 $MAX_ROUNDS 轮。再往上挂上下文只会更贵更散，重开弹窗重新分析更省。",
+                        fontSize = 11.sp,
+                        lineHeight = 16.sp,
+                        color = colors.onSurfaceVariant
+                    )
                 }
             }
 
