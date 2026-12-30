@@ -43,7 +43,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.loglens.data.AiAnalyzer
 import dev.loglens.data.AiConfig
+import dev.loglens.data.AI_PROVIDERS
 import dev.loglens.data.CrashEpisode
+import dev.loglens.data.cacheNote
+import dev.loglens.data.providerOf
 import dev.loglens.data.LogEntry
 import dev.loglens.data.LogHistory
 import dev.loglens.data.LogSegment
@@ -149,6 +152,38 @@ fun AiSettingsDialog(
                 lineHeight = 17.sp,
                 color = colors.onSurfaceVariant
             )
+            // 按家选，而不是让人背 URL：每家前缀缓存的命中字段和最小 token 都不一样，
+            // 选错家会让结果行上那句缓存说明指向错误的规则。
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                val curProvider = providerOf(base)
+                AI_PROVIDERS.forEach { p ->
+                    val on = curProvider.id == p.id
+                    Text(
+                        p.label,
+                        fontSize = 11.sp,
+                        color = if (on) colors.onPrimary else colors.primary,
+                        maxLines = 1,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(if (on) colors.primary else colors.primary.copy(alpha = 0.10f))
+                            .clickable {
+                                if (p.isCustom) {
+                                    base = ""
+                                    model = ""
+                                } else {
+                                    base = p.baseUrl
+                                    model = p.defaultModel
+                                }
+                                models = emptyList()
+                                fetchMsg = ""
+                            }
+                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                    )
+                }
+            }
             OutlinedTextField(
                 value = base,
                 onValueChange = { base = it },
@@ -157,7 +192,7 @@ fun AiSettingsDialog(
                 modifier = Modifier.fillMaxWidth()
             )
             Text(
-                "例：https://api.deepseek.com/v1 / https://api.openai.com/v1",
+                "上面点一家会自动填好；自填的地址要写到 /v1 这一层，不含 /chat/completions",
                 fontSize = 11.sp,
                 color = colors.onSurfaceVariant
             )
@@ -403,6 +438,7 @@ fun AiAnalyzeDialog(
     // 追问：片段只发一次，后面只追加「上一轮结论 + 新问题」，最多 MAX_ROUNDS 轮
     /** 本次输入命中服务端前缀缓存的 token 数：追问时片段不重发，靠这个让用户自己确认 */
     var cacheHit by remember { mutableStateOf(0) }
+    var promptTokens by remember { mutableStateOf(0) }
     var turns by remember { mutableStateOf<List<AiAnalyzer.Turn>>(emptyList()) }
     var followUp by remember { mutableStateOf("") }
     val round = turns.count { it.role == "assistant" }
@@ -424,6 +460,7 @@ fun AiAnalyzeDialog(
                     is AiAnalyzer.Outcome.Ok -> {
                         answer = r.answer
                         cacheHit = r.cacheHit
+                        promptTokens = r.promptTokens
                         turns = if (q.isBlank()) {
                             listOf(AiAnalyzer.Turn("assistant", r.answer))
                         } else {
@@ -676,7 +713,10 @@ fun AiAnalyzeDialog(
                     append("本次发送 ${segment.lines.size} 行 · 约 ${segment.estTokens} token")
                     if (segment.historyLines > 0) append(" · 磁盘回读 ${segment.historyLines} 行")
                     if (segment.collapsedLines > 0) append(" · 已折叠 ${segment.collapsedLines} 行")
-                    if (cacheHit > 0) append(" · 命中缓存 $cacheHit token")
+                    // 缓存那句要说清「为什么命中/没命中」，不能只丢一个 0 让人以为坏了
+                    if (promptTokens > 0) {
+                        append(" · ").append(cacheNote(cacheHit, promptTokens, providerOf(cfg.baseUrl)))
+                    }
                     if (elapsed > 0) append(" · 用时 ${elapsed}s")
                 },
                 fontSize = 11.sp,

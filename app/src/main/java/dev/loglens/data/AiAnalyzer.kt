@@ -27,7 +27,9 @@ object AiAnalyzer {
         data class Ok(
             val answer: String,
             /** 本次输入里命中服务端前缀缓存的 token 数；0 表示没命中或端点没返回 */
-            val cacheHit: Int = 0
+            val cacheHit: Int = 0,
+            /** 本次输入的总 token 数，用来判断有没有达到这家的缓存门槛 */
+            val promptTokens: Int = 0
         ) : Outcome()
         data class Fail(val message: String) : Outcome()
     }
@@ -105,6 +107,12 @@ object AiAnalyzer {
                     }
                 }
             )
+            // 只有 Kimi 系支持顶层 prompt_cache_options。追问间隔经常超过默认 5 分钟，
+            // 一旦过期就要重新写一次缓存（写入是额外收费的）；标 1h 后命两次就覆盖多付的写入费。
+            // 别家传未知字段可能被网关 400，所以只对这家的 host 加。
+            if (providerOf(cfg.baseUrl).ttlParam) {
+                put("prompt_cache_options", JSONObject().put("mode", "implicit").put("ttl", "1h"))
+            }
         }
 
         var conn: HttpURLConnection? = null
@@ -239,7 +247,7 @@ object AiAnalyzer {
             val reason = first?.optString("finish_reason", "").orEmpty()
             Outcome.Fail(if (reason.isBlank()) "模型返回空内容" else "模型返回空内容（finish_reason=$reason）")
         } else {
-            Outcome.Ok(content.trim(), cacheHitTokens(root))
+            Outcome.Ok(content.trim(), cacheHitTokens(root), promptTokens(root))
         }
     }.getOrElse { Outcome.Fail("看不懂的响应：${body.take(200)}") }
 
@@ -253,9 +261,25 @@ object AiAnalyzer {
      */
     internal fun cacheHitTokens(root: JSONObject): Int {
         val usage = root.optJSONObject("usage") ?: return 0
-        val direct = usage.optInt("prompt_cache_hit_tokens", 0)
-        val nested = usage.optJSONObject("prompt_tokens_details")?.optInt("cached_tokens", 0) ?: 0
-        return maxOf(direct, nested)
+        return maxOf(
+            // DeepSeek：顶层直给
+            usage.optInt("prompt_cache_hit_tokens", 0),
+            // OpenAI / Gemini(兼容层) / Kimi(Chat)：细节里给
+            usage.optJSONObject("prompt_tokens_details")?.optInt("cached_tokens", 0) ?: 0,
+            // Anthropic 原生 / Kimi(Messages)：换个名字
+            usage.optInt("cache_read_input_tokens", 0),
+            // Gemini 原生（万一网关把 usageMetadata 原样透传）
+            usage.optJSONObject("usageMetadata")?.optInt("cachedContentTokenCount", 0) ?: 0,
+        )
+    }
+
+    /** 本次输入总 token，各家字段名不同，按顺序取第一个有的 */
+    internal fun promptTokens(root: JSONObject): Int {
+        val usage = root.optJSONObject("usage") ?: return 0
+        val v = usage.optInt("prompt_tokens", 0)
+        if (v > 0) return v
+        val meta = usage.optJSONObject("usageMetadata")
+        return meta?.optInt("promptTokenCount", 0) ?: 0
     }
 
     private fun httpError(code: Int, body: String): String {

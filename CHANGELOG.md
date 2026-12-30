@@ -1,3 +1,21 @@
+## 1.6.14 — 适配六家的前缀缓存规则
+
+之前只按 DeepSeek 一家写死了缓存的读法，别家接上会读不到命中数。查实后按各家真实规则改：
+
+| 家 | 命中字段 | 最小可缓存 token | TTL 可改 |
+|---|---|---|---|
+| DeepSeek | `usage.prompt_cache_hit_tokens` | 64 一档 | 否，自动 |
+| OpenAI | `usage.prompt_tokens_details.cached_tokens` | 1024 | 否，自动 |
+| Kimi | `prompt_tokens_details` 内 breakdown / `cache_read_input_tokens` | 数百量级 | **是**（5m / 1h） |
+| Gemini | 兼容层 `prompt_tokens_details.cached_tokens`；原生 `usageMetadata.cachedContentTokenCount` | flash 1024 / pro 4096 | 否，隐式尽力而为 |
+| 通义 / GLM | 多数不返回 | 各家不同 | 否 |
+
+- `cacheHitTokens` 从 2 个字段扩到 4 类，另加 `promptTokens` 解析（`prompt_tokens` / `usageMetadata.promptTokenCount`）。
+- 结果行不再只写「命中缓存 N」：`cacheNote` 分三种说法——真命中报数字；输入没到门槛时说明「未达 X 的缓存门槛 N，不会命中」（我们的片段常常只有几百 token，达不到 1024，这不是坏了）；够长没命中才说「前缀变了或已过期」。
+- Kimi 系请求自动带 `prompt_cache_options: {mode: implicit, ttl: 1h}`。追问间隔经常超过默认 5 分钟，过期就要重写缓存（写入额外收费），标 1h 命两次就覆盖多付的钱。别家不加这个字段，避免被网关 400。
+- 设置页加 **DeepSeek / OpenAI / Kimi / 通义 / 智谱 GLM / Gemini / 自定义** 七个预设，点一下填好端点与常用模型，不用背 URL。
+- 新增 7 例测试（`AiProviderTest`）：六家识别、未知当自定义、只有 Kimi 带 TTL、命中报数字、太短说门槛、够长未命中说前缀、自定义不冒充别家门槛。251 全绿。
+
 ## 1.6.13 — 追问改成常驻输入 + 建议 chip
 
 按别家实际做法重做追问的**窗口机制**（不是消息结构）：
