@@ -19,7 +19,8 @@ class AiPromptTest {
         lines: List<String>,
         redacted: Boolean = true,
         collapsed: Int = 0,
-        crashKinds: Int = 0
+        crashKinds: Int = 0,
+        crashHeads: Int = 0
     ) = PreparedSegment(
         lines = lines,
         text = lines.joinToString("\n"),
@@ -27,7 +28,8 @@ class AiPromptTest {
         redacted = redacted,
         ids = lines.indices.map { it.toLong() },
         collapsedLines = collapsed,
-        crashKinds = crashKinds
+        crashKinds = crashKinds,
+        crashHeads = crashHeads
     )
 
     @Test
@@ -55,9 +57,11 @@ class AiPromptTest {
     }
 
     @Test
-    fun `system 明确报错位置不等于出错位置`() {
-        assertTrue(AiAnalyzer.SYSTEM.contains("报错的位置不等于出错的位置"))
-        assertTrue(AiAnalyzer.SYSTEM.contains("栈顶帧"))
+    fun `system 明确崩溃头与栈顶帧都不是根因点`() {
+        val s = AiAnalyzer.SYSTEM
+        assertTrue(s.contains("不是根因点"))
+        assertTrue(s.contains("栈顶帧"))
+        assertTrue(s.contains("上游调用"))
     }
 
     @Test
@@ -125,6 +129,29 @@ class AiPromptTest {
         val def = AiAnalyzer.userPrompt(seg(listOf("L1 | x")), "")
         assertTrue(def.contains("最可能的根因"))
         assertFalse(def.endsWith("请回答："))
+    }
+
+    @Test
+    fun `system 说明崩溃头标记的含义并强调它不是根因点`() {
+        val s = AiAnalyzer.SYSTEM
+        assertTrue(s.contains(">>"))
+        assertTrue(s.contains("崩溃头"))
+        assertTrue(s.contains("不是根因点"))
+    }
+
+    @Test
+    fun `userPrompt 报告带标记的崩溃头行数`() {
+        val p = AiAnalyzer.userPrompt(
+            seg(listOf("L1 | E/T(100): >> FATAL EXCEPTION: main", "L2 |     at a.b(C.kt:9)"), crashKinds = 1, crashHeads = 1),
+            ""
+        )
+        assertTrue(p.contains("带 >> 的是崩溃头，共 1 行"))
+    }
+
+    @Test
+    fun `没有崩溃头时不出现标记说明`() {
+        val p = AiAnalyzer.userPrompt(seg(listOf("L1 | I/T(100): hi")), "")
+        assertFalse(p.contains("带 >> 的是崩溃头"))
     }
 
     @Test

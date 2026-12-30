@@ -18,7 +18,15 @@ data class PreparedSegment(
     /** 被折叠掉的行数（重复刷屏 + 重复崩溃），用于界面回显「这一段省了多少」 */
     val collapsedLines: Int = 0,
     /** 选中的范围内一共识别出几种不同的崩溃签名，0 表示没有崩溃 */
-    val crashKinds: Int = 0
+    val crashKinds: Int = 0,
+    /**
+     * 带 `>>` 标记的行数——崩溃头。
+     *
+     * 为什么要标记：一段 60 行的 logcat 里可能只有 1 行是崩溃头，其余是堆栈和噪声。
+     * 不给标记，模型得自己在几十行里找入口，容易抓错行；给了标记它才知道
+     * 「症状是从这一行开始被记录的」，也才理解得了「这一行不等于根因」。
+     */
+    val crashHeads: Int = 0
 ) {
     /** 粗估：中英混排按 3 字符 ≈ 1 token，只用于给用户一个量级 */
     val estTokens: Int get() = text.length / 3 + 1
@@ -142,6 +150,7 @@ object LogSegment {
         val out = ArrayList<String>()
         var no = 1
         var collapsed = 0
+        var heads = 0
 
         fun line(id: Long, body: String) {
             ids.add(id)
@@ -170,11 +179,14 @@ object LogSegment {
             out.addAll(seg.lines)
             no += seg.lines.size
             collapsed += seg.collapsedLines
+            heads += seg.crashHeads
         }
 
         // 崩溃段统一走符号化：导入了 mapping.txt / .so 才有实际动作，没导入就是原样
         val text = Symbolizer.symbolize(out.joinToString("\n"))
-        return PreparedSegment(out, text, out.sumOf { it.length }, redactOn, ids, collapsed, keep.size)
+        return PreparedSegment(
+            out, text, out.sumOf { it.length }, redactOn, ids, collapsed, keep.size, heads
+        )
     }
 
     /** 裁好的行 → 折叠 → 编号 → 脱敏。所有入口最后都走这里 */
@@ -193,10 +205,16 @@ object LogSegment {
         val ids = ArrayList<Long>(chunks.size)
         val out = ArrayList<String>(chunks.size)
         var collapsed = 0
+        var heads = 0
 
-        fun emit(idx: Int, id: Long, body: String) {
+        fun emit(idx: Int, id: Long, body: String, head: Boolean = false) {
             ids.add(id)
-            out.add("L${baseNo + idx - 1} | " + if (redactOn) redact(body) else body)
+            if (head) heads++
+            out.add(
+                "L${baseNo + idx - 1} | " +
+                    (if (head) ">> " else "") +
+                    (if (redactOn) redact(body) else body)
+            )
         }
 
         for (c in chunks) {
@@ -210,7 +228,7 @@ object LogSegment {
                         "与 L${c.expandedIdx} 那次完全相同，已折叠）\u27eb"
                 )
             } else {
-                c.entries.forEachIndexed { i, e -> emit(c.startIdx + i, e.id, format(e)) }
+                c.entries.forEachIndexed { i, e -> emit(c.startIdx + i, e.id, format(e), e.isCrash) }
                 if (c.repeat > 1) {
                     collapsed += (c.repeat - 1) * c.entries.size
                     emit(
@@ -229,7 +247,9 @@ object LogSegment {
 
         // 崩溃段统一走符号化：导入了 mapping.txt / .so 才有实际动作，没导入就是原样
         val text = Symbolizer.symbolize(out.joinToString("\n"))
-        return PreparedSegment(out, text, out.sumOf { it.length }, redactOn, ids, collapsed, crashKinds)
+        return PreparedSegment(
+            out, text, out.sumOf { it.length }, redactOn, ids, collapsed, crashKinds, heads
+        )
     }
 
     private fun format(e: LogEntry): String = buildString {

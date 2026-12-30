@@ -48,6 +48,34 @@ class LogSegmentTest {
     }
 
     @Test
+    fun `崩溃头行带双箭头标记而堆栈续行不带`() {
+        val lines = listOf(
+            LogEntry(1, "11-28 10:00:00.000", 100, 1, LogLevel.ERROR, "AndroidRuntime",
+                "FATAL EXCEPTION: main", isCrash = true),
+            LogEntry(2, "11-28 10:00:00.001", 100, 1, LogLevel.ERROR, "AndroidRuntime",
+                "java.lang.NullPointerException", isContinuation = true),
+            LogEntry(3, "11-28 10:00:00.002", 100, 1, LogLevel.ERROR, "AndroidRuntime",
+                "    at a.b(C.kt:9)", isContinuation = true)
+        )
+        val seg = LogSegment.build(lines, setOf(1L, 2L, 3L), redactOn = false)
+        assertEquals(1, seg.crashHeads)
+        // 标记紧跟在行号后面，在正文（含时间戳）之前
+        assertTrue(seg.lines[0].startsWith("L1 | >> "))
+        assertTrue(seg.lines[0].contains("FATAL EXCEPTION"))
+        // 续行是同一个崩溃的堆栈，不该被标成第二个崩溃头
+        assertFalse(seg.lines[1].contains(">>"))
+        assertFalse(seg.lines[2].contains(">>"))
+    }
+
+    @Test
+    fun `普通日志片段没有崩溃头标记`() {
+        val lines = (1L..3L).map { e(it, "普通 msg $it") }
+        val seg = LogSegment.build(lines, setOf(1L, 2L, 3L), redactOn = false)
+        assertEquals(0, seg.crashHeads)
+        assertFalse(seg.text.contains(">>"))
+    }
+
+    @Test
     fun `脱敏打掉 key 邮箱 手机号 长串`() {
         val s = LogSegment.redact(
             "api_key=sk-abcdefgh12345678 user a@b.com phone 13812345678 id abcdef0123456789ab"
