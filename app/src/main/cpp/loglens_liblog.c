@@ -14,6 +14,7 @@
 #include <stdint.h>
 #include <string.h>
 #include <errno.h>
+#include <pthread.h>
 
 #define LOG_ID_MAIN 0
 #define LOG_ID_SYSTEM 3
@@ -83,66 +84,131 @@ Java_dev_loglens_logcat_LiblogReader_nativeProbe(JNIEnv *env, jclass clazz) {
     return ensure_symbols() ? 1 : 0;
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// 句柄槽表
+//
+// 原来 handle 直接就是 android_logger_list_alloc 返回的裸指针，close 就是
+// logger_list_free。这在「读线程还在 nativeReadBatch 里、控制线程调 stop() 去 close」
+// 的时候是 use-after-free；而 readNative 退出时自己也会 close 一次同一个 handle，
+// 那就是 double free。两个都会让 scudo 检出堆损坏并 abort —— 现场就是
+// `Fatal signal 6 (SIGABRT), code -1 (SI_QUEUE)`，进程整个没了，
+// MCP 连接被掐断、App 重启、缓冲区清零。
+//
+// 现在 handle 是「槽号 + 1」，每条流占一个槽。槽里自带互斥锁：读、关都持锁，
+// 谁先拿到谁做完，绝不可能读到已释放的 list。关两次是幂等的。
+// ─────────────────────────────────────────────────────────────────────────────
+#define LOGLENS_MAX_STREAMS 8
+
+typedef struct {
+    pthread_mutex_t mu;
+    void *list;   // NULL = 这个槽空闲
+} ll_slot;
+
+static ll_slot g_slots[LOGLENS_MAX_STREAMS];
+static pthread_once_t g_slots_once = PTHREAD_ONCE_INIT;
+
+static void slots_init(void) {
+    for (int i = 0; i < LOGLENS_MAX_STREAMS; i++) {
+        pthread_mutex_init(&g_slots[i].mu, NULL);
+        g_slots[i].list = NULL;
+    }
+}
+
+// handle → 槽。返回 NULL 表示句柄非法。
+static ll_slot *slot_of(jlong handle) {
+    if (handle <= 0 || handle > LOGLENS_MAX_STREAMS) return NULL;
+    pthread_once(&g_slots_once, slots_init);
+    return &g_slots[(int) handle - 1];
+}
+
 JNIEXPORT jlong JNICALL
 Java_dev_loglens_logcat_LiblogReader_nativeOpen(JNIEnv *env, jclass clazz, jint mask, jint tail) {
     (void) env;
     (void) clazz;
     if (!ensure_symbols()) return 0;
-    // mode 用非阻塞：读不到就返回 -EAGAIN，交回 Kotlin 侧自己 sleep，方便随时停下
-    void *list = p_alloc(0x0008 /* ANDROID_LOG_NONBLOCK */, (unsigned int) tail, 0);
-    if (list == NULL) return 0;
-    int opened = 0;
-    if (mask & (1 << LOG_ID_MAIN)) {
-        if (p_open(list, LOG_ID_MAIN) != NULL) opened++;
+    pthread_once(&g_slots_once, slots_init);
+
+    for (int i = 0; i < LOGLENS_MAX_STREAMS; i++) {
+        ll_slot *s = &g_slots[i];
+        pthread_mutex_lock(&s->mu);
+        if (s->list != NULL) { // 已被占用
+            pthread_mutex_unlock(&s->mu);
+            continue;
+        }
+        // mode 用非阻塞：读不到就返回 -EAGAIN，交回 Kotlin 侧自己 sleep，方便随时停下
+        void *list = p_alloc(0x0008 /* ANDROID_LOG_NONBLOCK */, (unsigned int) tail, 0);
+        if (list == NULL) {
+            pthread_mutex_unlock(&s->mu);
+            return 0;
+        }
+        int opened = 0;
+        if (mask & (1 << LOG_ID_MAIN)) {
+            if (p_open(list, LOG_ID_MAIN) != NULL) opened++;
+        }
+        if (mask & (1 << LOG_ID_SYSTEM)) {
+            if (p_open(list, LOG_ID_SYSTEM) != NULL) opened++;
+        }
+        if (mask & (1 << LOG_ID_CRASH)) {
+            if (p_open(list, LOG_ID_CRASH) != NULL) opened++;
+        }
+        if (opened == 0) {
+            p_free(list);
+            pthread_mutex_unlock(&s->mu);
+            return 0;
+        }
+        s->list = list;
+        pthread_mutex_unlock(&s->mu);
+        return (jlong) (i + 1);
     }
-    if (mask & (1 << LOG_ID_SYSTEM)) {
-        if (p_open(list, LOG_ID_SYSTEM) != NULL) opened++;
-    }
-    if (mask & (1 << LOG_ID_CRASH)) {
-        if (p_open(list, LOG_ID_CRASH) != NULL) opened++;
-    }
-    if (opened == 0) {
-        p_free(list);
-        return 0;
-    }
-    return (jlong) (intptr_t) list;
+    return 0; // 槽满了：调用方只会有 1~2 条流，走到这里说明有句柄没关
 }
 
 /**
  * 读一批。返回：
  *   > 0  写入 out 的字节数
  *     0  这轮暂时没有数据（EAGAIN）
- *  < 0  致命错误（-1 = 读取失败，-2 = 缓冲太小/编码越界）
+ *  < 0  致命错误（-1 = 读取失败/句柄已关，-2 = 缓冲太小/编码越界）
  */
 JNIEXPORT jint JNICALL
 Java_dev_loglens_logcat_LiblogReader_nativeReadBatch(
         JNIEnv *env, jclass clazz, jlong handle, jobject outBuf, jint capacity, jint maxEntries) {
     (void) clazz;
-    if (handle == 0) return -1;
-    void *list = (void *) (intptr_t) handle;
+    ll_slot *s = slot_of(handle);
+    if (s == NULL) return -1;
 
     uint8_t *out = (uint8_t *) (*env)->GetDirectBufferAddress(env, outBuf);
     if (out == NULL) return -2;
 
-    uint8_t entry[MAX_ENTRY_BYTES + 64]; // 栈上，别用 static：两条流会互相踩
+    // 栈上，不共享：两条流互不干扰
+    uint8_t entry[MAX_ENTRY_BYTES + 64];
+
+    pthread_mutex_lock(&s->mu);
+    if (s->list == NULL) { // 已被 stop() 关掉，别碰
+        pthread_mutex_unlock(&s->mu);
+        return -1;
+    }
+    void *list = s->list;
+
     int written = 0;
     int count = 0;
 
     while (count < maxEntries) {
         int got = p_read(list, entry);
         if (got == -EAGAIN || got == -4 /* -EINTR 兜一层 */) {
-            break; // 没有更多就先返回已读的
+            break;
         }
         if (got <= 0) {
-            if (written > 0) break;                       // 已读到的照常交付
-            return (got == 0) ? 0 : -1;                   // 0 = EOF
+            if (written > 0) break;
+            pthread_mutex_unlock(&s->mu);
+            return (got == 0) ? 0 : -1;
         }
 
         uint16_t len = get_u16(entry);
         uint16_t hdr = get_u16(entry + 2);
-        if (hdr == 0) hdr = 20;                            // v1 的 __pad 恒为 0
+        if (hdr == 0) hdr = 20;
         if (hdr != 20 && hdr != 24 && hdr != 28) {
             if (written > 0) break;
+            pthread_mutex_unlock(&s->mu);
             return -2;
         }
         int32_t pid = get_i32(entry + 4);
@@ -152,10 +218,10 @@ Java_dev_loglens_logcat_LiblogReader_nativeReadBatch(
 
         if ((int) hdr + (int) len > got) {
             if (written > 0) break;
+            pthread_mutex_unlock(&s->mu);
             return -2;
         }
         const uint8_t *msg = entry + hdr;
-        // main/system/crash 的 msg 布局：优先级字符 + tag + '\0' + 正文
         if (len < 2) continue;
         uint8_t prio = msg[0];
         const uint8_t *tagStart = msg + 1;
@@ -168,6 +234,7 @@ Java_dev_loglens_logcat_LiblogReader_nativeReadBatch(
         int need = 1 + 4 + 4 + 4 + 4 + 2 + tagLen + 2 + msgLen;
         if (written + need > capacity) {
             if (written > 0) break;
+            pthread_mutex_unlock(&s->mu);
             return -2;
         }
 
@@ -193,6 +260,7 @@ Java_dev_loglens_logcat_LiblogReader_nativeReadBatch(
         written += need;
         count++;
     }
+    pthread_mutex_unlock(&s->mu);
     return (jint) written;
 }
 
@@ -200,6 +268,15 @@ JNIEXPORT void JNICALL
 Java_dev_loglens_logcat_LiblogReader_nativeClose(JNIEnv *env, jclass clazz, jlong handle) {
     (void) env;
     (void) clazz;
-    if (handle == 0 || p_free == NULL) return;
-    p_free((void *) (intptr_t) handle);
+    ll_slot *s = slot_of(handle);
+    if (s == NULL) return;
+    if (p_free == NULL) return;
+    // 和 nativeReadBatch 抢同一把锁：读线程还在读时，这里会等它这一批读完再 free。
+    // 关两次是幂等的（第二次 list 已经是 NULL）。
+    pthread_mutex_lock(&s->mu);
+    if (s->list != NULL) {
+        p_free(s->list);
+        s->list = NULL;
+    }
+    pthread_mutex_unlock(&s->mu);
 }

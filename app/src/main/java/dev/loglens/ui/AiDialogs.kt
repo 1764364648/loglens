@@ -881,13 +881,14 @@ private fun kindLabel(kind: CrashEpisode.Kind?): String = when (kind) {
 }
 
 /** 结论里「（L12）」这类行号引用。「H」是磁盘回读的，内存里没有 id，后面会跳过 */
-private val REF_RE = Regex("""[（(]\s*([LH])(\d{1,4})\s*[）)]""")
+private val REF_RE = Regex("""[（(]\s*([LH])(\d{1,9})\s*[）)]""")
 
 /**
  * 把结论引用的行号映射回内存条目 id，做成可点的 chip。
  *
- * 模型的行号是相对片段写的（L1 = 片段第 1 行），而 [PreparedSegment.ids] 是同一顺序，
- * 所以 L n 对应 ids[n-1]。历史行（H 前缀）在 ids 里是 -1，跳不过去，宁可不显示也不跳错。
+ * 片段里的行号已经是**全局行 id**（`L1418901` 就是列表里那一条），
+ * 所以这里直接按 id 校验：id 确实在 [PreparedSegment.ids] 里才做成可点的 chip。
+ * 历史行（H 前缀）在 ids 里是 -1，跳不过去，宁可不显示也不跳错。
  */
 internal fun parseRefs(answer: String, seg: PreparedSegment): List<Pair<String, Long>> {
     if (answer.isEmpty()) return emptyList()
@@ -896,9 +897,8 @@ internal fun parseRefs(answer: String, seg: PreparedSegment): List<Pair<String, 
         if (m.groupValues[1] != "L") continue
         val label = "L" + m.groupValues[2]
         if (out.containsKey(label)) continue
-        val n = m.groupValues[2].toIntOrNull() ?: continue
-        val id = seg.ids.getOrNull(n - 1) ?: continue
-        if (id > 0) out[label] = id
+        val id = m.groupValues[2].toLongOrNull() ?: continue
+        if (id > 0 && seg.ids.contains(id)) out[label] = id
     }
     return out.entries.take(16).map { it.key to it.value }
 }

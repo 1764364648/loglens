@@ -81,6 +81,12 @@ object AppRepository {
     )
 
     private fun isSystemApp(info: ApplicationInfo): Boolean {
+        // 资源 overlay（`*.overlay`）：运行时装进 /data/app，按分区判据会被当成第三方，
+        // 实测 6 个 overlay（frameworkres / systemui / wifi.resources…）全混进了
+        // 「非系统 301 个」里。它们没有进程、没有启动器，在「选应用抓日志」里只是噪声。
+        if (info.packageName.endsWith(".overlay")) return true
+        // 系统 uid 段（< 10000）：这些不是普通应用，没有自己的可抓进程
+        if (info.uid in 1 until android.os.Process.FIRST_APPLICATION_UID) return true
         val dir = info.sourceDir
         if (dir.isNullOrEmpty()) return (info.flags and ApplicationInfo.FLAG_SYSTEM) != 0
         return SYSTEM_PREFIXES.any { dir.startsWith(it) }

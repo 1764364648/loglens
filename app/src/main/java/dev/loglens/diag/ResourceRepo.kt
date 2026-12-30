@@ -14,7 +14,15 @@ object ResourceRepo {
         val title: String,
         val found: Int,
         val conclusion: String,
-        val body: String
+        val body: String,
+        /**
+         * 这一段根本没取到（dumpsys 被权限挡了）。
+         *
+         * 必须和「取到了、命中 0 条」分开：原来只有 conclusion 里写「拿不到」，
+         * 而标题照样打「命中 0 条」，读的人第一眼看到的是那个 0 —— 那就是把
+         * 「不知道」当成「没有」。实测自授权通道下五个段全是这样。
+         */
+        val blocked: Boolean = false
     )
 
     /**
@@ -82,7 +90,7 @@ object ResourceRepo {
             else -> "当前没有目标的唤醒锁（抓取那一刻）"
         }
         if (found == 0 && body.isEmpty()) body.append("（唤醒锁列表里没有目标包名/uid）")
-        return Section("唤醒锁 Wake Locks", found, conclusion, body.toString().trim())
+        return Section("唤醒锁 Wake Locks", found, conclusion, body.toString().trim(), blocked(r))
     }
 
     /** Alarm：`dumpsys alarm` 里 Alarm Stats 段按包名过滤，看有没有高频唤醒 */
@@ -105,7 +113,7 @@ object ResourceRepo {
             else -> "本次统计段没有目标的 alarm 记录"
         }
         if (body.isEmpty()) body.append("（没有命中行）")
-        return Section("定时唤醒 Alarm", found, conclusion, body.toString().trim())
+        return Section("定时唤醒 Alarm", found, conclusion, body.toString().trim(), blocked(r))
     }
 
     /** 内存：`dumpsys meminfo <pkg>` 头部 TOTAL PSS / Java Heap / Native Heap */
@@ -130,7 +138,7 @@ object ResourceRepo {
             else -> "meminfo 里没有目标进程"
         }
         if (keep.isEmpty()) keep.append("（没有内存分段）")
-        return Section("内存占用", found, conclusion, keep.toString().trim())
+        return Section("内存占用", found, conclusion, keep.toString().trim(), blocked(r))
     }
 
     /** 电池：温度/电量/充电状态，判断是不是发热降频引起的卡顿 */
@@ -145,14 +153,14 @@ object ResourceRepo {
             keep.isBlank() -> "电池接口有输出，但没有 level/temperature 字段（可能机型不支持）"
             else -> "温度字段单位是 0.1℃，比如 380 是 38℃"
         }
-        return Section("电池与温度", if (keep.isBlank()) 0 else 1, conclusion, keep.ifBlank { "（无输出）" })
+        return Section("电池与温度", if (keep.isBlank()) 0 else 1, conclusion, keep.ifBlank { "（无输出）" }, blocked(r))
     }
 
     /** 待机白名单：目标是否被系统 Doze 限制 */
     private fun doze(pkg: String): Section {
         val r = ShellRunner.exec("dumpsys deviceidle whitelist", 12_000)
         if (blocked(r)) {
-            return Section("待机限制 Doze", 0, BLOCKED_NOTE, "（没有读到白名单，不据此推断目标受不受限）")
+            return Section("待机限制 Doze", 0, BLOCKED_NOTE, "（没有读到白名单，不据此推断目标受不受限）", true)
         }
         val whitelisted = r.stdout.lineSequence().any { it.contains(pkg, ignoreCase = true) }
         val body = if (whitelisted) "• 目标在 Doze 白名单里" else "• 目标不在 Doze 白名单里（息屏后会被限制后台）"

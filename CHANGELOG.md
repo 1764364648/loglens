@@ -1,3 +1,54 @@
+## 1.6.41 — MCP 真机实测：pause 崩进程、行号错位、假计数
+
+这一版全部来自真机实测（1.6.40 上通跑 13 个工具），不是静态审计。
+
+### 1. `control_capture({action:"pause"})` 会把整个进程崩掉
+
+**现象**：MCP 调 pause，客户端拿到 `The response ended prematurely`（服务器一个字都没回就断了），随后重新请求发现 `phase=idle`、`total_lines_read=0`、缓冲区全空——App 进程被系统重启了。`list_crashes` 里那 8 组 `signal 6 (SIGABRT)` 全是 LogLens 自己的 native 崩溃。
+
+**根因**：`liblog` 直读的句柄是 `android_logger_list_alloc` 的裸指针，`close` 就是 `logger_list_free`。两条路径同时释放它：
+
+1. `stop()` 在控制线程里拿到 `nativeHandle` 就立刻 `free`，而读线程此刻可能还在 `nativeReadBatch` 里 —— use-after-free；
+2. 读线程退出循环时自己也会 `close(handle)` 一次 —— 同一个指针 double free。
+
+scudo 检出堆损坏 → `abort()` → `SIGABRT, code -1 (SI_QUEUE)`。一次 pause 就够。
+
+**修法**：native 句柄改成**固定槽表**（8 槽，槽号+1 当 handle），每个槽自带互斥锁：
+
+- `nativeReadBatch` 整批持锁读，`nativeClose` 持同一把锁再 free，读关串行化，读到已关的槽直接返回 -1；
+- 关两次幂等（第二次 `list` 已是 NULL）；
+- Kotlin 侧 `stop()` 先 `join(600)` 等读线程退出再关句柄（排除自己，暂停可能就是从控制线程来的）。
+
+### 2. `get_crash` / 界面片段行号与全局行 id 错位
+
+**现象**：`get_crash({index:0})` 输出的 `L4` 是「12-31 00:03 的 HnTaskRepositoryHelper」，而 `get_context({id:"L4"})` 拿到的是「12-29 10:00 的 FATAL EXCEPTION」。同一个编号两个内容。
+
+**根因**：片段渲染时行前缀是 `L${baseNo + idx - 1}`，即**片段内部重新从 1 编号**。模型引 `（L12）` 指的是片段第 12 行，用户在列表里按 L12 找到的却是另一条。
+
+**修法**：`LogSegment.render` / `buildEpisodes` 一律用**真实行 id** 做前缀；`⟪…⟫` 说明行 id 置 -1、不占 L 号；折叠提示里的区间也换成真实 id。界面 `parseRefs` 从「L n → ids[n-1]」改成「按 id 校验是否在这段里」，`REF_RE` 位数放宽到 9 位。
+
+### 3. 拿不到数据却报「命中 0 条」
+
+`resource_report` 在自授权通道下五个段全是「拿不到 dumpsys 权限」，但标题照样打【唤醒锁 Wake Locks】**命中 0 条**——第一眼看到的是 0，等于把「不知道」说成「没有」。`Section` 加 `blocked` 位，被挡的段现在写「未取到（这条通道读不了 dumpsys）」。
+
+`app_profile` 的退出记录同样：「没有记录」改成「拿不到——<系统原话>，这不代表它没有退出记录」。
+
+### 4. `app_profile` 自己打自己
+
+自授权通道下 `ps` 只能看到本应用自己，于是输出「活着的进程（0 个）：读不到」，紧接着又补一句「不过本应用自己不用查也知道：MCP 服务就跑在 pid 29717」。同一段里两个结论。
+
+改成：查的就是本应用时，直接列出 `📱 dev.loglens · pid <myPid> · 这段代码就跑在这个进程里`，再说明「看不到的是别人」。
+
+### 5. `search_logs` 给的是最旧的一批
+
+`level:w limit 4` 返回的 4 条全是 12-29 的旧崩溃，因为候选集按 id 升序、`take(limit)` 取的是**最前**那几条。改成倒序遍历（近 → 远），header 标「按时间从近到远」。
+
+### 6. 其他
+
+- `get_context` 在空窗口时输出「比窗口最新的一行（L0）还新」——空窗口没有 L0。改成直接说「窗口和崩溃保留区都是空的」。
+- `list_apps` 的「非系统 301 个」里混着 6 个 `*.overlay` 资源包（frameworkres / systemui / wifi.resources…）和系统 uid 段的应用。`isSystemApp` 补两条判据：`*.overlay` 结尾、uid < 10000。
+- `loglens_status` 新增 `window_lag_sec` 与 `window_note`：刚开采集时窗口最新一行可能比现在早好几分钟（正在补启动前的历史），原来只给一个时间戳，读的人以为是数据丢了。
+
 ## 1.6.40 — 启动不再先花掉那次日志授权弹窗
 
 **现象**：接入 MCP、又不用 MCP 了点暂停，却弹出「允许访问所有设备日志」的一次性授权框，感觉暂停也在要权限。

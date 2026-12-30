@@ -264,18 +264,16 @@ object LogSegment {
 
         val ids = ArrayList<Long>()
         val out = ArrayList<String>()
-        var no = 1
         var collapsed = 0
         var heads = 0
 
         fun line(id: Long, body: String) {
             ids.add(id)
-            out.add("L$no | " + if (redactOn) redact(body) else body)
-            no++
+            out.add((if (id > 0) "L$id | " else "") + if (redactOn) redact(body) else body)
         }
 
         line(
-            widened.first().src[widened.first().headIdx].id,
+            -1L,
             "\u27ea本次共 ${keep.size} 种崩溃" +
                 if (droppedKinds > 0) "（另有 $droppedKinds 种更早的未列出）" else "" +
                 "，按发生时间排列\u27eb"
@@ -284,15 +282,14 @@ object LogSegment {
         keep.forEachIndexed { k, ep ->
             val w = widened[k]
             line(
-                w.src[w.headIdx].id,
+                -1L,
                 "\u27ea崩溃 ${k + 1}/${keep.size}：${ep.title} · pid ${ep.pid}" +
                     " · 本体 ${ep.bodyLines} 行 · 同签名共 ${ep.repeats} 次\u27eb"
             )
             if (w.from > w.to) return@forEachIndexed
-            val seg = render(w.src.subList(w.from, w.to + 1), redactOn, dedupe, no, w.src.getOrNull(w.headIdx)?.id)
+            val seg = render(w.src.subList(w.from, w.to + 1), redactOn, dedupe, headId = w.src.getOrNull(w.headIdx)?.id)
             ids.addAll(seg.ids)
             out.addAll(seg.lines)
-            no += seg.lines.size
             collapsed += seg.collapsedLines
             heads += seg.crashHeads
         }
@@ -309,7 +306,7 @@ object LogSegment {
         slice: List<LogEntry>,
         redactOn: Boolean,
         dedupe: Boolean,
-        baseNo: Int = 1,
+        @Suppress("UNUSED_PARAMETER") baseNo: Int = 1,
         /**
          * 崩溃头那行的 id，命中就标 `>>`。
          *
@@ -334,14 +331,25 @@ object LogSegment {
         var collapsed = 0
         var heads = 0
 
-        fun emit(idx: Int, id: Long, body: String, head: Boolean = false) {
+        // 行前缀一律用**全局行 id**，不再在片段内部重新编号。
+        //
+        // 原来这里是 `L${baseNo + idx - 1}`：片段里第 1~n 行被编成 L1..Ln，
+        // 和手机列表里那行的 L 号毫无关系。实测 get_crash 输出的 `L4` 指的是
+        // 片段第 4 行（12-31 00:03 的 HnTaskRepositoryHelper），而用户在界面上
+        // 看到的 L4 是 12-29 10:00 那条 FATAL —— 同一个编号两个内容，
+        // 「按同一个编号找到那一行」这句话直接失效，模型引的证据也指不回原文。
+        // 改成真实 id 之后，MCP 和界面看到的是同一个坐标，get_context({id}) 也对得上。
+        fun idxLabel(i: Int): String = body.getOrNull(i - 1)?.let { "L${it.id}" } ?: "L?"
+
+        fun emit(id: Long, bodyText: String, head: Boolean = false) {
             val mark = head || (headId != null && id == headId)
             ids.add(id)
             if (mark) heads++
             out.add(
-                "L${baseNo + idx - 1} | " +
+                // id < 0 是「⟪…⟫」这类说明行，本来就不是日志条目，不该占一个 L 号
+                (if (id > 0) "L$id | " else "") +
                     (if (mark) ">> " else "") +
-                    (if (redactOn) redact(body) else body)
+                    (if (redactOn) redact(bodyText) else bodyText)
             )
         }
 
@@ -349,21 +357,19 @@ object LogSegment {
             if (c.isAlias) {
                 collapsed += c.lastIdx - c.startIdx + 1
                 emit(
-                    c.startIdx,
                     c.aliasId,
                     "\u27ea同一崩溃第 ${c.kth} 次：${c.sig.removePrefix("c|")}" +
-                        "（L${c.startIdx}–L${c.lastIdx} 共 ${c.lastIdx - c.startIdx + 1} 行，" +
-                        "与 L${c.expandedIdx} 那次完全相同，已折叠）\u27eb"
+                        "（${idxLabel(c.startIdx)}–${idxLabel(c.lastIdx)} 共 ${c.lastIdx - c.startIdx + 1} 行，" +
+                        "与 ${idxLabel(c.expandedIdx)} 那次完全相同，已折叠）\u27eb"
                 )
             } else {
-                c.entries.forEachIndexed { i, e -> emit(c.startIdx + i, e.id, format(e), e.isCrash) }
+                c.entries.forEachIndexed { _, e -> emit(e.id, format(e), e.isCrash) }
                 if (c.repeat > 1) {
                     collapsed += (c.repeat - 1) * c.entries.size
                     emit(
-                        c.lastIdx,
                         c.entries.last().id,
                         "\u27ea与上方完全相同的内容又连续出现 ${c.repeat - 1} 次" +
-                            "（这段区间 L${c.startIdx}–L${c.lastIdx} 共 ${c.lastIdx - c.startIdx + 1} 行，已折叠）\u27eb"
+                            "（这段区间 ${idxLabel(c.startIdx)}–${idxLabel(c.lastIdx)} 共 ${c.lastIdx - c.startIdx + 1} 行，已折叠）\u27eb"
                     )
                 }
             }

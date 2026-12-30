@@ -376,6 +376,16 @@ object McpTools {
         if (snap.isNotEmpty()) {
             o.put("window_oldest_time", snap.last().time)
             o.put("window_newest_time", snap.first().time)
+            // 实测：刚 start_capture 6 秒时，窗口最新一行是 8 分钟前的——采集正在补
+            // 「采集启动之前」那段历史，窗口会一直往前追，追平后才滚到实时。
+            // 不写这一条，调用方看到窗口时间和现在差 8 分钟，只会认为数据丢了/卡住了。
+            val newestMs = LogTime.millisOf(snap.first().time)
+            val lagSec = newestMs?.let { (System.currentTimeMillis() - it) / 1000 } ?: 0
+            o.put("window_lag_sec", lagSec)
+            if (state is CaptureController.State.Capturing && lagSec > 5) {
+                o.put("window_note", "窗口最新一行比现在早 ${lagSec} 秒：采集还在补启动前的历史，" +
+                    "追平后才会滚到实时。这不是数据丢了。")
+            }
         }
         o.put("redact_default", true)
         return o.toString(2)
@@ -415,12 +425,15 @@ object McpTools {
         if (filtered.size != all.size) sb.append("，其中最近匹配 ").append(filtered.size).append(" 组")
         if (keep.size < filtered.size) sb.append("，下面只列最近 ").append(keep.size).append(" 组")
         sb.append("：\n")
+        val keptRows = AppGraph.logs.crashKept()
         keep.forEachIndexed { i, ep ->
             val sig = ep.sig.removePrefix("c|")
+            val proc = procNameOf(ep.pid, keptRows)
             sb.append("\n[").append(i).append("] ").append(sig)
                 .append("  ×").append(ep.repeats)
                 .append("  ·  ").append(ep.time)
-                .append("  ·  pid ").append(ep.pid)
+                .append("  ·  ").append(proc ?: "pid ${ep.pid}")
+                .append(if (proc != null) " (pid ${ep.pid})" else "")
                 .append("  ·  ").append(ep.kind).append("  ·  本体 ").append(ep.bodyLines).append(" 行\n")
             sb.append("    ").append(ep.title.take(300)).append('\n')
         }
@@ -486,7 +499,9 @@ object McpTools {
 
         val sb = StringBuilder(seg.text.length + 256)
         sb.append("崩溃：").append(picked.sig.removePrefix("c|")).append('\n')
-        sb.append("时间：").append(picked.time).append("  ·  pid ").append(picked.pid)
+        val proc = procNameOf(picked.pid, kept)
+        sb.append("时间：").append(picked.time).append("  ·  ")
+            .append(proc?.let { "$it (pid ${picked.pid})" } ?: "pid ${picked.pid}")
             .append("  ·  ").append(picked.kind).append("  ·  同签名共 ").append(picked.repeats).append(" 次\n")
         sb.append("说明：每行前面是 `Lnn` 编号，`>>` 标在崩溃头那一行；已脱敏。\n")
         sb.append("─".repeat(40)).append('\n')
@@ -523,8 +538,13 @@ object McpTools {
         val all = (kept + window).distinctBy { it.id }.sortedBy { it.id }
         if (all.isEmpty()) return "内存窗口是空的：还没开始采集，或者刚清空过缓冲。先调 loglens_status。"
 
+        // 按时间倒序（近 → 远）。
+        // 原来是从旧到新遍历、take(limit) 取前 N 条，于是 `level:w limit 4`
+        // 在「窗口 5000 行 + 崩溃保留区 168 行」的情况下先吐 12-29 的旧崩溃，
+        // 调用方要的「最近的 W」一条都看不到。id 是全局单调递增的，
+        // 倒序遍历就等于按发生时间从近到远。
         val hits = ArrayList<LogEntry>()
-        for (e in all) {
+        for (e in all.asReversed()) {
             if (prog.eval(e, env)) hits.add(e)
         }
         if (hits.isEmpty()) {
@@ -537,7 +557,7 @@ object McpTools {
 
         val sb = StringBuilder(1024)
         sb.append("窗口 ").append(window.size).append(" 行 + 崩溃保留区 ").append(kept.size)
-            .append(" 行，命中 ").append(hits.size).append(" 行")
+            .append(" 行，命中 ").append(hits.size).append(" 行（按时间从近到远）")
         sb.append("；本次返回第 ").append(offset + 1).append("–").append(offset + page.size).append(" 条")
         if (offset + page.size < hits.size) {
             sb.append("（未完，用 offset=").append(offset + page.size).append(" 继续）")
@@ -604,6 +624,12 @@ object McpTools {
                         .append(line).append('\n')
                 }
                 return sb2.toString()
+            }
+            // 空窗口时 oldest/newest 都是 0，原来会输出「比窗口最新的一行（L0）还新」——
+            // 窗口里根本没有 L0，这句话是凭空造出来的方向判断。
+            if (all.isEmpty()) {
+                return "内存窗口和崩溃保留区都是空的：还没开始采集，或者刚清空过缓冲，" +
+                    "所以没有 id=$id 这一行。先调 loglens_status 看 capturing。"
             }
             val where = when {
                 id < oldest -> "它比窗口最老的一行（L$oldest）还早，已经被挤出去了"
@@ -871,6 +897,22 @@ object McpTools {
         sb.append("codePath：").append(info.codePath).append('\n')
         sb.append("dataDir：").append(info.dataDir).append("\n\n")
 
+        val selfPid = android.os.Process.myPid()
+        val isSelf = pkg == ctx.packageName
+        // 自授权通道下 ps 只看得见本应用自己的进程，而「本应用自己的进程」是必然存在的
+        // （这段代码就跑在里面）。原来这里输出「活着的进程（0 个）：读不到」，紧接着又补一句
+        // 「MCP 服务就跑在 pid 29717」——同一段里自己打自己，读的人不知道该信哪个。
+        // 知道自己，就直接知道自己。
+        if (isSelf && procs.list.isEmpty()) {
+            sb.append("活着的进程（1 个，只看得见本应用自己）：\n")
+            sb.append("  📱 ").append(pkg).append("  ·  pid ").append(selfPid)
+                .append("  ·  这段代码就跑在这个进程里，它一定是活的\n")
+            if (procs.blocked != null) {
+                sb.append("  看不到的是别人：自授权通道下 ps 以本应用 uid 运行，其他应用的进程表读不到，")
+                    .append("这不是权限故障，要看别的应用需要 Shizuku 的 shell 身份或 root。\n")
+            }
+            sb.append("\n")
+        } else {
         sb.append("活着的进程（").append(procs.list.size).append(" 个）：\n")
         if (procs.list.isEmpty()) {
             if (procs.blocked != null) {
@@ -893,13 +935,20 @@ object McpTools {
                     .append("  启动于 ").append(DiagRepo.fmtFull(p.startMs.takeIf { it > 0 })).append('\n')
             }
         }
+        }
 
         sb.append("\n最近退出记录（").append(exits.size).append(" 条")
         if (exitLimit < exits.size) sb.append("，只列最近 ").append(exitLimit)
         sb.append("）：\n")
         if (exits.isEmpty()) {
-            sb.append("  没有记录。\n")
-            if (exitNote.isNotBlank()) sb.append("  说明：").append(exitNote.take(300)).append('\n')
+            // 「0 条」和「读不到」是两件事：自授权通道没有 DUMP 权限时 ApplicationExitInfo
+            // 整个读不出来，写成「没有记录」等于告诉调用方「它没退出过」——那是编的。
+            if (exitNote.isNotBlank()) {
+                sb.append("  拿不到——").append(exitNote.take(300)).append('\n')
+                sb.append("  这不代表「它没有退出记录」，是这条通道读不了退出信息，要 Shizuku 或 root。\n")
+            } else {
+                sb.append("  没有记录——这个包没有任何退出记录（含正常退出）。\n")
+            }
         } else {
             exits.take(exitLimit).forEach { e ->
                 sb.append("  ").append(DiagRepo.fmt(e.at))
@@ -1004,7 +1053,9 @@ object McpTools {
             + "拿不到的会直接写「拿不到」，不会当成 0。\n")
         sb.append("─".repeat(40)).append('\n')
         sections.forEach { s ->
-            sb.append("\n【").append(s.title).append("】命中 ").append(s.found).append(" 条\n")
+            sb.append("\n【").append(s.title).append("】")
+            if (s.blocked) sb.append("未取到（这条通道读不了 dumpsys）\n")
+            else sb.append("命中 ").append(s.found).append(" 条\n")
             sb.append("结论：").append(s.conclusion).append('\n')
             if (s.body.isNotBlank()) {
                 val body = if (s.body.length > 4000) s.body.take(4000) + "\n…[该段已截断]" else s.body
@@ -1017,6 +1068,31 @@ object McpTools {
     }
 
     // ── 工具函数 ─────────────────────────────────────────────
+
+    /**
+     * 崩溃是哪个应用的？只给 `pid 10128` 用户看不懂，`com.follow.clash` 才看得懂。
+     *
+     * 先查进程名表（会话期间每 10 秒刷一次）；表里没有就回崩溃本体里找——
+     * native 崩溃头自己带进程名（`Fatal signal 6 ... pid 10128 (dev.loglens)`），
+     * Java 崩溃带 `Process: xxx, PID: 10128`。两处都没有就不编，返回 null。
+     */
+    private val PID_NAME_RE = Regex("""pid\s+(\d+)\s+\(([A-Za-z0-9_.:$-]+)\)""")
+    private val PROC_LINE_RE = Regex("""Process:\s*([A-Za-z0-9_.:$-]+),\s*PID:\s*(\d+)""")
+
+    private fun procNameOf(pid: Int, kept: List<LogEntry>): String? {
+        if (pid <= 0) return null
+        runCatching { AppGraph.procs.nameOf(pid) }.getOrNull()?.let { if (it.isNotBlank()) return it }
+        for (e in kept) {
+            if (e.pid != pid) continue
+            PID_NAME_RE.find(e.message)?.let { m ->
+                if (m.groupValues[1].toIntOrNull() == pid) return m.groupValues[2]
+            }
+            PROC_LINE_RE.find(e.message)?.let { m ->
+                if (m.groupValues[2].toIntOrNull() == pid) return m.groupValues[1]
+            }
+        }
+        return null
+    }
 
     /** 与界面列表、AI 弹窗完全相同的行格式，用户能用同一串文本在两处对着看 */
     private fun format(e: LogEntry): String = buildString {

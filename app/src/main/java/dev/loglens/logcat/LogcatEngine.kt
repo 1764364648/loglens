@@ -1033,6 +1033,13 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
         eventProcess = null
         val nh = nativeHandle
         nativeHandle = 0L
+        // 先等 native 读线程从这一批里退出来再关句柄。
+        // native 侧现在有槽锁兜底（读和关串行化），但 join 能保证关掉之后
+        // 不会有线程再从这条流里取数据、也不会在下一次循环里撞上已关的句柄。
+        // 排除自己：暂停可能就是从控制线程调过来的，别自己 join 自己。
+        runCatching {
+            outThread?.let { t -> if (t !== Thread.currentThread()) t.join(600) }
+        }
         if (nh != 0L) runCatching { LiblogReader.close(nh) }
         runCatching { pidThread?.interrupt() }
         runCatching { watchThread?.interrupt() }
