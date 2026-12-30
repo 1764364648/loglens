@@ -30,8 +30,23 @@ object LogHistory {
      * 续行是四个空格加正文，没有时间/pid。
      */
     private val LINE = Regex(
-        """^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3})\s+(\d+)\s+(\d+)\s+(\S)\s+([^:]+):[ ]?(.*)$"""
+        """^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3}|\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3})\s+(\d+)\s+(\d+)\s+(\S)\s+([^:]+):[ ]?(.*)$"""
     )
+
+    /**
+     * 统一成带年份的 23 字符时间戳，再参与字符串比较。
+     *
+     * 这条兼容分支是必须的：liblog 直读路径过去用 `MM-dd` 落盘（`EpochClock` 把年份丢了），
+     * 而正则原来只认 `yyyy-MM-dd`——那些行一条都匹配不上，崩溃前因的磁盘兜底等于一直是空的。
+     * 磁盘上的旧分片还是无年份格式，不补年份的话 `time >= beforeTime` 的字符串比较也会错位。
+     */
+    private fun normalizeTime(raw: String): String {
+        if (raw.length > 18) return raw
+        val ms = CrashEpisodes.parseTime(raw)
+        if (ms <= 0) return raw
+        return java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", java.util.Locale.US)
+            .format(java.util.Date(ms))
+    }
 
     /**
      * @param beforeTime 只要比这个时刻更早的行（崩溃头那一行本身已经在片段里了）
@@ -73,7 +88,7 @@ object LogHistory {
                     continue
                 }
                 val m = LINE.find(raw) ?: continue
-                val time = m.groupValues[1]
+                val time = normalizeTime(m.groupValues[1])
                 val msg = m.groupValues[6]
                 val cont = if (pendingCont.isEmpty()) {
                     ""

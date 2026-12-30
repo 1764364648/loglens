@@ -155,10 +155,18 @@ object CrashArchive {
                 // time|level|pid|tag|message，message 里允许出现 |
                 val p = raw.split('|', limit = 5)
                 if (p.size < 5) continue
+                // 旧存档里的时间戳可能是无年份的 MM-dd（liblog 直读路径曾经丢年份），
+                // 读回时补齐，免得回放出来的行和现采的行格式不一样、排序/比较错位。
+                val t0 = p[0].trim()
+                val time = if (t0.length > 18) t0 else {
+                    val ms = CrashEpisodes.parseTime(t0)
+                    if (ms > 0) java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", java.util.Locale.US)
+                        .format(java.util.Date(ms)) else t0
+                }
                 out.add(
                     LogEntry(
                         id = ++id,
-                        time = p[0],
+                        time = time,
                         pid = p[2].toIntOrNull() ?: 0,
                         tid = 1,
                         level = LogLevel.fromChar(p[1].firstOrNull() ?: 'I'),

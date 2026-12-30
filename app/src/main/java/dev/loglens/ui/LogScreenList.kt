@@ -575,7 +575,9 @@ internal fun LogRow(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     if (showTime) {
                         Text(
-                            entry.time.takeLast(17),
+                            // 18 = "MM-dd HH:mm:ss.SSS" 的宽度。原来写 17，最前面那位十位日
+                            // （如 12-31 的「1」）会被吃掉；时间戳统一带年份之后更不能少算。
+                            entry.time.takeLast(18),
                             style = AppType.labelSmall.copy(
                                 fontFamily = FontFamily.Monospace,
                                 fontSize = (fontSize - 1.5f).sp

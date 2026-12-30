@@ -1,3 +1,32 @@
+## 1.6.39 — 时间戳的年份：不是 MCP 的事，是全局的事
+
+1.6.38 改的两处（`CrashEpisode.parseTime` / `QuerySyntax.millisOf`）只是下游**猜**年份时的
+兜底。真正的问题在上游：`EpochClock.format` 手里握着真实 epoch 纳秒，把年月日都算出来了
+（Hinnant 的 civil_from_days），最后只往字符串里写 `MM-dd`，**年份是被主动丢掉的**。
+这台机器走的是 liblog 直读（NATIVE 模式），所以窗口里每一行的时间戳都没有年份，
+下游所有的「补当年」都是在替它补。
+
+后果不止 MCP：
+
+- **崩溃前因的磁盘兜底其实一直是空的。** `LogHistory.LINE` 要求 `yyyy-MM-dd HH:mm:ss.SSS`，
+  而落盘写的是 `entry.time`（无年份），这些行一条都匹配不上正则。1.6.30 之前那些「前因是
+  12-29 的旧堆栈」，来源一直是内存 `analysisPool`，不是磁盘。
+- UI 列表用 `takeLast(17)` 取时间宽度，而 `MM-dd HH:mm:ss.SSS` 是 18 个字符——最前面那一位
+  十位日一直在被吃掉（`12-31` 显示成 `2-31`）。
+- 跨年那一刻，所有下游的补年份都会落到未来，`session_crashes`、`age:` 过滤、`dayStart`
+  统计一起错。
+
+改动：
+
+1. `EpochClock.format` 输出完整 `yyyy-MM-dd HH:mm:ss.SSS`（`year = yoe + era*400`，`mp<=2` 时
+   `+1`）。两条解析路径（logcat 文本的 `LogcatParser.Clock` 本来就带年份）终于同一个格式。
+2. `LogHistory.LINE` 兼容无年份的旧分片，`normalizeTime` 统一补成 23 字符再参与
+   `time >= beforeTime` 的字符串比较；`CrashArchive.load` 读旧存档时同样补。
+3. `LogScreenList` 的 `takeLast(17)` → 18，`12-31` 不再显示成 `2-31`。
+   `OverlayLogService` / `SnapshotImage` 用的 `takeLast(12)` 本来就是 `HH:mm:ss.SSS`，不受影响。
+
+## 1.6.38 — 把没实测过的路径静态过了一遍，六处
+
 ## 1.6.38 — 把没实测过的路径静态过了一遍，六处
 
 1.6.37 之后停下来读代码，重点看「还没在真机上跑过」的那几条路径。
