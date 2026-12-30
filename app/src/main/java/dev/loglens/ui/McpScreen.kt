@@ -22,6 +22,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -78,6 +79,9 @@ fun McpScreen(
     var actualPort by remember { mutableIntStateOf(McpServer.port) }
     var conns by remember { mutableIntStateOf(0) }
     var tick by remember { mutableIntStateOf(0) }
+    var lastError by remember { mutableStateOf(cfg.lastError) }
+    /** 刚点开开关的时刻。用来给「开了却起不来」一个死线，超时就把开关弹回去 */
+    var enableAt by remember { mutableLongStateOf(0L) }
 
     // 服务状态在另一个线程改，这里靠轮询同步显示。2 秒一次、只读几个字段，代价可以忽略。
     LaunchedEffect(tick) {
@@ -85,6 +89,25 @@ fun McpScreen(
             running = McpServer.isRunning
             actualPort = McpServer.port
             conns = McpServer.activeConnections
+            // 开关点开 4 秒还没进入监听，就不再装作开着了：弹回去并说明原因。
+            // bind 一成功就是毫秒级的事，4 秒还没好只可能是被拒或被回收。
+            if (enabled && !running && enableAt > 0L &&
+                System.currentTimeMillis() - enableAt > 4_000L
+            ) {
+                enabled = false
+                cfg.enabled = false
+                enableAt = 0L
+                McpService.stop(context)
+                lastError = cfg.lastError
+                    ?: "服务没能起来，也没留下异常信息（多半是被系统当成后台服务回收了）"
+                cfg.lastError = lastError
+            } else if (running && enableAt > 0L) {
+                enableAt = 0L
+                lastError = null
+            } else if (!running && lastError == null) {
+                // 失败原因可能是 Service 线程写的，比这轮轮询晚到一点，这里补读一次
+                lastError = cfg.lastError
+            }
             delay(2_000L)
         }
     }
@@ -100,6 +123,9 @@ fun McpScreen(
         cfg.lanReachable = lan
         if (enabled) {
             McpService.stop(context)
+            cfg.lastError = null
+            lastError = null
+            enableAt = System.currentTimeMillis()
             McpService.start(context)
             tick++
         }
@@ -113,9 +139,17 @@ fun McpScreen(
                     Column {
                         Text("AI 接入", style = AppType.titleLarge, color = colors.onSurface)
                         Text(
-                            text = if (running) "运行中 · 端口 $actualPort" else "未开启",
+                            text = when {
+                                running -> "运行中 · 端口 $actualPort"
+                                enabled -> "已开启，但端口没起来"
+                                else -> "未开启"
+                            },
                             style = AppType.labelSmall,
-                            color = if (running) palette.info else colors.onSurfaceSecondary,
+                            color = when {
+                                running -> palette.info
+                                enabled -> palette.warn
+                                else -> colors.onSurfaceSecondary
+                            },
                             maxLines = 1
                         )
                     }
@@ -171,9 +205,34 @@ fun McpScreen(
                             onCheckedChange = { on ->
                                 enabled = on
                                 cfg.enabled = on
-                                if (on) McpService.start(context) else McpService.stop(context)
+                                if (on) {
+                                    lastError = null
+                                    cfg.lastError = null
+                                    enableAt = System.currentTimeMillis()
+                                    McpService.start(context)
+                                } else {
+                                    enableAt = 0L
+                                    McpService.stop(context)
+                                }
                                 tick++
                             }
+                        )
+                    }
+
+                    // 开着却没在监听 = 失败。这一行不给的话，用户只能看到一颗绿的开关
+                    // 和一句「未开启」，既分不清是没点开还是点开了没起来，也拿不到任何线索。
+                    if (enabled && !running) {
+                        Text(
+                            "端口没在监听，正在重试…",
+                            style = AppType.labelSmall,
+                            color = palette.warn
+                        )
+                    } else if (!enabled && !lastError.isNullOrBlank()) {
+                        Text(
+                            "上次启动失败：$lastError",
+                            style = AppType.labelSmall,
+                            color = palette.error,
+                            lineHeight = 17.sp
                         )
                     }
 

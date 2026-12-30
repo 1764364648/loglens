@@ -57,12 +57,18 @@ class McpService : Service() {
                     shutdown()
                     return START_NOT_STICKY
                 }
-                val ok = runCatching { startServer(cfg) }.isSuccess
-                if (!ok) {
-                    notifyFailed(this)
-                    stopSelf()
+                val err = runCatching { startServer(cfg) }.exceptionOrNull()
+                if (err != null) {
+                    // 一定要把原文留下来。之前这里只判 isSuccess，异常被整个吞掉，
+                    // 界面只看到「开关是开的、端口没监听」，真实原因（端口占用 / 权限被拒 /
+                    // ROM 拦前台服务）全丢了，只能猜。
+                    val detail = err.message ?: err.javaClass.simpleName
+                    cfg.lastError = "${err.javaClass.simpleName}: $detail"
+                    notifyFailed(this, detail)
+                    shutdown()
                     return START_NOT_STICKY
                 }
+                cfg.lastError = null
                 startTicking(cfg)
             }
         }
@@ -70,9 +76,17 @@ class McpService : Service() {
     }
 
     private fun startServer(cfg: McpConfig) {
-        val port = McpServer.start(this, cfg.port, cfg.lanReachable, cfg.token).getOrThrow()
-        startForegroundCompat(buildNotification(port, cfg.lanReachable, 0))
+        // 顺序重要：startForegroundService 之后系统只给 5 秒，超时直接抛
+        // ForegroundServiceDidNotStartInTimeException 打死进程。原来是先 bind 再
+        // startForeground，bind 一慢或被拒，前台身份迟迟登记不上，表现就是
+        // 「开关打了、服务没起来」且没有任何原因。现在先占住前台身份，再开端口。
+        startForegroundCompat(buildNotification(cfg.port, cfg.lanReachable, 0, starting = true))
         foregroundStarted = true
+        val port = McpServer.start(this, cfg.port, cfg.lanReachable, cfg.token).getOrThrow()
+        runCatching {
+            getSystemService(NotificationManager::class.java)
+                ?.notify(NOTI_ID, buildNotification(port, cfg.lanReachable, 0, starting = false))
+        }
     }
 
     /** 连接数是唯一会变的数字：10 秒刷一次通知，让用户扫一眼就知道有没有人在看他的日志 */
@@ -94,16 +108,20 @@ class McpService : Service() {
         }
     }
 
-    private fun buildNotification(port: Int, lan: Boolean, conns: Int): Notification {
+    private fun buildNotification(port: Int, lan: Boolean, conns: Int, starting: Boolean = false): Notification {
         val host = if (lan) {
             McpServer.localAddresses().firstOrNull() ?: "本机 IP"
         } else {
             "127.0.0.1"
         }
-        val title = "AI 接入已开启 · :$port"
+        val title = if (starting) "AI 接入正在启动 · :$port" else "AI 接入已开启 · :$port"
         val text = buildString {
-            append(host).append(':').append(port).append("/mcp")
-            if (conns > 0) append("  ·  当前 ").append(conns).append(" 个连接")
+            if (starting) {
+                append("正在占住端口，若这条通知一直不变，说明端口没能开起来")
+            } else {
+                append(host).append(':').append(port).append("/mcp")
+                if (conns > 0) append("  ·  当前 ").append(conns).append(" 个连接")
+            }
         }
         val open = PendingIntent.getActivity(
             this, 0,
@@ -138,7 +156,7 @@ class McpService : Service() {
         }
     }
 
-    private fun notifyFailed(context: Context) {
+    private fun notifyFailed(context: Context, detail: String) {
         runCatching {
             val nm = context.getSystemService(NotificationManager::class.java) ?: return
             val open = PendingIntent.getActivity(
@@ -150,7 +168,8 @@ class McpService : Service() {
                 NOTI_ID_FAILED,
                 Notification.Builder(context, CHANNEL_ID)
                     .setContentTitle("AI 接入没能启动")
-                    .setContentText("端口可能被占用，换一个端口再试")
+                    .setContentText(detail.take(140))
+                    .setStyle(Notification.BigTextStyle().bigText(detail))
                     .setSmallIcon(android.R.drawable.stat_sys_upload)
                     .setAutoCancel(true)
                     .setContentIntent(open)
@@ -210,10 +229,19 @@ class McpService : Service() {
 
         fun start(context: Context) {
             val intent = Intent(context, McpService::class.java).setAction(ACTION_START)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                context.startForegroundService(intent)
-            } else {
-                context.startService(intent)
+            // 启动请求本身也可能被系统直接拒掉（Android 12+ 的
+            // ForegroundServiceStartNotAllowedException 就发生在这一步，进程都还没起来）。
+            // 原来这里没有任何兜底，异常会甩到调用方的工作线程上，界面上什么都不会变。
+            val err = runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    context.startForegroundService(intent)
+                } else {
+                    context.startService(intent)
+                }
+            }.exceptionOrNull()
+            if (err != null) {
+                McpConfig(context).lastError =
+                    "${err.javaClass.simpleName}: ${err.message ?: "系统拒绝启动前台服务"}"
             }
         }
 

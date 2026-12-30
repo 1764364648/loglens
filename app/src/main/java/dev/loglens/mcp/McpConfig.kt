@@ -65,11 +65,27 @@ class McpConfig(context: Context) {
     /** 是否曾经生成过（只用于 UI 显示，不参与鉴权） */
     val hasToken: Boolean get() = (sp.getString(KEY_TOKEN, null)?.length ?: 0) >= 32
 
+    /**
+     * 上一次启动失败的原因（原文，含异常类名）。
+     *
+     * 之前这里没有这份记录：服务起不来时只在通知栏丢一句「端口可能被占用」，
+     * 界面上的开关照样是绿的、标题写「未开启」，用户既不知道失败、也拿不到能查的东西。
+     * 现在把真实异常留在这里，AI 接入页直接显示，端口占用、权限被拒、ROM 拦前台服务
+     * 一眼能分开。
+     */
+    var lastError: String?
+        get() = sp.getString(KEY_LAST_ERROR, null)
+        set(v) {
+            if (v == null) sp.edit().remove(KEY_LAST_ERROR).apply()
+            else sp.edit().putString(KEY_LAST_ERROR, v).apply()
+        }
+
     companion object {
         private const val KEY_ENABLED = "enabled"
         private const val KEY_PORT = "port"
         private const val KEY_LAN = "lan"
         private const val KEY_TOKEN = "token"
+        private const val KEY_LAST_ERROR = "last_error"
 
         private fun newToken(): String {
             val bytes = ByteArray(24)
