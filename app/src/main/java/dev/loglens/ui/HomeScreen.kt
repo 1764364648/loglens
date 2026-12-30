@@ -69,6 +69,7 @@ import dev.loglens.ui.mx.TextButton
 import dev.loglens.ui.mx.TopAppBar
 import dev.loglens.ui.mx.TopAppBarDefaults
 import dev.loglens.ui.theme.LocalLogPalette
+import dev.loglens.shizuku.ShellRunner
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -108,6 +109,10 @@ fun HomeScreen(
     var autoRequested by remember { mutableStateOf(false) }
     var restoredPreRecord by remember { mutableStateOf(false) }
     var lastCrash by remember { mutableStateOf(prefs.lastCrash) }
+    // 当前实际在走的采集通道。判定逻辑（root → Shizuku → 自授权）早就在 ShellRunner.backend() 里，
+    // 但首页这张卡一直只认 Shizuku，授了自授权也照旧写「Shizuku 服务」，看着像没认出来。
+    var backend by remember { mutableStateOf(ShellRunner.Backend.NONE) }
+    var selfGranted by remember { mutableStateOf(false) }
 
     // 高频开关留在首页，改一次立刻写回
     var saveToFile by remember { mutableStateOf(prefs.saveToFile) }
@@ -118,6 +123,11 @@ fun HomeScreen(
         while (true) {
             alive = ShizukuHelper.isBinderAlive()
             granted = alive && ShizukuHelper.isPermissionGranted()
+            // backend() 里含一次 su 探测（有 60s 缓存），不能放主线程
+            backend = withContext(Dispatchers.IO) { runCatching { ShellRunner.backend() }
+                .getOrDefault(ShellRunner.Backend.NONE) }
+            selfGranted = withContext(Dispatchers.IO) { runCatching { ShellRunner.readLogsGranted() }
+                .getOrDefault(false) }
             // 用户切出去装完 Shizuku 再回来，这里要能自己认出来
             if (!alive) installed = ShizukuHelper.isShizukuInstalled(context)
             // 服务一就绪就弹一次授权，免得多点一步
@@ -145,7 +155,9 @@ fun HomeScreen(
 
     val capturing = state is CaptureController.State.Capturing
     val preparing = state is CaptureController.State.Preparing
-    val ready = alive && granted
+    // 能不能开工看的是「有任意一条通道」，不是「Shizuku 授权成功」：
+    // 只认 Shizuku 会让自授权/root 的机器被灰成不可用。
+    val ready = backend != ShellRunner.Backend.NONE
     val needManual = alive && !granted && ShizukuHelper.needManualGrant(context)
 
     fun openShizuku() {
@@ -241,6 +253,8 @@ fun HomeScreen(
             ready = ready,
             granted = granted,
             needManual = needManual,
+            backend = backend,
+            selfGranted = selfGranted,
             selected = selected,
             lastCrash = lastCrash,
             state = state,
@@ -269,6 +283,8 @@ private fun HomeContent(
     ready: Boolean,
     granted: Boolean,
     needManual: Boolean,
+    backend: ShellRunner.Backend,
+    selfGranted: Boolean,
     selected: AppRepository.AppItem?,
     lastCrash: String,
     state: CaptureController.State,
@@ -319,17 +335,29 @@ private fun HomeContent(
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
                         Text(
-                            "Shizuku 服务",
+                            // 这里写的是「当前通道」而不是「Shizuku 服务」：
+                            // 授过自授权的人看到自己的通道被写成 Shizuku，会以为识别错了。
+                            "当前通道 · " + when (backend) {
+                                ShellRunner.Backend.ROOT -> "root"
+                                ShellRunner.Backend.SHIZUKU -> "Shizuku"
+                                ShellRunner.Backend.SELF_GRANT -> "自授权"
+                                ShellRunner.Backend.NONE -> "未就绪"
+                            },
                             style = MaterialTheme.typography.titleMedium,
                             color = colors.onSurface
                         )
                         Spacer(Modifier.height(2.dp))
                         Text(
-                            text = when {
-                                !installed -> "没装 Shizuku。装一个并用无线调试启动服务，才读得到别的应用日志"
-                                !alive -> "Shizuku 已装，但服务没在运行"
-                                !granted -> "已连上，还没拿到 shell 身份"
-                                else -> "就绪，shell 身份可用"
+                            text = when (backend) {
+                                ShellRunner.Backend.ROOT -> "su 可用，直接以 root 读，连弹窗都不会有"
+                                ShellRunner.Backend.SHIZUKU ->
+                                    if (granted) "就绪，shell 身份可用" else "已连上，还没拿到 shell 身份"
+                                ShellRunner.Backend.SELF_GRANT -> "READ_LOGS 已授给本包，本进程直接读，不需要 Shizuku 常驻"
+                                ShellRunner.Backend.NONE -> when {
+                                    !installed -> "没装 Shizuku。装一个并用无线调试启动服务，才读得到别的应用日志"
+                                    !alive -> "Shizuku 已装，但服务没在运行"
+                                    else -> "已连上，还没拿到 shell 身份"
+                                }
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.onSurfaceVariant
@@ -337,19 +365,36 @@ private fun HomeContent(
                     }
                     Spacer(Modifier.width(8.dp))
                     StatusChip(
-                        label = when {
-                            !installed -> "未安装"
-                            !alive -> "未启动"
-                            granted -> "已就绪"
-                            else -> "未授权"
+                        label = when (backend) {
+                            ShellRunner.Backend.ROOT, ShellRunner.Backend.SELF_GRANT -> "已就绪"
+                            ShellRunner.Backend.SHIZUKU -> if (granted) "已就绪" else "未授权"
+                            ShellRunner.Backend.NONE -> if (!installed) "未安装" else if (!alive) "未启动" else "未授权"
                         },
-                        color = when {
-                            !installed || !alive -> palette.error
-                            granted -> palette.info
-                            else -> palette.error
+                        color = when (backend) {
+                            ShellRunner.Backend.ROOT, ShellRunner.Backend.SELF_GRANT -> palette.info
+                            ShellRunner.Backend.SHIZUKU -> if (granted) palette.info else palette.error
+                            ShellRunner.Backend.NONE -> palette.error
                         }
                     )
                 }
+
+                // 自授权单独说一句。两条通道的关系不讲清，用户就会觉得「授权了却没生效」：
+                // Shizuku 在跑时优先用 shell 身份，因为 Android 13 起自授权每会话仍要过一次系统弹窗。
+                HorizontalDivider(color = colors.outlineVariant)
+                Text(
+                    text = when {
+                        backend == ShellRunner.Backend.SELF_GRANT ->
+                            "READ_LOGS 已授予本包：Shizuku 掉线、被系统杀掉，也还能继续抓"
+                        selfGranted && backend == ShellRunner.Backend.SHIZUKU ->
+                            "READ_LOGS 也已授予，但 Shizuku 在跑时优先走它——" +
+                                "Android 13 起自授权每会话仍要过一次系统弹窗，shell 身份不弹"
+                        selfGranted -> "READ_LOGS 已授予，当前走的通道用不上它"
+                        else -> "READ_LOGS 还没授予：Shizuku 一停就抓不了。点下面的按钮授一次就不用常开 Shizuku"
+                    },
+                    fontSize = 11.sp,
+                    lineHeight = 16.sp,
+                    color = if (selfGranted) colors.onSurfaceVariant else palette.warn
+                )
 
                 // 只有「拒绝且不再询问」这一种情况需要额外解释，其余靠底部主按钮就够
                 if (needManual) {
@@ -393,7 +438,7 @@ private fun HomeContent(
                     Spacer(Modifier.height(2.dp))
                     if (selected == null) {
                         Text(
-                            text = if (ready) "按 uid 过滤，覆盖该应用的全部进程" else "先完成 Shizuku 授权再选",
+                            text = if (ready) "按 uid 过滤，覆盖该应用的全部进程" else "先完成授权再选",
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.onSurfaceVariant,
                             maxLines = 1
