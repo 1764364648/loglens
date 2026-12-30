@@ -472,6 +472,24 @@ fun SettingsScreen(
                     var granting by remember { mutableStateOf(false) }
                     val scope = rememberCoroutineScope()
                     val backend = remember(shellTick) { ShellRunner.backend() }
+                    var selfGranted by remember { mutableStateOf(ShellRunner.selfGrantEver()) }
+                    var lastGrant by remember { mutableStateOf<String?>(null) }
+
+                    // 进这一页就自动把 READ_LOGS + DUMP 授到本包，不用用户去点。
+                    // 自授权的意义是「以后不靠 Shizuku 活着」，做成手动按钮等于没人会做这件事。
+                    LaunchedEffect(Unit) {
+                        if (ShellRunner.rootAvailable() || selfGranted) return@LaunchedEffect
+                        if (!ShellRunner.shizukuReady() && !ShellRunner.hasSelfReadLogs()) return@LaunchedEffect
+                        granting = true
+                        val report = withContext(Dispatchers.IO) {
+                            ShellRunner.selfGrantReadLogs(context.packageName)
+                        }
+                        granting = false
+                        selfGranted = report.ok
+                        shellTick++
+                        lastGrant = if (report.ok) "已自授权：之后不再依赖 Shizuku 活着"
+                        else "自动自授权没成功：${report.detail}"
+                    }
 
                     Text(
                         text = "当前通道：" + when (backend) {
@@ -498,14 +516,16 @@ fun SettingsScreen(
                                 "注意：Android 13 起系统要求每次会话在弹窗里点一次「允许访问一次」才放行全部日志，这是系统限制，App 绕不过；想免弹窗只能开 root 或用 Shizuku。"
                             else "")
                             ShellRunner.Backend.SHIZUKU ->
-                                "现在只靠 Shizuku：它被系统杀掉或手机重启后采集会断流，得重新激活一次无线调试。"
+                                if (selfGranted)
+                                    "Shizuku 在位，READ_LOGS 也已授到本包：Shizuku 被杀掉后采集还能继续，只有诊断页要用它。"
+                                else
+                                    "现在只靠 Shizuku：它被系统杀掉或手机重启后采集会断流，得重新激活一次无线调试。"
                             ShellRunner.Backend.NONE ->
-                                "还没有可用通道。先在首页把 Shizuku 启动并授权，再来这里自授权。"
+                                "还没有可用通道。先在首页把 Shizuku 启动并授权，这一页会自动把 READ_LOGS 授到本包，不用你点。"
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.onSurfaceVariant
                     )
-                    var lastGrant by remember { mutableStateOf<String?>(null) }
                     if (backend == ShellRunner.Backend.SHIZUKU || backend == ShellRunner.Backend.NONE ||
                         backend == ShellRunner.Backend.SELF_GRANT
                     ) {
@@ -520,15 +540,22 @@ fun SettingsScreen(
                                             ShellRunner.selfGrantReadLogs(context.packageName)
                                         }
                                         granting = false
+                                        selfGranted = report.ok
                                         shellTick++
                                         lastGrant = if (report.ok) "已自授权：之后不再依赖 Shizuku 活着"
                                         else "没成功：${report.detail}"
                                         Toast.makeText(context, lastGrant, Toast.LENGTH_LONG).show()
                                     }
                                 },
-                                enabled = !granting
+                                enabled = !granting && !selfGranted
                             ) {
-                                Text(if (granting) "授权中…" else "自授权 READ_LOGS + DUMP（不再依赖 Shizuku）")
+                                Text(
+                                    when {
+                                        granting -> "授权中…"
+                                        selfGranted -> "已自授权 READ_LOGS + DUMP"
+                                        else -> "重试自授权（自动那次没成功）"
+                                    }
+                                )
                             }
                             Spacer(Modifier.width(4.dp))
                             TextButton(
@@ -679,8 +706,8 @@ fun SettingsScreen(
                         )
                     }
                     Text(
-                        "日志读取依赖 Shizuku 的 shell 身份（uid 2000）。" +
-                            "Shizuku 服务被系统杀掉后，需要重新用无线调试启动它，再回来授权一次。",
+                        "日志读取先借 Shizuku 的 shell 身份（uid 2000），启动时会自动把 READ_LOGS 授到本包；" +
+                            "授过之后 Shizuku 被系统杀掉也不用再回来点一次。",
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.onSurfaceVariant,
                         lineHeight = 18.sp

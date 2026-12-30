@@ -37,12 +37,16 @@ class LogApp : Application() {
             )
         }
 
-        // 一次性自授权：借 Shizuku 把 READ_LOGS 授给本包，之后 Shizuku 被杀也能继续抓。
+        // 自动自授权：借 Shizuku（或 root）把 READ_LOGS + DUMP 授给本包，之后 Shizuku 被杀也能继续抓。
+        // 这件事必须是自动的——它存在的全部意义就是「以后不用靠 Shizuku 活着」，
+        // 让用户自己去设置页点一下，等于这件事永远不会发生。
         // 放在后台线程，失败（Shizuku 没起/没授权/ROM 拒绝）不影响启动。
         Thread {
             runCatching {
-                // 有 root 或 Shizuku 就不用自授权：Android 13 上探一次 READ_LOGS 就会弹一次系统弹窗
-                if (!ShellRunner.rootAvailable() && !ShellRunner.shizukuReady() && !ShellRunner.hasSelfReadLogs()) {
+                // 有 root 时不需要这层（root 通道本身更强）；授过一次就不再重复，避免每次启动都跑一遍提权
+                if (!ShellRunner.rootAvailable() && !ShellRunner.selfGrantEver() &&
+                    (ShellRunner.shizukuReady() || ShellRunner.hasSelfReadLogs())
+                ) {
                     val report = ShellRunner.selfGrantReadLogs(packageName)
                     SelfLog.i(
                         "perm",
