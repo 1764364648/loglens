@@ -19,6 +19,16 @@ class LogRepository(private val defaultCapacity: Int = 5000) {
     private val pending = ArrayList<LogEntry>()
 
     /**
+     * 崩溃段保留区：崩溃是这里最该留住的东西，不能跟普通行一起被环形缓冲滚掉。
+     *
+     * 实测到的坑：抓 160 万条时崩过 3 次，但崩溃段早在第 5000 行就被挤出 buffer，
+     * 顶部写着「会话崩溃 3」，点「只看崩溃」却是 0 条——计数和列表两套口径互相打脸。
+     * 所以崩溃头 + 它的续行单独留一份（只按崩溃量淘汰，与普通日志的滚动无关）。
+     */
+    private val crashKeep = ArrayDeque<LogEntry>()
+    private var inCrash = false
+
+    /**
      * 行号发号器。
      *
      * 原来走 `synchronized(lock) { ++seq }`：每一行日志在解析阶段就要拿一次仓库的全局锁，
@@ -28,6 +38,9 @@ class LogRepository(private val defaultCapacity: Int = 5000) {
     private val seq = AtomicLong(0)
 
     private var totalValue = 0L
+
+    /** 崩溃段最多留多少行：按崩溃量存，正常会话远达不到这个数 */
+    private val CRASH_KEEP_MAX = 6000
     private var crashValue = 0
 
     @Volatile
@@ -59,6 +72,16 @@ class LogRepository(private val defaultCapacity: Int = 5000) {
                 crash = true
             }
             while (buffer.size > capacity) buffer.removeFirst()
+            // 崩溃头开启一段，后面的续行（堆栈体）跟着一起留；遇到普通行就收尾
+            if (crash) {
+                inCrash = true
+                crashKeep.addLast(entry)
+            } else if (inCrash && entry.isContinuation) {
+                crashKeep.addLast(entry)
+            } else if (inCrash) {
+                inCrash = false
+            }
+            while (crashKeep.size > CRASH_KEEP_MAX) crashKeep.removeFirst()
             pending.add(entry)
             if (pending.size > capacity) {
                 // 极端刷屏场景，丢弃待消费队列头部，避免内存膨胀
@@ -123,10 +146,15 @@ class LogRepository(private val defaultCapacity: Int = 5000) {
 
     fun statsSnapshot(): Stats = synchronized(lock) { Stats(totalValue, crashValue) }
 
+    /** 内存里还留着的崩溃段（旧→新）。「只看崩溃」要能看到滚出主缓冲的那几次 */
+    fun crashKept(): List<LogEntry> = synchronized(lock) { ArrayList(crashKeep) }
+
     fun clear() {
         synchronized(lock) {
             buffer.clear()
             pending.clear()
+            crashKeep.clear()
+            inCrash = false
             totalValue = 0
             crashValue = 0
         }

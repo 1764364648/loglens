@@ -163,7 +163,10 @@ internal fun ColumnScope.LogListArea(
             EmptyLogs(
                 blocked = blocked,
                 hasAny = ui.items.isNotEmpty(),
-                onlyBookmarked = ui.onlyBookmarked
+                onlyBookmarked = ui.onlyBookmarked,
+                crashOnly = ui.onlyCrash,
+                crashTotal = ui.stats.crashes,
+                onOpenArchive = { ui.archiveOpen = true }
             )
         } else {
             Row(Modifier.fillMaxSize()) {
@@ -336,7 +339,15 @@ internal fun ChannelBlockedCard(
 }
 
 @Composable
-internal fun EmptyLogs(blocked: Boolean, hasAny: Boolean, onlyBookmarked: Boolean) {
+internal fun EmptyLogs(
+    blocked: Boolean,
+    hasAny: Boolean,
+    onlyBookmarked: Boolean,
+    /** 只看崩溃却一条都没有时，要说明「崩过的那几次去哪了」，别只丢一句没有匹配 */
+    crashOnly: Boolean = false,
+    crashTotal: Int = 0,
+    onOpenArchive: (() -> Unit)? = null
+) {
     val colors = MaterialTheme.colorScheme
     val palette = LocalLogPalette.current
 
@@ -356,6 +367,9 @@ internal fun EmptyLogs(blocked: Boolean, hasAny: Boolean, onlyBookmarked: Boolea
                 text = when {
                     blocked -> "系统把日志通道掐了，按上面的步骤打开 AP 日志"
                     onlyBookmarked -> "还没有收藏任何一行，长按日志可以把关键行存成书签"
+                    crashOnly && crashTotal > 0 ->
+                        "本会话崩过 $crashTotal 次，但那些崩溃段已经不在内存里了（被普通日志挤出了缓冲）。" +
+                            "崩溃存档里存着落盘的完整段，可以直接拿去分析。"
                     !hasAny -> "还没等到日志，去目标应用里点一下就有"
                     else -> "当前筛选条件下没有匹配的日志"
                 },
@@ -363,6 +377,12 @@ internal fun EmptyLogs(blocked: Boolean, hasAny: Boolean, onlyBookmarked: Boolea
                 color = colors.onSurfaceVariant,
                 textAlign = TextAlign.Center
             )
+            if (crashOnly && crashTotal > 0 && onOpenArchive != null) {
+                Spacer(Modifier.height(6.dp))
+                TextButton(onClick = onOpenArchive) {
+                    Text("打开崩溃存档", style = MaterialTheme.typography.labelLarge, color = palette.info)
+                }
+            }
         }
     }
 }

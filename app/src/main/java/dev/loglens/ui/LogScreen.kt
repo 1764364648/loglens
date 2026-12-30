@@ -460,10 +460,22 @@ fun LogScreen(
         }
     }
 
-    val snapshot = when {
+    val baseRows = when {
                             ui.onlyBookmarked -> Bookmarks.entries.toList()
                             else -> ui.items.toList()
                         }
+    // 看崩溃时把「崩溃保留区」并进来：崩溃段不再随普通日志的环形缓冲一起消失，
+    // 否则会出现顶部写「会话崩溃 3」、点「只看崩溃」却是 0 条的自相矛盾
+    val crashView = ui.onlyCrash || ui.query.contains("is:crash")
+    val snapshot = if (crashView) {
+        val kept = logs.crashKept()
+        if (kept.isEmpty()) baseRows else {
+            val have = baseRows.mapTo(HashSet()) { it.id }
+            val extra = kept.filter { it.id !in have }
+            // items 是旧→新（堆栈续行跟在自己的头后面才显示得出来），合并后必须保持这个顺序
+            if (extra.isEmpty()) baseRows else (baseRows + extra).sortedBy { it.id }
+        }
+    } else baseRows
     val viewKey = ui.bookmarkVersion
     // 一遍遍历同时得到「可视行」和「各级别条数」：
     // 两者只差一个 minPriority，所以先用不含级别的条件判一次，再各取所需。
@@ -474,18 +486,19 @@ fun LogScreen(
         val counts = IntArray(5)
         var prevShown = false
         for (e in snapshot) {
+            // 续行（异常堆栈体）是 RAW，本身永远匹配不上 is:crash / 等级 / 关键词，
+            // 所以必须先按续行规则处理，再谈筛选条件；否则「只看崩溃」只剩一行
+            // FATAL EXCEPTION，堆栈全被条件掐掉。续行只跟随上一行，也不参与级别计数
+            if (e.isContinuation) {
+                if (prevShown) rows.add(e)
+                continue
+            }
             val marked = Bookmarks.has(e)
             if (!compiled.acceptIgnoringLevel(e, marked, env)) {
                 prevShown = false
                 continue
             }
             val p = e.level.priority
-            if (e.isContinuation) {
-                // 续行（异常堆栈体）是 RAW，但它是上一行的内容：上一行过筛就跟着显示。
-                // 它不参与级别计数，否则一次崩溃的几十行堆栈会把 ERROR 计数撑大
-                if (prevShown) rows.add(e)
-                continue
-            }
             prevShown = false
             // 非续行的纯 RAW 行不参与计数也不显示，与原逻辑一致
             if (p < LogLevel.VERBOSE.priority) continue
