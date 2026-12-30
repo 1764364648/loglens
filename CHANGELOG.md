@@ -1,3 +1,68 @@
+## 1.6.22 — AI 接入：手机开一个 MCP 端点，让电脑上的 AI 读日志
+
+手机屏幕装不下一次排查：弹窗里三轮追问就到顶，长堆栈要反复上下滑，改完代码还得再抓一遍。
+所以这一版把日志往回倒一个方向——**手机开端口，电脑上的 AI 客户端连进来自己取**。
+
+**为什么不引现成的库**
+
+把能抄的都查了一遍，结论是「能抄代码，不能抄依赖」：
+
+| 项目 | 形态 | 为什么没用 |
+|---|---|---|
+| cyclops-top/android-mcp | 注解式工具注册 + Ktor CIO | minSdk 29，我们是 26；Ktor 让 2.5MB 的包多 1~2MB |
+| kaeawc/android-mcp-sdk | 一个 debugImplementation 自动起服务 | 仓库已 **Public archive**，且 release 构建会故意抛异常 |
+| axonixtools/PocketMCP | 完整产品 + 连接页 + mDNS | Ktor Netty 太重，UI 层借鉴了它的连接流程 |
+| qazmko72/android-mcp-server | 安全策略做得最细 | 思路照抄（Bearer + 常量时间比较 + 仅绑局域网），代码没搬 |
+| android-log-mcp | 电脑侧，读 logcat | 工具语义照抄（is:crash / 崩溃按签名分组 / age 时间窗） |
+
+最后自己写了 `MiniHttp`：`ServerSocket` + 手写 HTTP/1.1 分帧，两百多行，**体积零增长**。
+MCP 的 Streamable HTTP 明确允许「POST 一个 JSON-RPC、回一个 JSON」不开 SSE，
+这条路兼容面最宽，Claude Code / Cursor / Codex / 自己写的脚本都能连。
+
+**关于前台服务类型，一个容易踩的坑**
+
+`dataSync` 从 Android 15 起有「每 24 小时累计 6 小时」的硬上限，超了系统直接掐；
+`specialUse` 没有这个计时器。采集服务一直用的 specialUse，MCP 服务沿用同一套。
+
+**五个工具，全部只读**
+
+| 工具 | 作用 |
+|---|---|
+| `loglens_status` | 在不在采集、抓的哪个包、窗口多少行、崩溃几次——先看家底 |
+| `list_crashes` | 按异常签名分组的崩溃清单，最近优先，带 `since:10m` 过滤 |
+| `get_crash` | 完整堆栈 + 崩溃前 15 行前因 + 系统侧收尸记录，已编号已脱敏 |
+| `search_logs` | 直接跑用户天天用的 `QuerySyntax`，`is:crash` / `tag:` / `age:` 一个字不改 |
+| `get_context` | 给一个行 id，往前后看，命中行标 `>>` |
+
+设计上守住一条：**不给 AI 新口径，只给它界面上已经有的那套**。
+行编号沿用 `Lnn | ` 前缀，AI 说「L12」，用户在手机界面上能找到同一行；
+崩溃按 `CrashEpisodes.signatureOf` 分组，和崩溃统计面板同源；脱敏走同一个 `Redact`。
+
+**刻意没做的**
+
+- 没有清缓冲、改设置、启停采集的工具——动状态会毁掉用户手上的现场
+- 没有 resources / prompts / sampling，多声明一个能力客户端就多问一次
+- 没有 TLS 和内网穿透，只绑局域网
+- token **明文存在 App 私有目录**，没做 Keystore 加密：能读 /data/data 的人本来也能读日志，
+  加一层 AES 只会多出「密钥失效后 token 静默变空」这个失败模式。这一点在界面上如实写了
+
+**`initialize` 的 instructions 里写了三条硬约束**，和 App 内 AI 弹窗的提示词同源：
+只能基于返回的行下结论、定位不了就直说、不要向用户要 tombstone / mapping 这类日志外的材料。
+
+**验证**
+
+- `MiniHttpTest` 新增 10 例 JVM 测试：分帧、Content-Length、256KB 大 body、
+  中文与引号转义、header 大小写、404/405 带说明、handler 抛异常回 500、
+  客户端发半个请求就断开、同端口立即重绑、连续 20 请求
+- 全量 **266 例全绿**（原 256 + 10）
+- 协议层没法在 JVM 测（`org.json` 在单测里 not mocked），靠真机握手验证
+
+**怎么连**
+
+手机上：工具箱 → AI 接入 → 打开开关，页面直接给出端点和 token，两步复制。
+电脑上：`claude mcp add --transport http loglens http://<手机IP>:8765/mcp --header "Authorization: Bearer <token>"`
+连不上先 `curl http://<手机IP>:8765/health`：能看到 ok 就是端口通，问题在 token 或客户端配置。
+
 ## 1.6.17 — 按官方的做法查 Shizuku 与 root
 
 查了 Shizuku 官方 API、RikkaW 在 issue #73 的答复、OWASP MASTG 与 RootBeer，做法和"定时轮询 + 起 su 撞"不一样：

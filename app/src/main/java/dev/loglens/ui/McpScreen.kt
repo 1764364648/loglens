@@ -1,0 +1,402 @@
+package dev.loglens.ui
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.widget.Toast
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import dev.loglens.mcp.McpConfig
+import dev.loglens.mcp.McpServer
+import dev.loglens.mcp.McpTools
+import dev.loglens.service.McpService
+import dev.loglens.ui.mx.Button
+import dev.loglens.ui.mx.Card
+import dev.loglens.ui.mx.CardDefaults
+import dev.loglens.ui.mx.ExperimentalMaterial3Api
+import dev.loglens.ui.mx.Icon
+import dev.loglens.ui.mx.IconButton
+import dev.loglens.ui.mx.OutlinedButton
+import dev.loglens.ui.mx.OutlinedTextField
+import dev.loglens.ui.mx.Scaffold
+import dev.loglens.ui.mx.Switch
+import dev.loglens.ui.mx.Text
+import dev.loglens.ui.mx.TopAppBar
+import dev.loglens.ui.mx.TopAppBarDefaults
+import dev.loglens.ui.theme.AppType
+import dev.loglens.ui.theme.LocalLogPalette
+import kotlinx.coroutines.delay
+import top.yukonga.miuix.kmp.theme.MiuixTheme
+
+/**
+ * AI 接入（MCP）页面。
+ *
+ * 这一页只解决三件事：开没开、从哪儿连、拿什么凭证。
+ * 刻意不放「日志内容预览」——那已经在日志页了，这里再放一份只会让人以为
+ * 两处看到的是两份数据。
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun McpScreen(
+    onBack: () -> Unit
+) {
+    val context = LocalContext.current
+    val colors = MiuixTheme.colorScheme
+    val palette = LocalLogPalette.current
+    val cfg = remember { McpConfig(context) }
+
+    var enabled by remember { mutableStateOf(cfg.enabled) }
+    var portText by remember { mutableStateOf(cfg.port.toString()) }
+    var lan by remember { mutableStateOf(cfg.lanReachable) }
+    var token by remember { mutableStateOf(cfg.token) }
+    var running by remember { mutableStateOf(McpServer.isRunning) }
+    var actualPort by remember { mutableIntStateOf(McpServer.port) }
+    var conns by remember { mutableIntStateOf(0) }
+    var tick by remember { mutableIntStateOf(0) }
+
+    // 服务状态在另一个线程改，这里靠轮询同步显示。2 秒一次、只读几个字段，代价可以忽略。
+    LaunchedEffect(tick) {
+        while (true) {
+            running = McpServer.isRunning
+            actualPort = McpServer.port
+            conns = McpServer.activeConnections
+            delay(2_000L)
+        }
+    }
+
+    val host = remember(tick, lan, running) {
+        if (lan) McpServer.localAddresses().firstOrNull() ?: "本机 IP" else "127.0.0.1"
+    }
+    val endpoint = "http://$host:${if (running) actualPort else portText.toIntOrNull() ?: cfg.port}/mcp"
+
+    fun applyAndRestart() {
+        cfg.port = portText.toIntOrNull() ?: cfg.port
+        portText = cfg.port.toString()
+        cfg.lanReachable = lan
+        if (enabled) {
+            McpService.stop(context)
+            McpService.start(context)
+            tick++
+        }
+    }
+
+    Scaffold(
+        containerColor = colors.background,
+        topBar = {
+            TopAppBar(
+                title = {
+                    Column {
+                        Text("AI 接入", style = AppType.titleLarge, color = colors.onSurface)
+                        Text(
+                            text = if (running) "运行中 · 端口 $actualPort" else "未开启",
+                            style = AppType.labelSmall,
+                            color = if (running) palette.info else colors.onSurfaceSecondary,
+                            maxLines = 1
+                        )
+                    }
+                },
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回", tint = colors.onSurface)
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = colors.background)
+            )
+        }
+    ) { pad ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(pad)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Spacer(Modifier.height(4.dp))
+
+            // ── 开关与端点 ────────────────────────────────────
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = colors.surfaceVariant)
+            ) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    SectionHeader("MCP 服务")
+                    Text(
+                        "开一个本机端口，让电脑上的 AI 客户端（Claude Code / Cursor / Codex）直接读这份日志。" +
+                            "只读：不能清缓冲、不能改设置、不能启停采集。",
+                        style = AppType.bodySmall,
+                        color = colors.onSurfaceSecondary,
+                        lineHeight = 18.sp
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text("启用", style = AppType.bodyMedium, color = colors.onSurface)
+                            Text(
+                                if (running) "已监听 · $conns 个连接" else "关闭后端口立即释放",
+                                style = AppType.labelSmall,
+                                color = colors.onSurfaceSecondary
+                            )
+                        }
+                        Switch(
+                            checked = enabled,
+                            onCheckedChange = { on ->
+                                enabled = on
+                                cfg.enabled = on
+                                if (on) McpService.start(context) else McpService.stop(context)
+                                tick++
+                            }
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text("局域网可访问", style = AppType.bodyMedium, color = colors.onSurface)
+                            Text(
+                                if (lan) "同 Wi-Fi 的电脑可直接连" else "只有 adb forward 能连（更安全）",
+                                style = AppType.labelSmall,
+                                color = colors.onSurfaceSecondary
+                            )
+                        }
+                        Switch(
+                            checked = lan,
+                            onCheckedChange = { v ->
+                                lan = v
+                                applyAndRestart()
+                            }
+                        )
+                    }
+
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedTextField(
+                            value = portText,
+                            onValueChange = { s ->
+                                val clean = s.filter { it.isDigit() }.take(5)
+                                portText = clean
+                            },
+                            modifier = Modifier.weight(1f),
+                            label = { Text("端口", style = AppType.labelSmall) },
+                            singleLine = true
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        OutlinedButton(
+                            onClick = { applyAndRestart() },
+                            modifier = Modifier.height(48.dp),
+                            shape = RoundedCornerShape(14.dp)
+                        ) { Text("应用") }
+                    }
+
+                    CopyRow(
+                        label = "端点",
+                        value = endpoint,
+                        mono = true,
+                        onCopied = { toast(context, "端点已复制") }
+                    )
+                }
+            }
+
+            // ── 凭证 ──────────────────────────────────────────
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = colors.surfaceVariant)
+            ) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    SectionHeader("访问令牌")
+                    Text(
+                        "每个请求都要带这个 Bearer token，没有它就 401。点「换一个」当场作废旧的那份。",
+                        style = AppType.bodySmall,
+                        color = colors.onSurfaceSecondary,
+                        lineHeight = 18.sp
+                    )
+                    CopyRow(
+                        label = "token",
+                        value = token,
+                        mono = true,
+                        mask = true,
+                        onCopied = { toast(context, "token 已复制") }
+                    )
+                    OutlinedButton(
+                        onClick = {
+                            token = cfg.rotateToken()
+                            applyAndRestart()
+                            toast(context, "已换新 token，旧的立即失效")
+                        },
+                        modifier = Modifier.fillMaxWidth().height(48.dp),
+                        shape = RoundedCornerShape(14.dp)
+                    ) { Text("换一个") }
+                }
+            }
+
+            // ── 怎么连 ────────────────────────────────────────
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = colors.surfaceVariant)
+            ) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    SectionHeader("三步连上")
+                    Text(
+                        "1. 手机和电脑连同一个 Wi-Fi（或 USB + adb forward）\n" +
+                            "2. 电脑上跑下面那条命令\n" +
+                            "3. 让 AI 先问「日志现在什么状态」",
+                        style = AppType.bodySmall,
+                        color = colors.onSurfaceSecondary,
+                        lineHeight = 20.sp
+                    )
+
+                    val cmd = "claude mcp add --transport http loglens $endpoint --header \"Authorization: Bearer $token\""
+                    CopyRow(
+                        label = "Claude Code",
+                        value = cmd,
+                        mono = true,
+                        onCopied = { toast(context, "命令已复制") }
+                    )
+
+                    val json = """
+                        {
+                          "mcpServers": {
+                            "loglens": {
+                              "type": "http",
+                              "url": "$endpoint",
+                              "headers": { "Authorization": "Bearer $token" }
+                            }
+                          }
+                        }
+                    """.trimIndent()
+                    CopyRow(
+                        label = "通用 JSON（Cursor / Codex）",
+                        value = json,
+                        mono = true,
+                        onCopied = { toast(context, "配置已复制") }
+                    )
+
+                    Text(
+                        "连不上先做一件事：电脑浏览器打开 http://$host:${if (running) actualPort else cfg.port}/health" +
+                            " —— 能看到 ok 就是端口通，问题出在 token 或客户端配置；看不到就是网络或端口被占。",
+                        style = AppType.labelSmall,
+                        color = colors.onSurfaceSecondary,
+                        lineHeight = 16.sp
+                    )
+                }
+            }
+
+            // ── 工具 ──────────────────────────────────────────
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = colors.surfaceVariant)
+            ) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SectionHeader("AI 能用的 ${McpTools.tools.size} 个工具")
+                    McpTools.tools.forEach { t ->
+                        Column {
+                            Text(t.name, style = AppType.labelMedium, color = colors.onSurface, fontFamily = FontFamily.Monospace)
+                            Text(
+                                t.title,
+                                style = AppType.bodySmall,
+                                color = colors.onSurfaceSecondary,
+                                lineHeight = 16.sp
+                            )
+                        }
+                    }
+                }
+            }
+
+            // ── 边界 ──────────────────────────────────────────
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = colors.surfaceVariant)
+            ) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SectionHeader("这条通道的边界")
+                    Text(
+                        "· 只读：没有任何能清缓冲、改设置、启停采集的工具\n" +
+                            "· 默认脱敏：token、手机号、长串路径在返回前已按 App 内同一套规则替换\n" +
+                            "· 只绑局域网：不往公网暴露，也没有做内网穿透\n" +
+                            "· 关掉开关或划掉通知，端口当场释放\n" +
+                            "· token 明文存在 App 私有目录里 —— 能读 /data/data 的人本来也能读日志，" +
+                            "所以没做 Keystore 加密，别把它当第二道防线",
+                        style = AppType.bodySmall,
+                        color = colors.onSurfaceSecondary,
+                        lineHeight = 18.sp
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(16.dp))
+        }
+    }
+}
+
+@Composable
+private fun CopyRow(
+    label: String,
+    value: String,
+    mono: Boolean,
+    mask: Boolean = false,
+    onCopied: () -> Unit
+) {
+    val context = LocalContext.current
+    val colors = MiuixTheme.colorScheme
+    val shown = if (mask && value.length > 12) value.take(6) + "…" + value.takeLast(4) else value
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(label, style = AppType.labelSmall, color = colors.onSurfaceSecondary)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = shown,
+                style = AppType.bodySmall,
+                color = colors.onSurface,
+                fontFamily = if (mono) FontFamily.Monospace else FontFamily.Default,
+                maxLines = 3,
+                modifier = Modifier.weight(1f)
+            )
+            Spacer(Modifier.width(8.dp))
+            OutlinedButton(
+                onClick = {
+                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                    cm?.setPrimaryClip(ClipData.newPlainText(label, value))
+                    onCopied()
+                },
+                modifier = Modifier.height(36.dp),
+                shape = RoundedCornerShape(12.dp)
+            ) { Text("复制", style = AppType.labelSmall) }
+        }
+    }
+}
+
+private fun toast(context: Context, msg: String) {
+    runCatching { Toast.makeText(context, msg, Toast.LENGTH_SHORT).show() }
+}

@@ -30,6 +30,7 @@ import dev.loglens.ui.FeedbackScreen
 import dev.loglens.ui.ForensicsScreen
 import dev.loglens.ui.HomeScreen
 import dev.loglens.ui.LogScreen
+import dev.loglens.ui.McpScreen
 import dev.loglens.ui.NetScreen
 import dev.loglens.ui.ResourceScreen
 import dev.loglens.ui.SettingsScreen
@@ -68,7 +69,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private enum class Screen { Home, Picker, Logs, Diag, Forensic, Settings, Tools, Net, Resources, Feedback }
+private enum class Screen { Home, Picker, Logs, Diag, Forensic, Settings, Tools, Net, Resources, Feedback, Mcp }
 
 @Composable
 private fun AppRoot(host: LogApp) {
@@ -116,7 +117,7 @@ private fun AppRoot(host: LogApp) {
     // 二级页返回：从诊断/取证回来落回工具箱，其余一律回首页
     BackHandler(enabled = screen != Screen.Home) {
         screen = when (screen) {
-            Screen.Diag, Screen.Forensic, Screen.Net, Screen.Resources, Screen.Feedback -> Screen.Tools
+            Screen.Diag, Screen.Forensic, Screen.Net, Screen.Resources, Screen.Feedback, Screen.Mcp -> Screen.Tools
             else -> Screen.Home
         }
     }
@@ -207,9 +208,12 @@ private fun AppRoot(host: LogApp) {
                 }
                 screen = Screen.Resources
             },
+            onOpenMcp = { screen = Screen.Mcp },
             onOpenFeedback = { screen = Screen.Feedback },
             onBack = { screen = Screen.Home }
         )
+
+        Screen.Mcp -> McpScreen(onBack = { screen = Screen.Tools })
 
         Screen.Resources -> ResourceScreen(
             prefs = prefs,

@@ -53,6 +53,7 @@ fun ToolsScreen(
     onOpenForensics: () -> Unit,
     onOpenNet: () -> Unit,
     onOpenResources: () -> Unit,
+    onOpenMcp: () -> Unit,
     onOpenFeedback: () -> Unit,
     onBack: () -> Unit
 ) {
@@ -254,6 +255,36 @@ fun ToolsScreen(
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
+                    SectionHeader("AI 接入")
+                    Text(
+                        "在手机上开一个本机 MCP 端点，让你电脑上的 AI 客户端（Claude Code / Cursor / Codex）" +
+                            "直接读这份日志：先要状态、再看崩溃清单、按需取前因、按语法搜。只读、要 token、" +
+                            "默认脱敏，没有清缓冲和改设置的口子。",
+                        style = AppType.bodySmall,
+                        color = colors.onSurfaceSecondary,
+                        lineHeight = 18.sp
+                    )
+                    OutlinedButton(
+                        onClick = onOpenMcp,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp),
+                        shape = RoundedCornerShape(14.dp)
+                    ) {
+                        Text("打开 AI 接入")
+                    }
+                }
+            }
+
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = colors.surfaceVariant)
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
                     SectionHeader("问题反馈")
                     Text(
                         "LogLens 自己出问题时（采集拉不起来、悬浮窗不出现、直接崩了），这里摊开它自己的运行日志：" +
@@ -275,7 +306,7 @@ fun ToolsScreen(
             }
 
             Text(
-                text = "前四个工具都会自动带上首页选中的目标应用；换应用回首页重选即可。",
+                text = "诊断 / 取证 / 资源分析都会自动带上首页选中的目标应用；换应用回首页重选即可。AI 接入不受目标应用限制，读的是当前内存里的全部日志。",
                 style = AppType.labelSmall,
                 color = colors.onSurfaceSecondary,
                 modifier = Modifier.padding(top = 4.dp, bottom = 16.dp)

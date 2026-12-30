@@ -95,6 +95,21 @@
                 android:value="Continuous logcat stream capture requested by the user" />
         </service>
 
+        <!--
+          AI 接入（MCP）：外部客户端随时可能发起连接，必须有前台服务保住进程，
+          否则退到后台几秒就被回收，电脑那头只会看到 Connection refused。
+          同样用 specialUse —— dataSync 在 Android 15 起有「每 24 小时累计 6 小时」的硬上限。
+        -->
+        <service
+            android:name=".service.McpService"
+            android:enabled="true"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Local MCP endpoint letting the user's own AI client read captured logs" />
+        </service>
+
         <service
             android:name=".service.OverlayLogService"
             android:enabled="true"

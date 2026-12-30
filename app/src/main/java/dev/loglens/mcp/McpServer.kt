@@ -1,0 +1,335 @@
+package dev.loglens.mcp
+
+import dev.loglens.BuildConfig
+import org.json.JSONArray
+import org.json.JSONException
+import org.json.JSONObject
+import java.net.Inet4Address
+import java.net.NetworkInterface
+import java.security.MessageDigest
+import java.util.concurrent.atomic.AtomicReference
+
+/**
+ * MCP over Streamable HTTP 的服务端。
+ *
+ * 只实现协议里真正会走到的部分：`initialize`、`notifications/initialized`、
+ * `tools/list`、`tools/call`、`ping`。没有 resources / prompts / sampling——
+ * 这个 App 的对外能力就是「读日志」，多声明一个能力只会让客户端多问一次。
+ *
+ * 传输上走的是「POST 一个 JSON-RPC，回一个 JSON」这条最老的路径：
+ * Streamable HTTP 规范明确允许服务端直接回 application/json 而不开 SSE，
+ * 好处是客户端兼容面最宽（Claude Code / Cursor / Codex / 各种自写脚本都能连），
+ * 坏处是没有流式进度——日志查询本来就是毫秒级返回，用不上。
+ */
+object McpServer {
+
+    private val http = AtomicReference<MiniHttp?>(null)
+
+    @Volatile
+    private var currentToken: String = ""
+
+    @Volatile
+    private var boundPort: Int = 0
+
+    @Volatile
+    private var boundLan: Boolean = false
+
+    val isRunning: Boolean get() = http.get()?.isRunning == true
+    val port: Int get() = boundPort
+    val lanReachable: Boolean get() = boundLan
+    val activeConnections: Int get() = http.get()?.activeConnections?.get() ?: 0
+
+    /** 服务端标识：客户端会在 initialize 结果里看到它 */
+    private const val SERVER_NAME = "loglens"
+
+    /** 没有协商到客户端版本时回退到这个。它是目前被客户端普遍接受的基线 */
+    private const val DEFAULT_PROTOCOL = "2025-06-18"
+
+    /**
+     * 起服务。已经在跑会先停掉（改端口、换 token 都走这条）。
+     *
+     * @return 实际监听端口
+     */
+    @Synchronized
+    fun start(port: Int, lan: Boolean, token: String): Result<Int> = runCatching {
+        stop()
+        currentToken = token
+        boundLan = lan
+        val host = if (lan) "0.0.0.0" else "127.0.0.1"
+        val srv = MiniHttp { req -> handle(req) }
+        val actual = srv.start(host, port)
+        http.set(srv)
+        boundPort = actual
+        actual
+    }
+
+    @Synchronized
+    fun stop() {
+        http.getAndSet(null)?.stop()
+        boundPort = 0
+    }
+
+    /**
+     * 本机可用于连接的 IPv4 地址（局域网模式下用）。
+     *
+     * 走 NetworkInterface 枚举而不是 WifiManager：前者不需要任何权限，
+     * 而且在手机走了 USB 网络共享 / 热点时也能拿到正确的地址。
+     */
+    fun localAddresses(): List<String> {
+        val out = ArrayList<String>(4)
+        runCatching {
+            val ifaces = NetworkInterface.getNetworkInterfaces() ?: return emptyList<String>()
+            for (nif in ifaces) {
+                if (!nif.isUp || nif.isLoopback) continue
+                for (addr in nif.inetAddresses) {
+                    if (addr is Inet4Address && !addr.isLoopbackAddress) {
+                        val host = addr.hostAddress ?: continue
+                        if (host.startsWith("169.254.")) continue // 未拿到 DHCP 前的自分配地址，连不通
+                        out.add(host)
+                    }
+                }
+            }
+        }
+        return out.distinct()
+    }
+
+    /** 给 UI 用的一行连接串，用户可以直接抄到电脑上 */
+    fun endpointHint(): String {
+        val host = if (boundLan) {
+            localAddresses().firstOrNull() ?: "<本机 IP>"
+        } else {
+            "127.0.0.1"
+        }
+        return "http://$host:$boundPort/mcp"
+    }
+
+    // ── 路由 ─────────────────────────────────────────────────
+
+    private fun handle(req: HttpRequest): HttpResponse {
+        // CORS 预检：浏览器里跑的 MCP 调试页会先发这个
+        if (req.method == "OPTIONS") {
+            return HttpResponse(204, "text/plain", "")
+        }
+        // 健康检查：浏览器直接打开这个地址就能确认「服务活着、端口对」
+        // 不带 token 也放行，但它只说「活着」，不吐任何日志内容——
+        // 让用户能在电脑上一条 curl 就排除「防火墙 / 端口写错」这类问题，
+        // 比要求他先在手机上看 token 再去 curl 一次要快得多。
+        if (req.path == "/health") {
+            return HttpResponse(
+                200, "text/plain; charset=utf-8",
+                "loglens mcp ok · ${McpTools.tools.size} tools · mcp 在 /mcp，需要 Authorization: Bearer <token>"
+            )
+        }
+        if (req.path != "/mcp" && req.path != "/mcp/") {
+            return HttpResponse(404, "text/plain; charset=utf-8", "not found: 只有 /mcp 和 /health")
+        }
+        // GET 在规范里用于开 SSE 流，我们不提供流式，明确回 405 让客户端退回 POST
+        if (req.method == "GET") {
+            return HttpResponse(
+                405, "text/plain; charset=utf-8",
+                "此服务只接受 POST /mcp（Streamable HTTP，无 SSE 流）。客户端传输类型请选 HTTP / Streamable HTTP。"
+            )
+        }
+        // 会话显式终止
+        if (req.method == "DELETE") {
+            return HttpResponse(204, "text/plain", "")
+        }
+        if (req.method != "POST") {
+            return HttpResponse(405, "text/plain; charset=utf-8", "only POST")
+        }
+
+        if (!tokenMatches(req.header("authorization"))) {
+            return MiniHttp.err(
+                401,
+                "缺少或错误的访问令牌。请在请求头加 Authorization: Bearer <App 里显示的那串 token>",
+                code = -32001
+            )
+        }
+
+        val body = req.bodyText.trim()
+        if (body.isEmpty()) return MiniHttp.err(400, "空请求体", code = -32700)
+
+        return try {
+            if (body.startsWith("[")) {
+                // JSON-RPC 批量：逐个处理，丢掉纯 notification（无 id）的那些
+                val arr = JSONArray(body)
+                val out = JSONArray()
+                for (i in 0 until arr.length()) {
+                    val one = arr.optJSONObject(i) ?: continue
+                    val resp = rpc(one)
+                    if (resp != null) out.put(resp)
+                }
+                if (out.length() == 0) HttpResponse(202, "application/json", "")
+                else HttpResponse(200, "application/json", out.toString())
+            } else {
+                val obj = JSONObject(body)
+                val resp = rpc(obj)
+                if (resp == null) {
+                    // 纯通知（notifications/initialized 等）：按规范回 202 空体
+                    HttpResponse(202, "application/json", "")
+                } else {
+                    val headers = HashMap<String, String>(2)
+                    if (obj.optString("method") == "initialize") {
+                        headers["Mcp-Session-Id"] = sessionId()
+                    }
+                    HttpResponse(200, "application/json", resp.toString(), headers)
+                }
+            }
+        } catch (e: JSONException) {
+            MiniHttp.err(400, "请求体不是合法 JSON：${e.message}", code = -32700)
+        } catch (e: Throwable) {
+            MiniHttp.err(500, "服务端异常：${e.message ?: e.javaClass.simpleName}")
+        }
+    }
+
+    // ── JSON-RPC ─────────────────────────────────────────────
+
+    /**
+     * 处理一条 JSON-RPC 消息。
+     *
+     * @return 需要回给客户端的响应；返回 null 表示这是一条通知，不该有响应
+     */
+    private fun rpc(msg: JSONObject): JSONObject? {
+        val method = msg.optString("method", "")
+        val hasId = msg.has("id") && !msg.isNull("id")
+        val id = if (hasId) msg.get("id") else null
+
+        if (method.isEmpty()) {
+            // 客户端发来的 response（我们不发起请求，所以这属于异常但无害）
+            return null
+        }
+
+        if (!hasId) {
+            // notifications/initialized、notifications/cancelled 都在这里静默吞掉
+            return null
+        }
+
+        return try {
+            when (method) {
+                "initialize" -> ok(id, initializeResult(msg.optJSONObject("params")))
+                "ping" -> ok(id, JSONObject())
+                "tools/list" -> ok(id, JSONObject().put("tools", McpTools.definitionJson()))
+                "tools/call" -> ok(id, callTool(msg.optJSONObject("params")))
+                else -> error(id, -32601, "不支持的方法：$method")
+            }
+        } catch (e: Throwable) {
+            error(id, -32603, e.message ?: e.javaClass.simpleName)
+        }
+    }
+
+    private fun initializeResult(params: JSONObject?): JSONObject {
+        // 回显客户端要求的版本：我们的能力是协议的最基础子集（tools + 只读），
+        // 各版本在 initialize / tools/list / tools/call 三个方法上的线格式完全一致，
+        // 硬把版本降级反而会让较新的客户端拒绝连接。
+        val requested = params?.optString("protocolVersion", "")?.trim().orEmpty()
+        val version = requested.ifEmpty { DEFAULT_PROTOCOL }
+
+        val caps = JSONObject().apply {
+            put("tools", JSONObject().put("listChanged", false))
+        }
+        val info = JSONObject().apply {
+            put("name", SERVER_NAME)
+            put("title", "LogLens")
+            put("version", BuildConfig.VERSION_NAME)
+        }
+        return JSONObject().apply {
+            put("protocolVersion", version)
+            put("capabilities", caps)
+            put("serverInfo", info)
+            put("instructions", INSTRUCTIONS)
+        }
+    }
+
+    private fun callTool(params: JSONObject?): JSONObject {
+        if (params == null) return toolError("tools/call 缺少 params")
+        val name = params.optString("name", "")
+        if (name.isEmpty()) return toolError("tools/call 缺少 name")
+        if (!McpTools.has(name)) {
+            return toolError("没有这个工具：$name。可用的是：" + McpTools.tools.joinToString(", ") { it.name })
+        }
+        val args = params.optJSONObject("arguments")
+        return try {
+            val text = McpTools.call(name, args)
+            JSONObject().apply {
+                put("content", JSONArray().put(JSONObject().apply {
+                    put("type", "text")
+                    put("text", text)
+                }))
+                put("isError", false)
+            }
+        } catch (e: Throwable) {
+            // 工具执行失败走 isError，而不是 JSON-RPC 的 error：
+            // 前者模型能读到错误内容并自己改参数，后者整个调用会变成协议错误
+            toolError(e.message ?: e.javaClass.simpleName)
+        }
+    }
+
+    private fun toolError(message: String): JSONObject = JSONObject().apply {
+        put("content", JSONArray().put(JSONObject().apply {
+            put("type", "text")
+            put("text", message)
+        }))
+        put("isError", true)
+    }
+
+    private fun ok(id: Any?, result: JSONObject): JSONObject = JSONObject().apply {
+        put("jsonrpc", "2.0")
+        put("id", id)
+        put("result", result)
+    }
+
+    private fun error(id: Any?, code: Int, message: String): JSONObject = JSONObject().apply {
+        put("jsonrpc", "2.0")
+        put("id", id)
+        put("error", JSONObject().apply {
+            put("code", code)
+            put("message", message)
+        })
+    }
+
+    // ── 鉴权 ─────────────────────────────────────────────────
+
+    /**
+     * 常量时间比较，避免按前缀逐字节试探。
+     *
+     * 本地工具谈不上真实威胁，但写错成 `startsWith` 是零成本可避免的疏忽。
+     */
+    private fun tokenMatches(header: String?): Boolean {
+        val expected = currentToken
+        if (expected.isEmpty()) return false
+        val raw = header?.trim().orEmpty()
+        if (raw.isEmpty()) return false
+        val got = if (raw.startsWith("Bearer ", ignoreCase = true)) raw.substring(7).trim() else raw
+        if (got.length != expected.length) return false
+        return MessageDigest.isEqual(got.toByteArray(), expected.toByteArray())
+    }
+
+    private fun sessionId(): String =
+        (System.currentTimeMillis().toString(16) + Integer.toHexString(currentToken.hashCode())).take(32)
+
+    // ── 给模型的说明书 ───────────────────────────────────────
+
+    /**
+     * initialize 的 instructions：客户端会把它作为系统提示的一部分交给模型。
+     *
+     * 写这段的取舍和 App 里 AI 弹窗的提示词一致——**不要让模型去要日志以外的东西**。
+     * 这个数据集只有手机上这些行，模型能让用户做的只有「再抓一次」「换个过滤条件」，
+     * 让它开口要 tombstone、源码、mapping 文件只会制造一个用户无法满足的请求。
+     */
+    private val INSTRUCTIONS = """
+LogLens 是一个 Android 日志工具，这里暴露的是它内存窗口里的真实 logcat 行。
+
+先调 loglens_status 看清家底：是否在采集、抓的是哪个包、窗口里有多少行。
+崩溃优先看 list_crashes（已按异常签名分组），再用 get_crash 取完整堆栈与前因。
+需要找特定内容用 search_logs，查询语法与 Android Studio 一致（is:crash、tag:、level:e、age:10m）。
+拿到某一行后可以用 get_context 往前后看，判断它在序列里的位置。
+
+三条硬约束：
+1. 只能基于这里返回的行下结论。日志里没出现的进程、线程、系统事件，不要编造也不要推测其存在。
+2. 定位不了就直说「仅凭这段日志定位不了」，讲清能排除什么、还剩哪几种可能，不要要求用户提供
+   tombstone、ANR traces、源码、mapping 文件这类日志之外的材料——他手上的现场就这一份。
+3. 每行前面的 Lnn 是行 id，引用证据时用它，用户在手机界面上能按同一个编号找到那一行。
+
+输出按四段：现象 / 最可能的根因 / 证据（引用 Lnn）/ 怎么修。不要额外加「还缺什么」段落。
+""".trimIndent()
+}
