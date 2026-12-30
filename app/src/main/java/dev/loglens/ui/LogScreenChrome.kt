@@ -432,6 +432,20 @@ internal fun LogBottomBar(
             // 传内存证据池（崩溃前后上下文 + 系统侧关键行）让 buildEpisode 用崩溃头 id
             // 回去补前因。存档副本不在当前窗口里，不补。
             contextPool = if (ui.aiArchiveLines != null) null else logs.analysisPool(),
+            // 结论引用的行点一下就跳回去：关弹窗 + 滚到那一行。
+            // 找不到（被筛选掉或已滚出内存）就返回 false，让弹窗自己说清楚，不假装跳了。
+            onJumpToRow = { id ->
+                val idx = visible.indexOfFirst { it.id == id }
+                if (idx < 0) {
+                    false
+                } else {
+                    ui.aiOpen = false
+                    ui.aiEpisodes = emptyList()
+                    ui.aiArchiveLines = null
+                    scope.launch { listState.animateScrollToItem(idx) }
+                    true
+                }
+            },
             onDismiss = {
                 ui.aiOpen = false
                 ui.aiEpisodes = emptyList()

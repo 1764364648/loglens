@@ -1,6 +1,15 @@
 package dev.loglens.ui
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
+import dev.loglens.data.PreparedSegment
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -296,6 +305,7 @@ fun AiSettingsDialog(
  * 「点了发送才发现把自己的 token 一起发出去」是这类功能最容易翻车的地方，
  * 所以预览、脱敏开关、发往哪个 host 三件事必须在发送按钮之前摆出来。
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AiAnalyzeDialog(
     cfg: AiConfig,
@@ -309,6 +319,8 @@ fun AiAnalyzeDialog(
      * 用户搜 `is:crash` 时 [lines] 里只剩崩溃行，前因已被筛掉。
      */
     contextPool: List<LogEntry>? = null,
+    /** 点结论里的引用行：true = 跳过去了（调用方会关弹窗）；false = 这行不在当前视图里 */
+    onJumpToRow: (Long) -> Boolean = { false },
     onDismiss: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
@@ -374,6 +386,13 @@ fun AiAnalyzeDialog(
     var answer by remember { mutableStateOf<String?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var showRaw by remember { mutableStateOf(false) }
+    var stopped by remember { mutableStateOf(false) }
+    var copied by remember { mutableStateOf(false) }
+    var jumpFailed by remember { mutableStateOf(false) }
+    /** 已经等了多久：超过十秒还只有转圈，用户只能靠这个判断是不是卡死了 */
+    var elapsed by remember { mutableStateOf(0) }
+    var sendJob by remember { mutableStateOf<Job?>(null) }
+    val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
 
     val send: () -> Unit = {
@@ -381,7 +400,10 @@ fun AiAnalyzeDialog(
             busy = true
             error = null
             answer = null
-            scope.launch {
+            stopped = false
+            copied = false
+            jumpFailed = false
+            sendJob = scope.launch {
                 when (val r = AiAnalyzer.analyze(cfg, segment, "", env)) {
                     is AiAnalyzer.Outcome.Ok -> answer = r.answer
                     is AiAnalyzer.Outcome.Fail -> error = r.message
@@ -390,6 +412,33 @@ fun AiAnalyzeDialog(
             }
         }
     }
+
+    /**
+     * 停止 = 不再等结果。
+     *
+     * java.net.HttpURLConnection 的阻塞读不响应协程取消，所以后台那条请求会自己跑到
+     * 超时才结束——文案必须这么说，不能写成「已取消请求」，那是假话。
+     */
+    val stop: () -> Unit = {
+        sendJob?.cancel()
+        sendJob = null
+        busy = false
+        stopped = true
+    }
+
+    LaunchedEffect(busy) {
+        if (busy) {
+            elapsed = 0
+            while (true) {
+                delay(1000)
+                elapsed += 1
+            }
+        }
+    }
+
+    // 结论里引用的行做成可点的 chip。不解析正文里的行号做内联链接：
+    // 模型写「（L12）」的形态并不统一，chips 少一次误解析，也一眼能数清引了几行。
+    val refs = remember(answer, segment) { parseRefs(answer ?: "", segment) }
 
     // 自动发送由用户自己决定（设置里可改，弹窗里也能直接切）：
     // 默认是「点一下就看到结论」，关掉之后外发这件事必须由用户亲手按。
@@ -423,6 +472,63 @@ fun AiAnalyzeDialog(
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            // 结果优先：结论永远在最上面。
+            // 之前结论挂在开关和原文预览之后，用户得先滚过一整屏配置才看得到答案——
+            // 那些配置是「发之前要确认的事」，发完了就该让位。
+            if (answer != null) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("结论", fontSize = 13.sp)
+                    Spacer(Modifier.weight(1f))
+                    TextButton(onClick = {
+                        clipboard.setText(AnnotatedString(answer ?: ""))
+                        copied = true
+                    }) { Text(if (copied) "已复制" else "复制") }
+                    TextButton(onClick = {
+                        answer = null
+                        error = null
+                        stopped = false
+                        send()
+                    }) { Text("重跑") }
+                }
+                // 可长按选中：拿到结论总要能带去别处用
+                SelectionContainer {
+                    Text(answer ?: "", fontSize = 12.sp, lineHeight = 18.sp)
+                }
+                if (refs.isNotEmpty()) {
+                    Text(
+                        "结论引用了这些行 · 点一下跳到原日志",
+                        fontSize = 11.sp,
+                        color = colors.onSurfaceVariant
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        refs.forEach { (label, id) ->
+                            Text(
+                                label,
+                                fontSize = 11.sp,
+                                color = colors.primary,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(colors.primary.copy(alpha = 0.12f))
+                                    .clickable { if (!onJumpToRow(id)) jumpFailed = true }
+                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+                    if (jumpFailed) {
+                        Text(
+                            "这一行不在当前筛选结果里，先清掉筛选再跳",
+                            fontSize = 11.sp,
+                            color = colors.error
+                        )
+                    }
+                }
+            }
+
+            // 发送配置只在「还没结论」时展开：脱敏、折叠这些开关改完不重发就没有意义
+            if (answer == null) {
             if (fromArchive && episodes.isNotEmpty()) {
                 Text(
                     "这条崩溃已经滚出当前缓冲（缓冲只留最近几千行），以下取自崩溃存档（一次崩溃一个文件，重启也还在）",
@@ -502,6 +608,19 @@ fun AiAnalyzeDialog(
                 Spacer(Modifier.width(10.dp))
                 Text("自动发送（关掉后要自己按「发送」）", fontSize = 12.sp)
             }
+            } else {
+            // 结果态：把这次到底发了什么压成一行，可疑就看原文
+            Text(
+                buildString {
+                    append("本次发送 ${segment.lines.size} 行 · 约 ${segment.estTokens} token")
+                    if (segment.historyLines > 0) append(" · 磁盘回读 ${segment.historyLines} 行")
+                    if (segment.collapsedLines > 0) append(" · 已折叠 ${segment.collapsedLines} 行")
+                    if (elapsed > 0) append(" · 用时 ${elapsed}s")
+                },
+                fontSize = 11.sp,
+                color = colors.onSurfaceVariant
+            )
+            }
 
             Row(
                 modifier = Modifier
@@ -530,30 +649,52 @@ fun AiAnalyzeDialog(
                 }
             }
 
+            // 等待中必须能停：读超时 90 秒，没有出口等于把人锁在这儿
             if (busy) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
                     Spacer(Modifier.width(8.dp))
-                    Text("已发出，等模型回答…", fontSize = 12.sp)
+                    Text(
+                        if (elapsed < 1) "已发出，正在连接…"
+                        else "已发出，等模型回答 ${elapsed}s（最长 90s）",
+                        fontSize = 12.sp,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(onClick = stop) { Text("停止") }
                 }
             }
-            answer?.let {
-                Text("结论", fontSize = 13.sp)
-                Text(it, fontSize = 12.sp, lineHeight = 18.sp)
+            if (stopped && !busy) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "已停止等待。请求可能已经在服务端跑完，结果会被丢弃。",
+                        fontSize = 11.sp,
+                        lineHeight = 16.sp,
+                        color = colors.onSurfaceVariant,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(onClick = { stopped = false; send() }) { Text("重发") }
+                }
             }
             error?.let {
                 Text("没成功：$it", fontSize = 12.sp, lineHeight = 17.sp, color = colors.error)
+                val hint = errorHint(it)
+                if (hint.isNotEmpty()) {
+                    Text(hint, fontSize = 11.sp, lineHeight = 16.sp, color = colors.onSurfaceVariant)
+                }
             }
         }
 
         Spacer(Modifier.height(12.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             OutlinedCancelButton(onClick = onOpenSettings, modifier = Modifier.weight(1f), label = "设置")
-            val done = answer != null || error != null
+            val done = answer != null
             Button(
                 onClick = {
-                    if (done) onDismiss()
-                    else if (!busy && segment.lines.isNotEmpty()) send()
+                    when {
+                        done -> onDismiss()
+                        busy -> Unit
+                        else -> send()
+                    }
                 },
                 enabled = done || (!busy && segment.lines.isNotEmpty()),
                 modifier = Modifier.weight(1f)
@@ -563,7 +704,9 @@ fun AiAnalyzeDialog(
                         done -> "关闭"
                         busy -> "分析中…"
                         segment.lines.isEmpty() -> "没有可发的日志"
-                        answer == null && error == null && sentOnce -> "重试"
+                        stopped -> "重发"
+                        error != null -> "重试"
+                        answer == null && sentOnce -> "重试"
                         else -> "发送"
                     }
                 )
@@ -594,4 +737,41 @@ private fun kindLabel(kind: CrashEpisode.Kind?): String = when (kind) {
     CrashEpisode.Kind.ANR -> "ANR（应用无响应）"
     CrashEpisode.Kind.NATIVE -> "Native 崩溃（signal）"
     CrashEpisode.Kind.UNKNOWN, null -> ""
+}
+
+/** 结论里「（L12）」这类行号引用。「H」是磁盘回读的，内存里没有 id，后面会跳过 */
+private val REF_RE = Regex("""[（(]\s*([LH])(\d{1,4})\s*[）)]""")
+
+/**
+ * 把结论引用的行号映射回内存条目 id，做成可点的 chip。
+ *
+ * 模型的行号是相对片段写的（L1 = 片段第 1 行），而 [PreparedSegment.ids] 是同一顺序，
+ * 所以 L n 对应 ids[n-1]。历史行（H 前缀）在 ids 里是 -1，跳不过去，宁可不显示也不跳错。
+ */
+internal fun parseRefs(answer: String, seg: PreparedSegment): List<Pair<String, Long>> {
+    if (answer.isEmpty()) return emptyList()
+    val out = LinkedHashMap<String, Long>()
+    for (m in REF_RE.findAll(answer)) {
+        if (m.groupValues[1] != "L") continue
+        val label = "L" + m.groupValues[2]
+        if (out.containsKey(label)) continue
+        val n = m.groupValues[2].toIntOrNull() ?: continue
+        val id = seg.ids.getOrNull(n - 1) ?: continue
+        if (id > 0) out[label] = id
+    }
+    return out.entries.take(16).map { it.key to it.value }
+}
+
+/** 失败之后要告诉用户下一步做什么，只丢一个异常名等于把人晾在那儿 */
+internal fun errorHint(msg: String): String = when {
+    msg.contains("HTTP 429") -> "额度或频率超了，等一两分钟再试，或在「设置」里换个 Key"
+    msg.contains("HTTP 401") || msg.contains("HTTP 403") -> "Key 无效或没有权限，去「设置」里换一个"
+    msg.contains("HTTP 404") -> "Base URL 应该到 /v1 为止，别带 /chat/completions"
+    msg.contains("HTTP 5") -> "服务端错误，过一会儿再试"
+    msg.contains("API Key") -> "去「设置」里填 Key"
+    msg.contains("SocketTimeout") || msg.contains("timed out") || msg.contains("Timeout") ->
+        "模型响应超过 90 秒。换个响应快一点的模型，或者把片段缩小一点再发"
+    msg.contains("UnknownHost") || msg.contains("ConnectException") ->
+        "连不上这个地址：先确认网络，再确认 Base URL 能不能在浏览器里打开"
+    else -> ""
 }
