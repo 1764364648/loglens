@@ -23,6 +23,9 @@ object Symbolizer {
     private const val DIR = "symbols"
     private const val MAPPING = "mapping.txt"
 
+    /** 构建时打进 assets 的本应用 mapping：分析 LogLens 自己的崩溃时零导入 */
+    private const val BUNDLED = "mapping.txt"
+
     @Volatile
     private var mapping: RetraceMap? = null
 
@@ -32,6 +35,13 @@ object Symbolizer {
     /** 已加载文件的总字节数 + 修改时间，变了就重新解析；避免每次启动都读大文件 */
     @Volatile
     private var stamp: String = ""
+
+    /** 内置 mapping 只解析一次；解析失败也记下来，不再重复尝试 */
+    @Volatile
+    private var bundledTried = false
+
+    @Volatile
+    private var bundled: RetraceMap? = null
 
     @Volatile
     private var globalCtx: Context? = null
@@ -53,10 +63,51 @@ object Symbolizer {
 
     fun hasAny(ctx: Context): Boolean = mappingFile(ctx).exists() || nativeFiles(ctx).isNotEmpty()
 
+    /** APK 里是否带了本应用自己的 mapping（构建时注入） */
+    fun hasBundled(ctx: Context): Boolean = runCatching {
+        ctx.assets.open(BUNDLED).close()
+        true
+    }.getOrDefault(false)
+
+    /**
+     * 内置 mapping：构建时打进 assets 的那一份，覆盖本应用自己的类。
+     *
+     * 为什么按需加载：这份表有几 MB，解析要几百毫秒——绝大多数会话根本不会崩，
+     * 不该为它付启动成本。只有真的拿到一段堆栈时（崩溃段构建时）才解析，且只解析一次。
+     *
+     * 不能拿包名当门禁：release 包里堆栈写的全是混淆名 `a.b.c`，原文里根本没有
+     * `dev.loglens` 这个字符串，按包名判断会让内置表永远打不开。
+     */
+    private fun bundledMapping(ctx: Context): RetraceMap? {
+        bundled?.let { return it }
+        if (bundledTried) return null
+        synchronized(this) {
+            bundled?.let { return it }
+            if (bundledTried) return null
+            bundledTried = true
+            bundled = runCatching {
+                val raw = ctx.assets.open(BUNDLED).bufferedReader().use { it.readText() }
+                RetraceMap.parse(raw)
+            }.getOrNull()
+        }
+        return bundled
+    }
+
+    /** 一段文本里有没有 JVM 堆栈帧；没有就不必惊动内置表 */
+    private fun looksLikeStack(text: String): Boolean =
+        text.contains("FATAL EXCEPTION") || STACKY.containsMatchIn(text)
+
+    private val STACKY = Regex("(?m)^\\s*at [\\w$.]+\\(|(?:^|\\n)Caused by: |(?:^|\\n)Suppressed: ")
+
     fun status(ctx: Context): String {
-        val m = if (mappingFile(ctx).exists()) "mapping.txt ${size(mappingFile(ctx))}" else "无 mapping"
+        val m = when {
+            mappingFile(ctx).exists() -> "已导入 mapping.txt ${size(mappingFile(ctx))}"
+            hasBundled(ctx) -> "本应用已内置，不用导入"
+            else -> "未导入（可选）"
+        }
         val n = nativeFiles(ctx).size
-        return "$m · native 符号 $n 个"
+        // native 一条都没有时不再挂一串「0 个」，别让它看着像个永远修不好的故障
+        return if (n > 0) "$m · native 符号 $n 个" else m
     }
 
     private fun size(f: File): String {
@@ -95,10 +146,14 @@ object Symbolizer {
      */
     fun symbolize(ctx: Context?, text: String): String {
         if (ctx == null || text.isEmpty()) return text
-        if (!hasAny(ctx)) return text
+        // 外部导入优先，且不受「像不像堆栈」限制（保持原有行为）
+        val external = hasAny(ctx)
+        // 没导入时，用构建时打进 APK 的本应用 mapping 兜底；只有真拿到一段堆栈才去解析它
+        val fallback = if (external || !looksLikeStack(text)) null else bundledMapping(ctx)
+        if (!external && fallback == null) return text
         return runCatching {
-            ensure(ctx)
-            var out = mapping?.retrace(text) ?: text
+            if (external) ensure(ctx)
+            var out = mapping?.retrace(text) ?: fallback?.retrace(text) ?: text
             if (natives.isNotEmpty()) out = retraceNative(out, natives)
             out
         }.getOrDefault(text)
@@ -174,13 +229,14 @@ object Symbolizer {
  *
  * 只认三种行：
  * ```
- * com.foo.Bar -> a.b.c:           类映射
- *     java.lang.String name -> a  字段映射
- *     12:34:void run(int) -> a    方法映射（左端是原文件行区间）
- *         12:12 -> 4:4            方法内行号区间映射（左边原行，右边混淆行）
+ * com.foo.Bar -> a.b.c:                   类映射
+ *     java.lang.String name -> a          字段映射
+ *     12:34:void run(int):56:56 -> a      方法映射（左端原行区间，右端混淆行区间）
+ *     12:34:void run(int) -> a            同一行的老格式（没有右端区间）
+ *         12:12 -> 4:4                     方法内行号区间（原行 -> 混淆行）
  * ```
- * 行号子块是反查的关键：日志里只有混淆后的行号（`a.b.c:4`），
- * 要靠 `4:4 -> 12:12` 这类区间反推回原文件第 12 行。
+ * 行号是反查的关键：日志里只有混淆后的行号（`a.b.c:56`），要靠区间反推回原文件第 12 行。
+ * R8 现在的输出把右端区间直接写在方法行尾（`:56:56`），老版本才用 8 空格子块。
  */
 class RetraceMap private constructor(
     private val classes: Map<String, ClassInfo>
@@ -197,7 +253,15 @@ class RetraceMap private constructor(
 
     companion object {
         private val CLASS_LINE = Regex("^(\\S+) -> (\\S+):\\s*$")
-        private val MEMBER_LINE = Regex("^ {4}(?! {4})(?:(\\d+):(\\d+):)?(?:[\\w$.\\[\\]]+ )?([\\w$<>]+)(?:\\([^)]*\\))? -> (\\S+)\\s*$")
+        private val MEMBER_LINE = Regex(
+            "^ {4}(?! {4})" +
+                "(?:(\\d+):(\\d+):)?" +                      // 原行区间
+                "(?:[\\w$.\\[\\]<>]+ )?" +                   // 返回类型/字段类型（可省）
+                "([\\w$<>\\[\\]]+)" +                        // 原方法名 / 字段名
+                "(?:\\([^)]*\\))?" +                         // 参数表
+                "(?::(\\d+):(\\d+))?" +                      // 混淆行区间（新格式直接写行尾）
+                " -> (\\S+)\\s*$"
+        )
         private val LINE_SUB = Regex("^ {8}(\\d+):(\\d+) -> (\\d+):(\\d+)\\s*$")
         private val STACK_LINE = Regex("at\\s+([\\w$]+(?:\\.[\\w$]+)+)\\.([\\w$<>]+)\\(([^)]*)\\)")
         private val CAUSE_LINE = Regex("((?:Caused by|Suppressed):\\s*)([\\w$]+(?:\\.[\\w$]+)+):")
@@ -238,14 +302,20 @@ class RetraceMap private constructor(
                 val m = MEMBER_LINE.find(line)
                 if (m != null) {
                     val origName = m.groupValues[3]
-                    val obfName = m.groupValues[4]
+                    val obfName = m.groupValues[6]
                     if (origName != obfName) c.members[obfName] = origName
-                    // R8 里单行方法就写成 `12:12:void run() -> b`，没内联就没有 8 空格子块，
-                    // 这种最常见的情形要单独记下来，否则行号无处可查
-                    val lo = m.groupValues[1].toIntOrNull()
-                    val hi = m.groupValues[2].toIntOrNull()
-                    if (lo != null && hi != null) {
-                        c.origLines[obfName] = intArrayOf(lo, hi, lo)
+                    val oLo = m.groupValues[1].toIntOrNull()
+                    val oHi = m.groupValues[2].toIntOrNull()
+                    val bLo = m.groupValues[4].toIntOrNull()
+                    val bHi = m.groupValues[5].toIntOrNull()
+                    if (oLo != null && oHi != null) {
+                        // 新格式：方法行自带「原行区间 ↔ 混淆行区间」，和 8 空格子块同构，直接当区间表用
+                        if (bLo != null && bHi != null) {
+                            c.lines.add(intArrayOf(bLo, bHi, oLo, oHi))
+                        } else {
+                            // 老格式没有右端区间：单行方法 min==max 时就靠这一条
+                            c.origLines[obfName] = intArrayOf(oLo, oHi, oLo)
+                        }
                     }
                     continue
                 }

@@ -36,6 +36,41 @@ class SymbolizerTest {
     }
 
     @Test
+    fun `真实 R8 新格式 混淆行区间写在方法行尾也能还原`() {
+        // 抽自 1.5.2 真实构建产物 mapping.txt（dev.loglens 那部分），含 sourceFile 注释行与数组类型字段
+        val real = """
+            dev.loglens.data.Symbolizer -> t4.y1:
+            # {"id":"sourceFile","fileName":"Symbolizer.kt"}
+                dev.loglens.data.Symbolizer INSTANCE -> a
+                  # {"id":"com.android.tools.r8.residualsignature","signature":"Lt4/y1;"}
+                18:24:void <init>(java.lang.String):310:310 -> <init>
+                25:32:void run(int):56:60 -> f
+                7:7:void crash() -> h
+                int[] lines -> i
+            dev.loglens.data.SymbolizerKt${'$'}${'$'}ExternalSyntheticLambda0 -> t4.z1:
+                1:3:void invoke() -> b
+        """.trimIndent()
+        val map = RetraceMap.parse(real)
+        val stack = """
+            java.lang.IllegalStateException: boom
+            	at t4.y1.<init>(SourceFile:310)
+            	at t4.y1.f(SourceFile:58)
+            	at t4.y1.h(SourceFile:7)
+            	at t4.z1.b(SourceFile:2)
+        """.trimIndent()
+        val out = map.retrace(stack)
+        // 单行方法：混淆 310 → 原 18
+        assertTrue(out, out.contains("at dev.loglens.data.Symbolizer.<init>(Symbolizer.kt:18)"))
+        // 区间方法：56..60 ↔ 25..32，偏移 2 → 27
+        assertTrue(out, out.contains("at dev.loglens.data.Symbolizer.run(Symbolizer.kt:27)"))
+        // 单行方法没有行号差，起点即真相
+        assertTrue(out, out.contains("at dev.loglens.data.Symbolizer.crash(Symbolizer.kt:7)"))
+        // 合成类原名保留 ${'$'}${'$'}，文件名取外层 SymbolizerKt
+        assertTrue(out, out.contains("SymbolizerKt${'$'}${'$'}ExternalSyntheticLambda0.invoke(SymbolizerKt.kt:2)"))
+        assertFalse(out.contains("t4."))
+    }
+
+    @Test
     fun `没导入 mapping 时原样返回`() {
         val map = RetraceMap.parse("")
         val stack = "at a.b.c.a(SourceFile:4)"

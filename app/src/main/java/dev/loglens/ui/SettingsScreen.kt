@@ -561,14 +561,35 @@ fun SettingsScreen(
                     HorizontalDivider(color = colors.outlineVariant)
                     Spacer(Modifier.height(8.dp))
 
-                    Text(
-                        text = "崩溃符号化：" + remember(symTick) { Symbolizer.status(context) },
-                        style = MaterialTheme.typography.bodyMedium
-                    )
+                    // 这块只对「你自己构建的 release 包」有用，抓别人的 App 完全用不上，
+                    // 所以默认收成一行：不再常驻一副「缺文件」的样子。
+                    var symOpen by remember { mutableStateOf(false) }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { symOpen = !symOpen },
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text("崩溃符号化", style = MaterialTheme.typography.bodyMedium)
+                            Text(
+                                text = remember(symTick) { Symbolizer.status(context) },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.onSurfaceVariant
+                            )
+                        }
+                        Text(
+                            text = if (symOpen) "收起" else "展开",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = colors.onSurfaceVariant
+                        )
+                    }
+                    if (symOpen) {
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        text = "导入 release 包构建出的 mapping.txt，混淆堆栈会还原成真实类名/行号；" +
-                            "导入未剥离的 .so 或 native-debug-symbols.zip，native 帧能补上函数名。",
+                        text = "只对你自己构建的 release 包有用。导入构建出的 mapping.txt，混淆堆栈会还原成" +
+                            "真实类名/行号；导入未剥离的 .so 或 native-debug-symbols.zip，native 帧能补上函数名。" +
+                            "抓别人的 App 时用不上：那些包没有对照表，堆栈本来是什么就是什么。",
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.onSurfaceVariant
                     )
@@ -620,6 +641,7 @@ fun SettingsScreen(
                         ) {
                             Text("清除")
                         }
+                    }
                     }
                 }
             }
