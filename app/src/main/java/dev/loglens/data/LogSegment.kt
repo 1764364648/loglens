@@ -180,25 +180,30 @@ object LogSegment {
         val same = pool == null || pool === lines
         val headId = if (same) null else lines.getOrNull(ep.headIdx)?.id
         if (headId != null) {
-            val idx = pool!!.indexOfFirst { it.id == headId }
+            // 方向必须统一。`analysisPool()` / `snapshot()` 都是「新→旧」，而 `crashKept()` 是「旧→新」。
+            // 原来直接拿 pool 当下标空间用「往前取前因、往后取本体」，在倒序池里就全反了：
+            // 实测「12-30 22:24 的 SIGABRT」下面挂着「12-29 10:00 的 r8 堆栈」——那不是前因，
+            // 是往「更旧」方向取出来的本体尾巴，时间、pid 全对不上，AI 拿它只会得出错误结论。
+            // 按 id 判方向（id 单调递增 = 时间递增），统一转成旧→新再算。
+            val asc = pool!!.size < 2 || pool.first().id < pool.last().id
+            val p: List<LogEntry> = if (asc) pool else pool.asReversed()
+            val idx = p.indexOfFirst { it.id == headId }
             if (idx >= 0) {
                 val tail = ep.to - ep.headIdx
-                // 往前取前因必须卡时间窗。分析池（analysisPool）是筛选后的稀疏池，
-                // 光按行数往前取 15 行，可能一路倒回前一天的旧崩溃——实测：
-                // 「12-30 14:33 的 SIGILL」下面挂着「12-29 10:00 的 r8 堆栈」，
-                // 时间、pid 都对不上，AI 拿它分析只会得出错误结论。
-                val headMs = CrashEpisodes.parseTime(pool[idx].time)
+                // 前因最多回溯 CONTEXT_WINDOW_MS：分析池是筛选后的稀疏池，
+                // 光按行数往前取 15 行，可能一路倒回前一天的旧崩溃。
+                val headMs = CrashEpisodes.parseTime(p[idx].time)
                 var from = idx
                 var back = 0
                 while (from > 0 && back < HEAD_CONTEXT) {
-                    val prevMs = CrashEpisodes.parseTime(pool[from - 1].time)
+                    val prevMs = CrashEpisodes.parseTime(p[from - 1].time)
                     // 时间解析不出来时按原来的行为放行，靠行数上限兜住
                     if (headMs > 0 && prevMs > 0 && headMs - prevMs > CONTEXT_WINDOW_MS) break
                     from--
                     back++
                 }
-                val to = (idx + tail).coerceAtMost(pool.lastIndex)
-                if (from <= to) return Widen(pool, from, to, idx)
+                val to = (idx + tail).coerceAtMost(p.lastIndex)
+                if (from <= to) return Widen(p, from, to, idx)
             }
         }
         return Widen(lines, ep.from, ep.to, ep.headIdx)
