@@ -546,7 +546,8 @@ object McpTools {
                 "取反用 - 前缀，与用 & 、或用 | 、可用括号。"
         }
 
-        val limit = a.optInt("limit", 50).coerceIn(1, MAX_LINES_PER_CALL)
+        val wantLimit = a.optInt("limit", 50)
+        val limit = wantLimit.coerceIn(1, MAX_LINES_PER_CALL)
         val offset = a.optInt("offset", 0).coerceAtLeast(0)
         val redactOn = a.optBoolean("redact", true)
 
@@ -578,10 +579,14 @@ object McpTools {
             // 对 `regex:abc` 这种查询完全是驴唇不对马嘴，而且它把事情说成
             // 「只是没找对写法」，掩盖了「这个窗口里确实一条都没有」。
             // 只有查询本来就跟崩溃无关时才给这条备选。
-            val tail = if (raw.contains("is:", ignoreCase = true)) {
-                "这个条件在当前窗口里一条都不成立。换个更宽的条件（比如去掉 level:/age:）再看。"
+            // 原来只要查询里没有 `is:` 就无条件推 is:crash ——
+            // 实测 `age:30s & level:w`、`package:dev.loglens` 这种查询后面也挂这句，
+            // 完全不相干。只有**纯关键词**（压根没写过滤条件）时才给这个备选。
+            val tail = if (raw.contains(":")) {
+                "这个条件在当前窗口里一条都不成立。窗口只有 " + window.size +
+                    " 行、还一直在滚，换个更宽的条件（去掉 age:/level:/package: 之类）再看。"
             } else {
-                "崩溃相关的可以直接用 `is:crash`，或先调 list_crashes 看有哪些崩溃组。"
+                "窗口里没有包含 `$raw` 的行。想直接看崩溃可以用 `is:crash`，或调 list_crashes 看有哪些崩溃组。"
             }
             return "窗口 ${window.size} 行 + 崩溃保留区 ${kept.size} 行里没有命中 `$raw`。\n" + tail
         }
@@ -606,6 +611,12 @@ object McpTools {
             sb.append("（未完，用 offset=").append(offset + page.size).append(" 继续）")
         }
         sb.append("：\n")
+        if (wantLimit > MAX_LINES_PER_CALL) {
+            // 夹上限本身是对的，但不能悄悄夹：调用方传 999 却只拿到 187 行，
+            // 会以为「一共就这么多」。
+            sb.append("注意：你要的 limit=").append(wantLimit).append("，单次最多给 ")
+                .append(MAX_LINES_PER_CALL).append(" 行，已按上限截断。\n")
+        }
         if (offset > 0) {
             // 翻页的隐性坑：窗口每秒都在滚，新行不断从前面挤进来，
             // 同一个 offset 两次调用指到的不是同一批行。实测「命中 N 行」在一次翻页里
@@ -698,9 +709,11 @@ object McpTools {
                 else -> "当前窗口是 L$oldest ~ L$newest，没有这个 id"
             }
             val span = spanSecondsOf(all)
-            // 窗口是「新→旧」存的，时间范围要按「旧 → 新」写，不然读起来像时光倒流
-            val oldestTime = all.last().time
-            val newestTime = all.first().time
+            // all 是 snapshot().asReversed()，即**旧→新**升序。
+            // 原来按「新→旧」写了 last 当 oldest、first 当 newest，
+            // 实测输出成「01:16:04 → 01:15:28」——右边比左边更早，读起来像时光倒流。
+            val oldestTime = all.first().time
+            val newestTime = all.last().time
             return "窗口和崩溃保留区里都没有 id=$id 这一行：$where。\n" +
                 "当前窗口 ${all.size} 行只覆盖 " +
                 (span?.let { String.format(java.util.Locale.US, "%.1f 秒", it) } ?: "极短一段") +

@@ -888,7 +888,11 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
                             emit(
                                 LogEntry(
                                     id = AppGraph.logs.nextId(),
-                                    time = line.take(18).trim(),
+                                    // 原来把整行前 18 个字符当时间塞进 time 字段，
+                                    // 于是 `02:03:24` 这种半截串进了列表，还排在最老的一行上。
+                                    // 行本身解析不出时间，就继承流里上一行的时间——它们在同一个流里，
+                                    // 相差不会超过一跳；没有上一行才退回截取。
+                                    time = lastTime.ifEmpty { line.take(18).trim() },
                                     pid = pid,
                                     tid = 0,
                                     level = LogLevel.RAW,
@@ -978,7 +982,11 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
 
     /** 把引擎内部状态以日志条目形式暴露到界面上，便于用户反馈问题 */
     private fun diag(text: String) {
-        val stamp = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
+        // 这里原来只格式到秒：diag 写出来的行时间戳就是 `02:03:24`，
+        // 无日期无毫秒，和正牌日志行（`2026-12-31 02:03:24.814`）不是一个格式。
+        // 实测单应用模式窗口里最老那行正好是 diag，于是 status 的 window_oldest_time
+        // 显示成 `02:03:24`，下游 parseTime 解析不出。产生点就该给全。
+        val stamp = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US).format(Date())
         runCatching {
             listener.onEntry(
                 LogEntry(
