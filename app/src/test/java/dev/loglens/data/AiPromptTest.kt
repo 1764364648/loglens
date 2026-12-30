@@ -155,6 +155,57 @@ class AiPromptTest {
     }
 
     @Test
+    fun `userPrompt 带运行环境块`() {
+        val env = AiAnalyzer.AnalyzeEnv(
+            os = "Android 14（SDK 34）",
+            device = "Xiaomi 23127PN0CC",
+            symbolicated = false,
+            kind = "Java 异常",
+            repeats = 6
+        )
+        val p = AiAnalyzer.userPrompt(seg(listOf("L1 | x")), "", env)
+        assertTrue(p.contains("【运行环境】"))
+        assertTrue(p.contains("Android 14（SDK 34）"))
+        assertTrue(p.contains("Xiaomi 23127PN0CC"))
+        assertTrue(p.contains("Java 异常"))
+        assertTrue(p.contains("已出现 6 次"))
+        assertTrue(p.contains("未导入符号文件"))
+        assertTrue(p.contains("R8 混淆"))
+        // 环境块必须在日志正文之前，模型先知道栈是否混淆再读帧
+        assertTrue(p.indexOf("【运行环境】") < p.indexOf("```"))
+    }
+
+    @Test
+    fun `已导入符号文件时环境块换一种说法`() {
+        val p = AiAnalyzer.userPrompt(
+            seg(listOf("L1 | x")), "",
+            AiAnalyzer.AnalyzeEnv(symbolicated = true)
+        )
+        assertTrue(p.contains("已导入符号文件"))
+        assertFalse(p.contains("未导入符号文件"))
+    }
+
+    @Test
+    fun `崩溃只出现一次时不写重复次数`() {
+        val p = AiAnalyzer.userPrompt(
+            seg(listOf("L1 | x")), "",
+            AiAnalyzer.AnalyzeEnv(kind = "ANR（应用无响应）", repeats = 1)
+        )
+        assertTrue(p.contains("ANR"))
+        assertFalse(p.contains("已出现"))
+    }
+
+    @Test
+    fun `没有崩溃类型时环境块仍给系统与设备`() {
+        val p = AiAnalyzer.userPrompt(
+            seg(listOf("L1 | x")), "",
+            AiAnalyzer.AnalyzeEnv(os = "Android 13（SDK 33）")
+        )
+        assertTrue(p.contains("Android 13（SDK 33）"))
+        assertFalse(p.contains("崩溃类型"))
+    }
+
+    @Test
     fun `userPrompt 原样包含片段正文`() {
         val body = "L1 | java.lang.NullPointerException\nL2 |     at a.b(C.kt:9)"
         val p = AiAnalyzer.userPrompt(seg(listOf("L1 | java.lang.NullPointerException", "L2 |     at a.b(C.kt:9)")), "")

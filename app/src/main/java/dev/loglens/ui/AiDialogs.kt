@@ -26,6 +26,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -34,6 +35,7 @@ import dev.loglens.data.AiConfig
 import dev.loglens.data.CrashEpisode
 import dev.loglens.data.LogEntry
 import dev.loglens.data.LogSegment
+import dev.loglens.data.Symbolizer
 import dev.loglens.ui.mx.Button
 import dev.loglens.ui.mx.Card
 import dev.loglens.ui.mx.CircularProgressIndicator
@@ -299,13 +301,31 @@ fun AiAnalyzeDialog(
     episodes: List<CrashEpisode> = emptyList(),
     /** true 表示 episodes 来自崩溃存档：这条崩溃已经滚出当前缓冲，lines 是当时抄下的副本 */
     fromArchive: Boolean = false,
+    /**
+     * 未筛选的全量列表（正序）。崩溃分析时用它补前因——
+     * 用户搜 `is:crash` 时 [lines] 里只剩崩溃行，前因已被筛掉。
+     */
+    contextPool: List<LogEntry>? = null,
     onDismiss: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
+    val appContext = LocalContext.current
     var redactOn by remember { mutableStateOf(true) }
     var dedupe by remember { mutableStateOf(true) }
     var autoSend by remember { mutableStateOf(cfg.autoSend) }
+
+    // 发给模型的不只是日志：机器、系统版本、栈是否混淆，这些 logcat 里没有，
+    // 但少了它们模型只能靠猜版本、把 a.b.c() 当真实类名。
+    val env = remember(episodes, appContext) {
+        AiAnalyzer.AnalyzeEnv(
+            os = "Android ${android.os.Build.VERSION.RELEASE}（SDK ${android.os.Build.VERSION.SDK_INT}）",
+            device = "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}".trim(),
+            symbolicated = Symbolizer.hasAny(appContext),
+            kind = kindLabel(episodes.firstOrNull()?.kind),
+            repeats = episodes.firstOrNull()?.repeats ?: 0
+        )
+    }
 
     // 既没选中也没崩溃时不弹空窗：工具自己挑最近的报错行带进去。
     // lines 传进来是时间正序，autoPick 要的是新→旧。
@@ -317,10 +337,10 @@ fun AiAnalyzeDialog(
         }
     }
     val ids: Set<Long> = if (auto != null && auto.ids.isNotEmpty()) auto.ids else picked
-    val segment = remember(redactOn, dedupe, ids, episodes) {
+    val segment = remember(redactOn, dedupe, ids, episodes, contextPool) {
         when {
-            episodes.size == 1 -> LogSegment.buildEpisode(lines, episodes[0], redactOn, dedupe)
-            episodes.size > 1 -> LogSegment.buildEpisodes(lines, episodes, redactOn, dedupe)
+            episodes.size == 1 -> LogSegment.buildEpisode(lines, episodes[0], redactOn, dedupe, contextPool)
+            episodes.size > 1 -> LogSegment.buildEpisodes(lines, episodes, redactOn, dedupe, 5, contextPool)
             else -> LogSegment.build(lines, ids, 0, redactOn, dedupe)
         }
     }
@@ -336,7 +356,7 @@ fun AiAnalyzeDialog(
             error = null
             answer = null
             scope.launch {
-                when (val r = AiAnalyzer.analyze(cfg, segment, "")) {
+                when (val r = AiAnalyzer.analyze(cfg, segment, "", env)) {
                     is AiAnalyzer.Outcome.Ok -> answer = r.answer
                     is AiAnalyzer.Outcome.Fail -> error = r.message
                 }
@@ -525,3 +545,11 @@ private fun OutlinedCancelButton(
 
 private fun hostOf(base: String): String =
     runCatching { java.net.URL(base).host }.getOrDefault(base)
+
+/** 崩溃类型的中文说法：SYSTEM 里按类型分流，得先告诉它这次是哪种 */
+private fun kindLabel(kind: CrashEpisode.Kind?): String = when (kind) {
+    CrashEpisode.Kind.JAVA -> "Java 异常"
+    CrashEpisode.Kind.ANR -> "ANR（应用无响应）"
+    CrashEpisode.Kind.NATIVE -> "Native 崩溃（signal）"
+    CrashEpisode.Kind.UNKNOWN, null -> ""
+}

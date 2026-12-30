@@ -76,6 +76,51 @@ class LogSegmentTest {
     }
 
     @Test
+    fun `筛选视图只剩崩溃行时用全量补齐崩溃前因`() {
+        fun t(n: Long) = "2026-11-28 10:00:00.00$n"
+        val full = listOf(
+            LogEntry(1, t(1), 100, 1, LogLevel.WARN, "ActivityManager", "low memory, killing pid 100"),
+            LogEntry(2, t(2), 100, 1, LogLevel.INFO, "Cart", "restore from background: cart is null"),
+            LogEntry(3, t(3), 100, 1, LogLevel.ERROR, "AndroidRuntime", "FATAL EXCEPTION: main", isCrash = true),
+            LogEntry(4, t(4), 100, 1, LogLevel.ERROR, "AndroidRuntime", "java.lang.NullPointerException", isContinuation = true),
+            LogEntry(5, t(5), 100, 1, LogLevel.ERROR, "AndroidRuntime", "    at a.b(C.kt:9)", isContinuation = true)
+        )
+        // 用户搜了 is:crash，视图里只剩崩溃行和堆栈
+        val filtered = full.filter { it.id >= 3 }
+        val eps = CrashEpisodes.scan(filtered)
+        assertEquals(1, eps.size)
+
+        // 不补池：前因确实丢了
+        val bare = LogSegment.buildEpisode(filtered, eps[0], redactOn = false)
+        assertFalse(bare.text.contains("low memory"))
+        assertFalse(bare.text.contains("cart is null"))
+
+        // 给全量池：前因补回来
+        val widened = LogSegment.buildEpisode(filtered, eps[0], redactOn = false, contextPool = full)
+        assertTrue(widened.text.contains("low memory"))
+        assertTrue(widened.text.contains("cart is null"))
+        assertTrue(widened.text.contains("FATAL EXCEPTION"))
+        assertEquals(5, widened.lines.size)
+        assertEquals(1, widened.crashHeads)
+    }
+
+    @Test
+    fun `池里找不到崩溃头时保持原样不瞎补`() {
+        fun t(n: Long) = "2026-11-28 10:00:00.00$n"
+        val view = listOf(
+            LogEntry(3, t(3), 100, 1, LogLevel.ERROR, "AndroidRuntime", "FATAL EXCEPTION: main", isCrash = true),
+            LogEntry(4, t(4), 100, 1, LogLevel.ERROR, "AndroidRuntime", "java.lang.NullPointerException", isContinuation = true)
+        )
+        val otherPool = listOf(
+            LogEntry(99, t(9), 200, 1, LogLevel.INFO, "Other", "unrelated")
+        )
+        val eps = CrashEpisodes.scan(view)
+        val seg = LogSegment.buildEpisode(view, eps[0], redactOn = false, contextPool = otherPool)
+        assertEquals(2, seg.lines.size)
+        assertFalse(seg.text.contains("unrelated"))
+    }
+
+    @Test
     fun `脱敏打掉 key 邮箱 手机号 长串`() {
         val s = LogSegment.redact(
             "api_key=sk-abcdefgh12345678 user a@b.com phone 13812345678 id abcdef0123456789ab"

@@ -222,7 +222,9 @@ internal fun LogBottomBar(
     prefs: Prefs,
     listState: LazyListState,
     targetPkg: String,
-    logs: LogRepository
+    logs: LogRepository,
+    /** 未筛选的全量列表（正序）：AI 分析崩溃时用它补前因 */
+    allLines: List<LogEntry> = emptyList()
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -428,6 +430,9 @@ internal fun LogBottomBar(
             picked = ui.picked.toSet(),
             episodes = ui.aiEpisodes,
             fromArchive = ui.aiArchiveLines != null,
+            // 视图可能是筛过的（`is:crash`、只看 ERROR），崩溃前因已被筛掉；
+            // 传全量让 buildEpisode 用崩溃头 id 回去补前因。存档副本不在当前窗口里，不补。
+            contextPool = if (ui.aiArchiveLines != null) null else allLines,
             onDismiss = {
                 ui.aiOpen = false
                 ui.aiEpisodes = emptyList()

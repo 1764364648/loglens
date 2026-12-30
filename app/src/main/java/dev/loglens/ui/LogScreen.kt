@@ -619,7 +619,9 @@ fun LogScreen(
                 prefs = prefs,
                 listState = listState,
                 targetPkg = targetPkg,
-                logs = logs
+                logs = logs,
+                // 全量正序：AI 分析崩溃时拿它补前因（当前视图可能是筛过的）
+                allLines = ui.items
             )
         },
         floatingActionButton = {

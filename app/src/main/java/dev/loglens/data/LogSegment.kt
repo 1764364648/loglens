@@ -112,13 +112,51 @@ object LogSegment {
         lines: List<LogEntry>,
         ep: CrashEpisode,
         redactOn: Boolean = true,
-        dedupe: Boolean = true
+        dedupe: Boolean = true,
+        /**
+         * 补前因用的更完整列表（通常是未筛选的全量内存窗口）。
+         *
+         * 为什么要这个：用户搜 `is:crash` 时视图里只剩崩溃行和堆栈，
+         * [ep] 的 `from` 往前找 15 行全是空的，崩溃前因（触发它的那几条 W/I）
+         * 已经被筛掉了。拿崩溃头 id 回全量里重定位，前因才补得回来。
+         *
+         * 传 null 或与 [lines] 是同一份时按原样出片段。
+         */
+        contextPool: List<LogEntry>? = null
     ): PreparedSegment {
         if (lines.isEmpty()) return PreparedSegment(emptyList(), "", 0, redactOn, emptyList())
-        val from = ep.from.coerceIn(0, lines.lastIndex)
-        val to = ep.to.coerceIn(0, lines.lastIndex)
-        if (from > to) return PreparedSegment(emptyList(), "", 0, redactOn, emptyList())
-        return render(lines.subList(from, to + 1), redactOn, dedupe)
+        val w = widen(lines, ep, contextPool)
+        if (w.from > w.to) return PreparedSegment(emptyList(), "", 0, redactOn, emptyList())
+        return render(w.src.subList(w.from, w.to + 1), redactOn, dedupe)
+    }
+
+    /**
+     * 把事件映射回更完整的列表：用崩溃头 id 在 pool 里重定位，
+     * 往前取 [HEAD_CONTEXT] 行前因，本体长度 (to-headIdx) 保持不变。
+     * 定位不到就沿用原列表和原下标，不做任何猜测。
+     */
+    private data class Widen(
+        val src: List<LogEntry>,
+        val from: Int,
+        val to: Int,
+        val headIdx: Int
+    )
+
+    private const val HEAD_CONTEXT = 15
+
+    private fun widen(lines: List<LogEntry>, ep: CrashEpisode, pool: List<LogEntry>?): Widen {
+        val same = pool == null || pool === lines
+        val headId = if (same) null else lines.getOrNull(ep.headIdx)?.id
+        if (headId != null) {
+            val idx = pool!!.indexOfFirst { it.id == headId }
+            if (idx >= 0) {
+                val tail = ep.to - ep.headIdx
+                val from = (idx - HEAD_CONTEXT).coerceAtLeast(0)
+                val to = (idx + tail).coerceAtMost(pool.lastIndex)
+                if (from <= to) return Widen(pool, from, to, idx)
+            }
+        }
+        return Widen(lines, ep.from, ep.to, ep.headIdx)
     }
 
     /**
@@ -134,7 +172,9 @@ object LogSegment {
         eps: List<CrashEpisode>,
         redactOn: Boolean = true,
         dedupe: Boolean = true,
-        limit: Int = 5
+        limit: Int = 5,
+        /** 同 [buildEpisode]：用全量列表补每段的前因 */
+        contextPool: List<LogEntry>? = null
     ): PreparedSegment {
         if (lines.isEmpty() || eps.isEmpty()) {
             return PreparedSegment(emptyList(), "", 0, redactOn, emptyList())
@@ -145,6 +185,7 @@ object LogSegment {
         val all = latestBySig.values.sortedBy { it.from }
         val keep = if (all.size <= limit) all else all.takeLast(limit)
         val droppedKinds = all.size - keep.size
+        val widened = keep.map { widen(lines, it, contextPool) }
 
         val ids = ArrayList<Long>()
         val out = ArrayList<String>()
@@ -159,22 +200,21 @@ object LogSegment {
         }
 
         line(
-            lines[keep.first().headIdx].id,
+            widened.first().src[widened.first().headIdx].id,
             "\u27ea本次共 ${keep.size} 种崩溃" +
                 if (droppedKinds > 0) "（另有 $droppedKinds 种更早的未列出）" else "" +
                 "，按发生时间排列\u27eb"
         )
 
         keep.forEachIndexed { k, ep ->
+            val w = widened[k]
             line(
-                lines[ep.headIdx].id,
+                w.src[w.headIdx].id,
                 "\u27ea崩溃 ${k + 1}/${keep.size}：${ep.title} · pid ${ep.pid}" +
                     " · 本体 ${ep.bodyLines} 行 · 同签名共 ${ep.repeats} 次\u27eb"
             )
-            val from = ep.from.coerceIn(0, lines.lastIndex)
-            val to = ep.to.coerceIn(0, lines.lastIndex)
-            if (from > to) return@forEachIndexed
-            val seg = render(lines.subList(from, to + 1), redactOn, dedupe, no)
+            if (w.from > w.to) return@forEachIndexed
+            val seg = render(w.src.subList(w.from, w.to + 1), redactOn, dedupe, no)
             ids.addAll(seg.ids)
             out.addAll(seg.lines)
             no += seg.lines.size

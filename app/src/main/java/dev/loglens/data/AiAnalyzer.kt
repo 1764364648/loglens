@@ -28,6 +28,28 @@ object AiAnalyzer {
         data class Fail(val message: String) : Outcome()
     }
 
+    /**
+     * 日志之外、但排查崩溃必须知道的运行环境。
+     *
+     * 这些信息 logcat 里通常没有：一个 `NullPointerException` 在 Android 12 和 14 上、
+     * 在 AOSP 和某家 ROM 上，根因可能完全不同。以前只发日志正文，模型只能靠猜版本。
+     *
+     * 字段全部由调用方填字符串（不在数据层读 Build）：这样单测不必起设备，
+     * 也能保证「发出去的环境描述」和「实际看到的内容」一致。
+     */
+    data class AnalyzeEnv(
+        /** 如 `Android 14（SDK 34）` */
+        val os: String = "",
+        /** 如 `Xiaomi 23127PN0CC` */
+        val device: String = "",
+        /** 是否已经导入过符号文件（mapping / .so） */
+        val symbolicated: Boolean = false,
+        /** 崩溃类型：Java 异常 / ANR / Native 崩溃；非崩溃分析留空 */
+        val kind: String = "",
+        /** 同一签名在本次会话里出现过几次，0 表示未知 */
+        val repeats: Int = 0
+    )
+
     internal const val SYSTEM = """你是 Android 崩溃排查专家。用户给你一段带行号的 logcat 片段，你要据实说清它出了什么问题、根因在哪、怎么修。
 
 硬约束：
@@ -47,7 +69,8 @@ object AiAnalyzer {
     suspend fun analyze(
         cfg: AiConfig,
         segment: PreparedSegment,
-        question: String
+        question: String,
+        env: AnalyzeEnv = AnalyzeEnv()
     ): Outcome = withContext(Dispatchers.IO) {
         val key = cfg.apiKey() ?: return@withContext Outcome.Fail("还没填 API Key")
         if (segment.text.isBlank()) return@withContext Outcome.Fail("没有可发送的日志")
@@ -62,7 +85,7 @@ object AiAnalyzer {
             put(
                 "messages", JSONArray().apply {
                     put(JSONObject().put("role", "system").put("content", SYSTEM))
-                    put(JSONObject().put("role", "user").put("content", userPrompt(segment, question)))
+                    put(JSONObject().put("role", "user").put("content", userPrompt(segment, question, env)))
                 }
             )
         }
@@ -141,7 +164,31 @@ object AiAnalyzer {
         }
     }
 
-    internal fun userPrompt(segment: PreparedSegment, question: String): String = buildString {
+    internal fun userPrompt(
+        segment: PreparedSegment,
+        question: String,
+        env: AnalyzeEnv = AnalyzeEnv()
+    ): String = buildString {
+        // 环境块放在日志之前：模型先知道「这是什么机器、栈是不是混淆的」，
+        // 再读日志，才不会把混淆帧当真实类名去推业务逻辑。
+        val envLines = ArrayList<String>(4)
+        if (env.os.isNotBlank()) envLines.add("系统：${env.os}")
+        if (env.device.isNotBlank()) envLines.add("设备：${env.device}")
+        if (env.kind.isNotBlank()) {
+            envLines.add(
+                "崩溃类型：${env.kind}" + if (env.repeats > 1) "（本次会话同签名已出现 ${env.repeats} 次）" else ""
+            )
+        }
+        envLines.add(
+            if (env.symbolicated) {
+                "栈状态：已导入符号文件，帧名多半已还原；仍看不清的帧不要猜。"
+            } else {
+                "栈状态：未导入符号文件。若出现 a.b.c() 这类短包名的帧，那是 R8 混淆后的名字，" +
+                    "不要按字面推断真实类名或业务含义；需要确认真名就说明要 mapping。"
+            }
+        )
+        append("【运行环境】\n").append(envLines.joinToString("\n")).append("\n\n")
+
         append("下面是 Android logcat 片段，每行以 L<序号> 开头，行号可以直接引用。\n")
         append("总行数：${segment.lines.size}")
         append("；已脱敏：${if (segment.redacted) "是" else "否"}")
