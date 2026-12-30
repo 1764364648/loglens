@@ -94,9 +94,17 @@ object DiagRepo {
 
     // ───────────────────────── 2. 进程与启动时间 ─────────────────────────
 
-    /** ps -A -o PID,UID,ARGS：拿 uid / 名称做双条件匹配，比 pidof 更能覆盖 :remote 子进程 */
-    private fun psRows(): List<Triple<Int, Int, String>> {
-        val r = ShellRunner.exec("ps -A -o PID,UID,ARGS 2>/dev/null", 12_000)
+    /**
+     * ps -A -o PID,UID,ARGS：拿 uid / 名称做双条件匹配，比 pidof 更能覆盖 :remote 子进程。
+     *
+     * 第二个返回值是**原始错误文本**，不能顺手 `2>/dev/null` 丢掉：自授权通道下 ps 是
+     * App 自己的身份在跑，系统会回 `Permission Denial: can't dump ActivityManager ...`。
+     * 把这句话吞掉之后，「这条通道拿不到进程表」和「应用真的没有进程」都变成同一个空列表，
+     * 上层只能瞎猜——实测 app_profile 就是据此写下「0 个进程，可能已经死了」，
+     * 而那个包恰恰正在跑（MCP 服务就在它进程里）。
+     */
+    private fun psRows(): Pair<List<Triple<Int, Int, String>>, String> {
+        val r = ShellRunner.exec("ps -A -o PID,UID,ARGS", 12_000)
         val out = ArrayList<Triple<Int, Int, String>>()
         r.stdout.lineSequence().forEach { line ->
             val t = line.trim()
@@ -107,7 +115,7 @@ object DiagRepo {
             val uid = parts[1].toIntOrNull() ?: return@forEach
             out.add(Triple(pid, uid, parts[2].trim()))
         }
-        return out
+        return out to (r.stderr.trim().ifEmpty { r.stdout.trim() })
     }
 
     private fun bootMs(): Long? {
@@ -128,8 +136,15 @@ object DiagRepo {
         return rest[19].toLongOrNull()
     }
 
-    fun processes(pkg: String, uid: Int): List<Proc> {
-        val rows = psRows().filter { (_, u, name) ->
+    /**
+     * @param blocked 非 null 表示「这条通道读不到进程表」，与「真的没有进程」是两件事，
+     *                上层必须分开说，否则就是给出一个假结论。
+     */
+    data class Procs(val list: List<Proc>, val blocked: String?)
+
+    fun processes(pkg: String, uid: Int): Procs {
+        val (all, errText) = psRows()
+        val rows = all.filter { (_, u, name) ->
             val byName = name == pkg || name.startsWith("$pkg:")
             if (byName) return@filter true
             // 自授权通道下 ps 是以 App 自己的 uid 跑的，按 uid 匹配会把这条探针命令
@@ -139,7 +154,15 @@ object DiagRepo {
             val probe = head == "ps" || head == "sh" || head == "su" || head == "toybox"
             !probe && uid > 0 && u == uid
         }
-        if (rows.isEmpty()) return emptyList()
+        if (rows.isEmpty()) {
+            val denied = listOf("Permission Denial", "denied", "not allowed", "Operation not permitted")
+                .any { errText.contains(it, ignoreCase = true) }
+            val detail = errText.lineSequence()
+                .map { it.trim() }
+                .firstOrNull { it.contains("Denial", true) || it.contains("denied", true) }
+                ?: errText.take(200)
+            return Procs(emptyList(), if (denied) detail else null)
+        }
         val boot = bootMs()
         val pids = rows.map { it.first }
         val cmd = "for p in " + pids.joinToString(" ") +
@@ -158,7 +181,7 @@ object DiagRepo {
                 if (ticks != null && boot != null) starts[cur] = boot + ticks * 10L
             }
         }
-        return rows.map { Proc(it.first, it.third, starts[it.first] ?: 0L) }
+        return Procs(rows.map { Proc(it.first, it.third, starts[it.first] ?: 0L) }, null)
     }
 
     // ───────────────────────── 3. ApplicationExitInfo（137 时间轴） ─────────────────────────

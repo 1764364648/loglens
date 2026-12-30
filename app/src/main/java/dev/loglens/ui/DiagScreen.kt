@@ -68,6 +68,8 @@ import kotlinx.coroutines.withContext
 private data class DiagBundle(
     val info: DiagRepo.Pkg?,
     val procs: List<DiagRepo.Proc>,
+    /** 非 null 表示进程表读不到（通道没权限），不能当成「没有进程」 */
+    val procsBlocked: String?,
     val exits: List<DiagRepo.Exit>,
     val exitRaw: String,
     val anr: AnrRepo.Outcome?,
@@ -89,9 +91,12 @@ private fun collect(context: android.content.Context, pkg: String): DiagBundle {
         .getOrNull()
     val uid = info?.uid ?: 0
 
-    val procs = runCatching { DiagRepo.processes(pkg, uid) }
+    // processes() 现在会区分「读不到」和「真没有」：自授权通道下 ps 没有 DUMP 权限，
+    // 返回空表时不能写成「已死」——界面上原本就是这么误报的。
+    val procsProbe = runCatching { DiagRepo.processes(pkg, uid) }
         .onFailure { errors.add("进程表：${it.message ?: it.javaClass.simpleName}") }
-        .getOrDefault(emptyList())
+        .getOrNull()
+    val procs = procsProbe?.list ?: emptyList()
 
     val exitPair = runCatching { DiagRepo.exitInfo(pkg) }
         .onFailure { errors.add("exit-info：${it.message ?: it.javaClass.simpleName}") }
@@ -124,6 +129,7 @@ private fun collect(context: android.content.Context, pkg: String): DiagBundle {
     return DiagBundle(
         info = info,
         procs = procs,
+        procsBlocked = procsProbe?.blocked,
         exits = exitPair.first,
         exitRaw = exitPair.second,
         anr = anr,
@@ -155,7 +161,12 @@ private fun report(bundle: DiagBundle?, pkg: String, label: String): String {
     }
     sb.appendLine()
     sb.appendLine("[进程]")
-    if (bundle.procs.isEmpty()) sb.appendLine("无进程在跑") else bundle.procs.forEach {
+    if (bundle.procs.isEmpty()) {
+        sb.appendLine(
+            if (bundle.procsBlocked != null) "读不到进程表（当前通道没权限，不代表没在跑）"
+            else "无进程在跑"
+        )
+    } else bundle.procs.forEach {
         sb.appendLine("pid=${it.pid} ${it.name} 启动=${DiagRepo.fmtFull(it.startMs)}")
     }
     sb.appendLine()
@@ -388,7 +399,11 @@ fun DiagScreen(
                 val procs = bundle?.procs ?: emptyList()
                 val body = buildString {
                     if (procs.isEmpty()) {
-                        appendLine("当前没有这个应用的进程在跑（已死、被冻结或还没启动）。")
+                        appendLine(
+                            if (bundle?.procsBlocked != null)
+                                "读不到进程表——当前通道没有 DUMP 权限（自授权 READ_LOGS 只能读日志）。这不代表应用没在运行。"
+                            else "当前没有这个应用的进程在跑（已死、被冻结或还没启动）。"
+                        )
                     } else {
                         procs.forEach { p ->
                             appendLine("pid=${p.pid}  ${p.name}")

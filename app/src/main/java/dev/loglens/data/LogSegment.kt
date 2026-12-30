@@ -173,8 +173,14 @@ object LogSegment {
 
     private const val HEAD_CONTEXT = 15
 
-    /** 前因最多回溯多久：分析池是筛选后的稀疏池，不设时间窗会倒回很远的旧日志 */
-    private const val CONTEXT_WINDOW_MS = 60_000L
+    /**
+     * 前因最多回溯多久。
+     *
+     * 60 秒太宽了：实测「12-29 10:00:58 的 FATAL EXCEPTION」把 23 秒前**另一场崩溃**
+     * （10:00:35）的堆栈尾部当成前因挂了上去，读起来就像这场崩溃是从那段 at 里抛出来的。
+     * 真正的触发日志一般在崩溃前一瞬，卡 12 秒既够用也切得开相邻两次崩溃。
+     */
+    private const val CONTEXT_WINDOW_MS = 12_000L
 
     /** 取本体时向后最多跨多久：稀疏池里崩溃头后面紧接的可能已是下一场崩溃 */
     private const val BODY_GAP_MS = 2_000L
@@ -196,12 +202,17 @@ object LogSegment {
                 // 前因最多回溯 CONTEXT_WINDOW_MS：分析池是筛选后的稀疏池，
                 // 光按行数往前取 15 行，可能一路倒回前一天的旧崩溃。
                 val headMs = CrashEpisodes.parseTime(p[idx].time)
+                val headPid = p[idx].pid
                 var from = idx
                 var back = 0
                 while (from > 0 && back < HEAD_CONTEXT) {
-                    val prevMs = CrashEpisodes.parseTime(p[from - 1].time)
+                    val prev = p[from - 1]
+                    val prevMs = CrashEpisodes.parseTime(prev.time)
                     // 时间解析不出来时按原来的行为放行，靠行数上限兜住
                     if (headMs > 0 && prevMs > 0 && headMs - prevMs > CONTEXT_WINDOW_MS) break
+                    // 撞上另一场崩溃的崩溃头就停：再往前全是上一场崩溃的堆栈，
+                    // 挂到这一场下面只会让模型把两件事串成一件。
+                    if (prev.isCrash && headPid > 0 && prev.pid > 0 && prev.pid != headPid) break
                     from--
                     back++
                 }
@@ -308,10 +319,14 @@ object LogSegment {
          */
         headId: Long? = null
     ): PreparedSegment {
+        // logcat 的 tombstone 块里那些空行会被解析成独立条目（tag 空、消息空），
+        // 实测一段 native 崩溃 6 行里有 3 行是空的——占一半篇幅、零信息，
+        // 还把 L 编号撑开、把前因挤到后面去。直接丢掉。
+        val body = if (slice.any { it.isBlankRow() }) slice.filterNot { it.isBlankRow() } else slice
         val chunks = if (dedupe) {
-            collapse(slice)
+            collapse(body)
         } else {
-            slice.mapIndexed { i, e -> Chunk(i + 1, i + 1, listOf(e)) }
+            body.mapIndexed { i, e -> Chunk(i + 1, i + 1, listOf(e)) }
         }
 
         val ids = ArrayList<Long>(chunks.size)
@@ -364,6 +379,9 @@ object LogSegment {
             out, text, out.sumOf { it.length }, redactOn, ids, collapsed, crashKinds, heads
         )
     }
+
+    /** 空行条目：tag 与消息都空，只剩时间戳——logcat 里纯排版用 */
+    private fun LogEntry.isBlankRow(): Boolean = message.isBlank() && tag.isBlank()
 
     private fun format(e: LogEntry): String = buildString {
         if (e.time.isNotEmpty()) append(e.time).append(' ')

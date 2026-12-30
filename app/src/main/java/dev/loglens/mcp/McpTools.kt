@@ -816,11 +816,24 @@ object McpTools {
         sb.append("codePath：").append(info.codePath).append('\n')
         sb.append("dataDir：").append(info.dataDir).append("\n\n")
 
-        sb.append("活着的进程（").append(procs.size).append(" 个）：\n")
-        if (procs.isEmpty()) {
-            sb.append("  没有——这个包现在没有常驻进程，可能已经死了或被系统回收。\n")
+        sb.append("活着的进程（").append(procs.list.size).append(" 个）：\n")
+        if (procs.list.isEmpty()) {
+            if (procs.blocked != null) {
+                // 「读不到」和「没有」必须分开说。原来这里无条件写「可能已经死了」，
+                // 而实测那个包正在跑（MCP 就在它进程里），自授权通道根本没有 DUMP 权限。
+                sb.append("  读不到——当前通道没有权限看进程表，这不代表应用没在运行。\n")
+                sb.append("  系统原话：").append(procs.blocked.take(200)).append('\n')
+                sb.append("  自授权 READ_LOGS 只能读日志，ps / dumpsys 是以 App 自己的身份跑的；")
+                    .append("要看进程列表需要 Shizuku 的 shell 身份或 root。\n")
+                if (pkg == ctx.packageName) {
+                    sb.append("  不过本应用自己不用查也知道：MCP 服务就跑在 pid ")
+                        .append(android.os.Process.myPid()).append("，这个进程肯定是活的。\n")
+                }
+            } else {
+                sb.append("  没有——这个包现在确实没有常驻进程，已被系统回收或从未启动。\n")
+            }
         } else {
-            procs.forEach { p ->
+            procs.list.forEach { p ->
                 sb.append("  pid ").append(p.pid).append("  ").append(p.name)
                     .append("  启动于 ").append(DiagRepo.fmtFull(p.startMs.takeIf { it > 0 })).append('\n')
             }
