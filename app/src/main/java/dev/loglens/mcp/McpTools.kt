@@ -361,6 +361,7 @@ object McpTools {
         o.put("memory_window_lines", snap.size)
         o.put("crash_rows_kept", crashKept.size)
         o.put("analysis_pool_lines", pool.size)
+        o.put("crash_episodes", episodes.size)
         o.put("distinct_crash_signatures", sigs)
         if (snap.isNotEmpty()) {
             o.put("window_oldest_time", snap.last().time)
@@ -527,8 +528,18 @@ object McpTools {
         val all = AppGraph.logs.snapshot().asReversed()
         val idx = all.indexOfFirst { it.id == id }
         if (idx < 0) {
-            return "窗口里没有 id=$id 这一行。它可能已被环形缓冲挤掉（窗口只保留最近 ${all.size} 行）。\n" +
-                "崩溃本体不会丢——它们单独留了一份，先用 list_crashes 看。"
+            // 整机模式下每秒能进上千行，5000 行窗口只够一两秒；光说「可能被挤掉」，
+            // 调用方会以为是自己 id 写错了。给出当前窗口的 id 区间和行数，让它能立刻自检。
+            val oldest = all.firstOrNull()?.id ?: 0L
+            val newest = all.lastOrNull()?.id ?: 0L
+            val where = when {
+                id < oldest -> "它比窗口最老的一行（L$oldest）还早，已经被挤出去了"
+                id > newest -> "它比窗口最新的一行（L$newest）还新，可能是不属于这个服务的 id"
+                else -> "当前窗口是 L$oldest ~ L$newest，没有这个 id"
+            }
+            return "窗口里没有 id=$id 这一行：$where。\n" +
+                "窗口只保留最近 ${all.size} 行、且整机模式下滚动很快——想要前因就趁早查，\n" +
+                "或者直接用 list_crashes / get_crash，崩溃本体单独留了一份，不会被挤掉。"
         }
         val from = (idx - before).coerceAtLeast(0)
         val to = (idx + after).coerceAtMost(all.lastIndex)

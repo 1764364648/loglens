@@ -59,9 +59,31 @@ object AppRepository {
                 packageName = packageName,
                 label = pm.getApplicationLabel(info).toString(),
                 uid = info.uid,
-                isSystem = (info.flags and ApplicationInfo.FLAG_SYSTEM) != 0
+                isSystem = isSystemApp(info)
             )
         }.getOrNull()
+    }
+
+    /**
+     * 系统应用判定必须以 APK 所在分区为准，不能只看 `FLAG_SYSTEM`。
+     *
+     * 实测教训：在荣耀 MagicOS 上，从应用市场装的第三方应用（AdGuard、AIDA64、123云盘…）
+     * 的 `ApplicationInfo.flags` 同样带 `FLAG_SYSTEM` 位，于是 `include_system=false`
+     * 一个都筛不出来——`list_apps` 报「已扫描 0 个非系统应用」，`include_system=true`
+     * 却能列出 538 个。第三方应用一定落在 `/data/app`，系统应用在只读分区，
+     * 这个判据在 AOSP 与各厂商 ROM 上都成立。
+     *
+     * `sourceDir` 拿不到时（极少数受限场景）才退回 flags 判定。
+     */
+    private val SYSTEM_PREFIXES = listOf(
+        "/system/", "/system_ext/", "/vendor/", "/product/",
+        "/odm/", "/oem/", "/apex/", "/data/apex/"
+    )
+
+    private fun isSystemApp(info: ApplicationInfo): Boolean {
+        val dir = info.sourceDir
+        if (dir.isNullOrEmpty()) return (info.flags and ApplicationInfo.FLAG_SYSTEM) != 0
+        return SYSTEM_PREFIXES.any { dir.startsWith(it) }
     }
 
     suspend fun loadInstalled(context: Context): List<AppItem> = withContext(Dispatchers.IO) {
@@ -107,7 +129,7 @@ object AppRepository {
                             packageName = info.packageName,
                             label = label,
                             uid = info.uid,
-                            isSystem = (info.flags and ApplicationInfo.FLAG_SYSTEM) != 0
+                            isSystem = isSystemApp(info)
                         )
                     }
                 }

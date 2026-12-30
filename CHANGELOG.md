@@ -1,3 +1,60 @@
+## 1.6.30 — 非系统筛选、崩溃分组、前因错配
+
+真机用 MCP 逐条打下来暴露的三个数据错误，都是「看着有结果、结果是错的」那一类。
+
+**1. `list_apps` 一个非系统应用都筛不出来。** 实测 `include_system=false` 返回「已扫描 0 个非系统应用」，
+`include_system=true` 却是 538 个，里面明摆着 AdGuard、AIDA64、123云盘。根因是系统应用判定只看
+`ApplicationInfo.flags and FLAG_SYSTEM`——这台荣耀 ROM 上第三方应用的 flags 也带这一位。
+改用 APK 所在分区判定：`/data/app` 是第三方，`/system`、`/system_ext`、`/vendor`、`/product`、
+`/odm`、`/oem`、`/apex`、`/data/apex` 是系统。`sourceDir` 取不到时才退回 flags。
+
+**2. 一次 native 崩溃被拆成两三组。** `CrashEpisodes.scan` 向下吸堆栈时遇到下一行 `isCrash` 就断组，
+而 native 崩溃的 tombstone 头是连续多行崩溃标记（`*** *** ***`、`signal 6 (SIGABRT)`、
+`Abort message: ...`），各自都被判成崩溃头。实测同一 pid、同一毫秒出现三条「不同崩溃」。
+现在同 pid 且时间差 ≤2s 的相邻崩溃标记行并进同一组，签名取块内第一个异常名或 `signal N`。
+
+**3. `get_crash` 给的前因张冠李戴。** 「12-30 14:33 的 SIGILL」下面挂的是「12-29 10:00 的 r8 堆栈」。
+原因是补前因时按行数往前取 15 行，而分析池是筛选后的稀疏池，一取就跨到前一天的旧崩溃。
+现在往前取前因卡 60 秒时间窗，宁可少给也不跨时段。
+
+**4. 顺带把两处口径写清。** `loglens_status` 新增 `crash_episodes`（组数），原来只报
+`distinct_crash_signatures`（签名数），12 组 5 种签名看着像自相矛盾。
+`get_context` 找不到 id 时，直接说出「比窗口最老的 Lxxx 还早」还是「比最新的还新」，
+并给出窗口的 id 区间，不再只丢一句「可能被挤掉了」。
+
+## 1.6.29 — 采集引擎按通道启动，不再死认 Shizuku
+
+**1. 引擎门槛没跟着首页改。** 1.6.26 只修了首页外层那道 `binderAlive` 判定，`CaptureSession.launchEngine`
+里还留着两道 Shizuku 门槛。这台机器没 Shizuku、没 root、只有自授权 READ_LOGS，于是采集一进门就被判
+Failed「Shizuku 服务未运行」，一行日志都不读。新增 `CaptureDeps.canStart`：先问 Shizuku 快速路，
+不成立再问 `ShellRunner.backend()`，只有一条通道都没有才拒。
+
+**2. `start_capture` 当场给结论。** 原来只回一句「已开始」就结束，实际失败还要用户自己再去查。
+现在等 2 秒轮询到 Capturing 或 Failed，失败直接把原因写进返回值。
+
+**3. `loglens_status` 的 Failed 带 reason。** 原来只有 `phase=failed`，原因让调用方瞎猜。
+
+**4. `list_apps` 不再吞异常。** `getInstalledApplications` 抛错时记 `异常类名: message`，
+空结果不写 6 小时缓存，`list_apps` 空时把它带出来。
+
+**5. `app_profile` 剔除探针自身。** 自授权下 `ps` 以 App 自己的 uid 跑，被误认成目标应用进程。
+
+**6. `resource_report` 的通道文案按实际后端写**，不再写死「shell 身份」。
+
+## 1.6.28 — MCP 端口没起来就地兜底
+
+装 1.6.27 后标题显示「已开启，但端口没起来」+「端口没在监听，正在重试…」。后一条是我自己写的状态文案，
+排在失败原因前面把真相挡住了。这版：服务 3 秒没监听就在 App 进程内直接 bind 同一端口（标题写
+「就地监听」），9 秒两条路都失败才回弹并留红字；冷启动时 `MainActivity` 读 `McpConfig.enabled` 自动拉起。
+
+## 1.6.27 — MCP 起不来看得见原因
+
+标题写「未开启」、开关却是蓝的 ON：开关只反映配置不反映服务。根因是 `McpService.onStartCommand`
+先 `McpServer.start()` 再 `startForeground()`，且失败只判 `runCatching{}.isSuccess`，异常被整个吞掉。
+改成先占前台身份再 bind（避开 `ForegroundServiceDidNotStartInTimeException`），
+新增 `McpConfig.lastError` 存 `异常类名: message`，通知栏显示真实原因，开关 4 秒死线回弹，
+标题分三态（运行中 / 已开启但端口没起来 / 未开启）。
+
 ## 1.6.22 — AI 接入：手机开一个 MCP 端点，让电脑上的 AI 读日志
 
 ## 1.6.26 — 通道判定全面体检

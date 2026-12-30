@@ -45,6 +45,8 @@ object CrashEpisodes {
     private const val LOOKAHEAD_MS = 1500L
     private const val LOOKBEHIND_MS = 2000L
     private const val NEAR_MS = 500L
+    /** 相邻崩溃标记行并进同一组的最大时间差（同一次 native 崩溃的多行头） */
+    private const val MERGE_MS = 2000L
     private const val MAX_TAIL = 40
     private const val MAX_HEAD = 15
 
@@ -75,7 +77,19 @@ object CrashEpisodes {
             while (end + 1 < lines.size && end - i < MAX_TAIL) {
                 val n = end + 1
                 val e = lines[n]
-                if (e.isCrash) break
+                if (e.isCrash) {
+                    // 同一次 native 崩溃在 logcat 里是连续几行崩溃标记：tombstone 的 `*** ***` 头、
+                    // `signal 6 (SIGABRT)`、`Abort message: ...` 各自都会被 isCrash 判中。
+                    // 原来遇到下一个 isCrash 一律 break，于是一次崩溃被切成 2~3 个独立的「崩溃」，
+                    // 真机上实测：同一 pid、同一毫秒出现三条不同签名的崩溃，看起来像崩了三次。
+                    // 同 pid 且时间紧邻（≤2s）时并进同一组。
+                    val samePid = pid <= 0 || e.pid == pid
+                    if (samePid && within(ts, end, n, MERGE_MS)) {
+                        end = n
+                        continue
+                    }
+                    break
+                }
                 val samePid = pid <= 0 || e.pid == pid
                 val cont = e.isContinuation && samePid
                 val near = samePid && within(ts, end, n, LOOKAHEAD_MS)

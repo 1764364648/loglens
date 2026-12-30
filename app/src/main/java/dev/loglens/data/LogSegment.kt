@@ -173,6 +173,9 @@ object LogSegment {
 
     private const val HEAD_CONTEXT = 15
 
+    /** 前因最多回溯多久：分析池是筛选后的稀疏池，不设时间窗会倒回很远的旧日志 */
+    private const val CONTEXT_WINDOW_MS = 60_000L
+
     private fun widen(lines: List<LogEntry>, ep: CrashEpisode, pool: List<LogEntry>?): Widen {
         val same = pool == null || pool === lines
         val headId = if (same) null else lines.getOrNull(ep.headIdx)?.id
@@ -180,7 +183,20 @@ object LogSegment {
             val idx = pool!!.indexOfFirst { it.id == headId }
             if (idx >= 0) {
                 val tail = ep.to - ep.headIdx
-                val from = (idx - HEAD_CONTEXT).coerceAtLeast(0)
+                // 往前取前因必须卡时间窗。分析池（analysisPool）是筛选后的稀疏池，
+                // 光按行数往前取 15 行，可能一路倒回前一天的旧崩溃——实测：
+                // 「12-30 14:33 的 SIGILL」下面挂着「12-29 10:00 的 r8 堆栈」，
+                // 时间、pid 都对不上，AI 拿它分析只会得出错误结论。
+                val headMs = CrashEpisodes.parseTime(pool[idx].time)
+                var from = idx
+                var back = 0
+                while (from > 0 && back < HEAD_CONTEXT) {
+                    val prevMs = CrashEpisodes.parseTime(pool[from - 1].time)
+                    // 时间解析不出来时按原来的行为放行，靠行数上限兜住
+                    if (headMs > 0 && prevMs > 0 && headMs - prevMs > CONTEXT_WINDOW_MS) break
+                    from--
+                    back++
+                }
                 val to = (idx + tail).coerceAtMost(pool.lastIndex)
                 if (from <= to) return Widen(pool, from, to, idx)
             }
