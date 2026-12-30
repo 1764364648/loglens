@@ -51,7 +51,9 @@ import dev.loglens.ui.mx.TopAppBar
 import dev.loglens.ui.mx.TopAppBarDefaults
 import dev.loglens.ui.theme.AppType
 import dev.loglens.ui.theme.LocalLogPalette
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /**
@@ -82,6 +84,17 @@ fun McpScreen(
     var lastError by remember { mutableStateOf(cfg.lastError) }
     /** 刚点开开关的时刻。用来给「开了却起不来」一个死线，超时就把开关弹回去 */
     var enableAt by remember { mutableLongStateOf(0L) }
+    /**
+     * 兜底模式：前台服务怎么都起不来时，直接在 App 进程里监听那个端口。
+     *
+     * 加了它是因为实测过：这台机器上开关点开、端口始终没有 enter listening，
+     * 而服务层连异常都没留下（说明进程里那条 onStartCommand 根本没跑到底）。
+     * 端口能不能 bind 和服务能不能起来是两件事，不该被同一个失败绑死——
+     * 进程内 bind 一次就能把这两件事分开：bind 得动就用，bind 不动才真报错。
+     */
+    var localMode by remember { mutableStateOf(false) }
+    /** 已经为哪一次开启做过兜底尝试，避免每 2 秒重复 bind */
+    var fallbackFor by remember { mutableLongStateOf(-1L) }
 
     // 服务状态在另一个线程改，这里靠轮询同步显示。2 秒一次、只读几个字段，代价可以忽略。
     LaunchedEffect(tick) {
@@ -89,22 +102,48 @@ fun McpScreen(
             running = McpServer.isRunning
             actualPort = McpServer.port
             conns = McpServer.activeConnections
-            // 开关点开 4 秒还没进入监听，就不再装作开着了：弹回去并说明原因。
-            // bind 一成功就是毫秒级的事，4 秒还没好只可能是被拒或被回收。
-            if (enabled && !running && enableAt > 0L &&
-                System.currentTimeMillis() - enableAt > 4_000L
-            ) {
-                enabled = false
-                cfg.enabled = false
-                enableAt = 0L
-                McpService.stop(context)
-                lastError = cfg.lastError
-                    ?: "服务没能起来，也没留下异常信息（多半是被系统当成后台服务回收了）"
-                cfg.lastError = lastError
-            } else if (running && enableAt > 0L) {
-                enableAt = 0L
-                lastError = null
-            } else if (!running && lastError == null) {
+            if (running) {
+                if (enableAt > 0L) {
+                    enableAt = 0L
+                    if (!localMode) lastError = null
+                }
+            } else if (enabled) {
+                val now = System.currentTimeMillis()
+                val waited = if (enableAt > 0L) now - enableAt else 0L
+                if (enableAt > 0L && waited > 3_000L && fallbackFor != enableAt) {
+                    // 前台服务 3 秒还没进监听，不再等它，就地起一个
+                    fallbackFor = enableAt
+                    val r = withContext(Dispatchers.IO) {
+                        McpServer.start(context, cfg.port, cfg.lanReachable, cfg.token)
+                    }
+                    if (r.isSuccess) {
+                        localMode = true
+                        running = true
+                        actualPort = McpServer.port
+                        val svcErr = cfg.lastError
+                        lastError = if (svcErr.isNullOrBlank()) null
+                        else "前台服务没起来（$svcErr），已改为就地监听"
+                        cfg.lastError = null
+                    } else {
+                        lastError = r.exceptionOrNull()
+                            ?.let { "${it.javaClass.simpleName}: ${it.message}" }
+                            ?: cfg.lastError
+                            ?: "端口没能打开"
+                        cfg.lastError = lastError
+                    }
+                } else if (enableAt > 0L && waited > 9_000L && fallbackFor == enableAt) {
+                    // 服务没起来、就地 bind 也失败：这才是真的开不了，开关退回关闭
+                    enabled = false
+                    cfg.enabled = false
+                    enableAt = 0L
+                    localMode = false
+                    McpService.stop(context)
+                    if (lastError.isNullOrBlank()) {
+                        lastError = "服务没起来，端口也没能就地打开，且没有任何异常信息"
+                        cfg.lastError = lastError
+                    }
+                }
+            } else if (lastError == null) {
                 // 失败原因可能是 Service 线程写的，比这轮轮询晚到一点，这里补读一次
                 lastError = cfg.lastError
             }
@@ -123,8 +162,11 @@ fun McpScreen(
         cfg.lanReachable = lan
         if (enabled) {
             McpService.stop(context)
+            McpServer.stop()
             cfg.lastError = null
             lastError = null
+            localMode = false
+            fallbackFor = -1L
             enableAt = System.currentTimeMillis()
             McpService.start(context)
             tick++
@@ -140,6 +182,7 @@ fun McpScreen(
                         Text("AI 接入", style = AppType.titleLarge, color = colors.onSurface)
                         Text(
                             text = when {
+                                running && localMode -> "就地监听 · 端口 $actualPort"
                                 running -> "运行中 · 端口 $actualPort"
                                 enabled -> "已开启，但端口没起来"
                                 else -> "未开启"
@@ -208,10 +251,16 @@ fun McpScreen(
                                 if (on) {
                                     lastError = null
                                     cfg.lastError = null
+                                    localMode = false
+                                    fallbackFor = -1L
                                     enableAt = System.currentTimeMillis()
                                     McpService.start(context)
                                 } else {
                                     enableAt = 0L
+                                    localMode = false
+                                    fallbackFor = -1L
+                                    // 就地监听不是服务，stop 服务关不掉它，得单独放端口
+                                    McpServer.stop()
                                     McpService.stop(context)
                                 }
                                 tick++
@@ -223,9 +272,20 @@ fun McpScreen(
                     // 和一句「未开启」，既分不清是没点开还是点开了没起来，也拿不到任何线索。
                     if (enabled && !running) {
                         Text(
-                            "端口没在监听，正在重试…",
+                            if (lastError.isNullOrBlank()) "端口没在监听，正在起监听…"
+                            else "正在重试：$lastError",
                             style = AppType.labelSmall,
-                            color = palette.warn
+                            color = palette.warn,
+                            lineHeight = 17.sp
+                        )
+                    } else if (running && localMode) {
+                        Text(
+                            if (lastError.isNullOrBlank())
+                                "这一步是 App 进程自己开的端口：退到后台或被清掉进程，连接就断"
+                            else "$lastError（现在由 App 进程自己开端口，App 活着就能连）",
+                            style = AppType.labelSmall,
+                            color = palette.warn,
+                            lineHeight = 17.sp
                         )
                     } else if (!enabled && !lastError.isNullOrBlank()) {
                         Text(

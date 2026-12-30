@@ -19,12 +19,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import dev.loglens.capture.CaptureController
 import dev.loglens.data.AppRepository
 import dev.loglens.data.LogBuffer
 import dev.loglens.data.Prefs
+import dev.loglens.mcp.McpConfig
+import dev.loglens.mcp.McpServer
 import dev.loglens.service.CaptureService
+import dev.loglens.service.McpService
 import dev.loglens.shizuku.ShellRunner
 import dev.loglens.shizuku.ShizukuHelper
 import dev.loglens.ui.AppPickerScreen
@@ -104,6 +108,29 @@ private fun AppRoot(host: LogApp) {
             canCapture
         ) {
             CaptureController.startPassive(target)
+        }
+
+        // AI 接入开关也该是「开一次就一直有效」。原来只有进 AI 接入页拨开关才会拉起服务，
+        // 重启 App 后开关看着是开的，端口却没人在听——和预录那条是同一个毛病。
+        val appCtx = context.applicationContext
+        val mcpOn = runCatching { McpConfig(appCtx).enabled }.getOrDefault(false)
+        if (mcpOn) {
+            McpService.start(appCtx)
+            // 前台服务在某些 ROM 上会被直接拦掉（实测过：连异常都不留）。
+            // 给它 2.5 秒，还没进监听就在本进程里补一个，至少当下是能连的。
+            withContext(Dispatchers.IO) {
+                var waited = 0
+                while (waited < 2_500 && !McpServer.isRunning) {
+                    delay(500L)
+                    waited += 500
+                }
+                if (!McpServer.isRunning) {
+                    val c = McpConfig(appCtx)
+                    runCatching {
+                        McpServer.start(appCtx, c.port, c.lanReachable, c.token)
+                    }
+                }
+            }
         }
     }
 
