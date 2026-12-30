@@ -35,6 +35,33 @@ object ShizukuHelper {
     private var pendingListener: Shizuku.OnRequestPermissionResultListener? = null
     private var lastResult: ((Boolean) -> Unit)? = null
 
+    /**
+     * 订阅 Shizuku binder 的出现/消失，返回注销函数。
+     *
+     * 官方就是给事件用的：`Shizuku` 里有一对 `OnBinderReceivedListener` / `OnBinderDeadListener`，
+     * 用来 track binder 的生死（RikkaW 在 issue #73 里也是这么答的）。有了它就不该再拿
+     * `pingBinder()` 当心跳轮询——那每问一次就是一次跨进程调用。
+     *
+     * 用 sticky 版注册：注册的瞬间如果 binder 已经活着，会立刻回调一次，
+     * 免得「页面打开时 Shizuku 早就起来了，却要等下一次事件才更新」。
+     */
+    fun observeBinder(onChange: () -> Unit): () -> Unit {
+        val received = Shizuku.OnBinderReceivedListener { runCatching { onChange() } }
+        val dead = Shizuku.OnBinderDeadListener { runCatching { onChange() } }
+        val okReceived = runCatching {
+            Shizuku.addBinderReceivedListenerSticky(received)
+            true
+        }.getOrDefault(false)
+        val okDead = runCatching {
+            Shizuku.addBinderDeadListener(dead)
+            true
+        }.getOrDefault(false)
+        return {
+            if (okReceived) runCatching { Shizuku.removeBinderReceivedListener(received) }
+            if (okDead) runCatching { Shizuku.removeBinderDeadListener(dead) }
+        }
+    }
+
     fun isBinderAlive(): Boolean = try {
         Shizuku.pingBinder()
     } catch (t: Throwable) {

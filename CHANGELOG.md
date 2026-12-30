@@ -1,3 +1,19 @@
+## 1.6.17 — 按官方的做法查 Shizuku 与 root
+
+查了 Shizuku 官方 API、RikkaW 在 issue #73 的答复、OWASP MASTG 与 RootBeer，做法和"定时轮询 + 起 su 撞"不一样：
+
+**Shizuku：官方给的是事件，不是让你轮询**
+- `Shizuku` 提供 `OnBinderReceivedListener` / `OnBinderDeadListener`，官方文档原话是「tracks the life of the binder」；RikkaW 也答「If this binder is dead, Shizuku server is not running」。
+- 新增 `ShizukuHelper.observeBinder()`，用 **sticky 版注册**（注册瞬间若 binder 已活会立刻回调一次），返回注销函数，页面 `DisposableEffect` 挂一次即可。
+- 首页不再每 2 秒 `pingBinder()`：binder 生死由回调驱动，权限位（取消授权没有事件通知）留 30 秒低频兜底，且只在「前台 + 亮屏」时问。
+
+**root：先查文件存不存在，再决定要不要起 su**
+- 以前是拿 6 个候选路径逐个 `su -c id`，没 root 的机器每次白撞 6 个进程。
+- RootBeer 与 OWASP MASTG 都用文件存在性检查（固定候选路径 + 逐段扫 `PATH`），微秒级、不起进程。
+- 改成两段：`existingSuBinaries()` 先扫文件；一个都没有时只留一次裸 `su` 交给 PATH 解析（解析不到是毫秒级失败）。只有真找到 su 二进制，才会去跑 `su -c id` 验 uid=0——那一步才是会被面具弹框的慢操作。
+- 失败缓存按情况分档：**连 su 二进制都没有 → 5 分钟**（装 root 要重启或重挂 system，中途不会冒出来）；**有二进制但被拒 → 60 秒**（用户可能刚在面具里点了允许）。
+- 251 测试仍全绿。
+
 ## 1.6.16 — 通道探测不再当心跳刷
 
 上一版把 `backend()`（含 su 探测）塞进了首页 1.2 秒的检测循环，等于每秒都在问一遍通道，白耗电。

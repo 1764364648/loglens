@@ -49,6 +49,14 @@ object ShellRunner {
     @Volatile
     private var rootProbeAt: Long = 0L
 
+    /**
+     * 上次探测时文件系统里到底有没有 su 二进制。
+     * 这个区分决定失败后多久重测：连二进制都没有的机器，装 root 要重启或重挂 system，
+     * 5 分钟内不可能冒出来；有二进制但被面具拒掉的，用户可能刚点了「允许」，60 秒就该再问。
+     */
+    @Volatile
+    private var rootBinarySeen: Boolean = false
+
     /** 探测成功时实际能用的那个 su 路径 */
     @Volatile
     private var rootSuPath: String? = null
@@ -77,6 +85,7 @@ object ShellRunner {
     fun resetProbes() {
         rootProbe = null
         rootProbeAt = 0L
+        rootBinarySeen = false
         rootSuPath = null
         rootFlavorCache = null
         selfProbe = null
@@ -227,14 +236,21 @@ object ShellRunner {
      */
     fun rootAvailable(): Boolean {
         rootProbe?.let {
-            val stale = System.currentTimeMillis() - rootProbeAt > 60_000L
-            if (!it && stale) {
-                // 落到下面重测
-            } else {
-                return it
-            }
+            val age = System.currentTimeMillis() - rootProbeAt
+            val ttl = if (it) Long.MAX_VALUE else if (rootBinarySeen) 60_000L else 300_000L
+            if (age <= ttl) return it
         }
-        for (path in SU_CANDIDATES) {
+
+        // 第一段：只查文件在不在（RootBeer / OWASP MASTG 的标准做法），微秒级，不起进程。
+        // 以前是拿 6 个候选路径挨个起 su 去撞，没 root 的机器每次白撞 6 个进程。
+        val bins = existingSuBinaries()
+        rootBinarySeen = bins.isNotEmpty()
+        // 一个都没找到也留一次裸 "su"：su 可能不在常见路径，交给 PATH 去解析，
+        // 解析不到时 ProcessBuilder 是毫秒级失败，比逐个超时轻得多。
+        val candidates = if (bins.isEmpty()) listOf("su") else bins
+
+        // 第二段：真起 su 验一次 uid=0。这一步才会被面具弹授权框，才是慢的那一步。
+        for (path in candidates) {
             val r = runSu(path, "id", 8_000)
             if (r.code == 0 && r.stdout.contains("uid=0")) {
                 rootProbe = true
@@ -248,6 +264,30 @@ object ShellRunner {
         rootProbeAt = System.currentTimeMillis()
         rootSuPath = null
         return false
+    }
+
+    /**
+     * 按文件存在性列出真正存在的 su 二进制（不进 shell）。
+     *
+     * 两条来源：固定候选路径 + PATH 里的每一段目录。后者是 RootBeer 和 OWASP 都点名的做法，
+     * 因为有些 root 方案不往经典目录落盘，只把 su 塞进 PATH 的某个目录。
+     */
+    private fun existingSuBinaries(): List<String> {
+        val found = LinkedHashSet<String>()
+        for (p in SU_CANDIDATES) {
+            if (p.contains('/')) {
+                val f = java.io.File(p)
+                if (f.exists() && f.canExecute()) found.add(p)
+            }
+        }
+        val pathDirs = System.getenv("PATH").orEmpty()
+            .split(':')
+            .filter { it.isNotBlank() }
+        for (dir in pathDirs) {
+            val f = java.io.File(dir, "su")
+            if (f.exists() && f.canExecute()) found.add(f.absolutePath)
+        }
+        return found.toList()
     }
 
     /**

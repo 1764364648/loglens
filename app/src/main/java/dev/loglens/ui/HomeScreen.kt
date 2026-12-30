@@ -38,6 +38,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -123,18 +124,28 @@ fun HomeScreen(
     var highlightCrash by remember { mutableStateOf(prefs.highlightCrash) }
     var globalMode by remember { mutableStateOf(prefs.globalMode) }
 
+    // Shizuku 的 binder 生死有官方事件（OnBinderReceived / OnBinderDead），
+    // 页面打开时用 sticky 版注册，立即拿一次当前值，之后只靠回调。
+    // 这样「Shizuku 被杀了」能当场反映，而不是等下一次轮询撞上。
+    var binderRev by remember { mutableIntStateOf(0) }
+    DisposableEffect(Unit) {
+        val off = ShizukuHelper.observeBinder { binderRev++ }
+        onDispose { off() }
+    }
+
     LaunchedEffect(Unit) {
         // 探测分两档，不能拿 IPC 当心跳刷：
-        //   快项 alive/granted：只在前台时每 2 秒问一次。Shizuku 随时可能被杀，这个要及时。
-        //   慢项 backend/READ_LOGS：backend() 里含一次 su 探测（无 root 的机器每次都要跑一遍 su 才会失败），
-        //   只在「状态真的变了」、或回到前台时、或 3 分钟兜底时才重算。
-        // 上一版把慢项也塞进 1.2 秒的循环，等于每秒都去问一遍通道，纯白耗电。
+        //   binder 生死：事件驱动（上面的 observeBinder），不等轮询
+        //   权限位、通道语义：只在「事件到了」/「回前台」/「30 秒兜底」时重算
+        // 权限位（取消授权）没有事件通知，只能问，所以留一个低频兜底；
+        // 通道语义里的 root 探测已改成先查文件存在性，只有真存在 su 才会起进程。
         var lastChannelProbeAt = 0L
-        var lastChannelKey = Triple(false, false, false)
+        var lastChannelKey = -1
         var wasOnScreen = true
+        var lastPermProbeAt = 0L
         while (true) {
             // 页面在后台或熄屏时没人看这块状态，一次 IPC 都不发。
-            // 熄屏时 Activity 仍是 resumed，只看 visible() 会继续每 2 秒发 IPC，所以还要看亮屏状态。
+            // 熄屏时 Activity 仍是 resumed，只看 visible() 会漏，所以还要看亮屏状态。
             val screenOn = runCatching {
                 (context.getSystemService(Context.POWER_SERVICE) as? PowerManager)?.isInteractive ?: true
             }.getOrDefault(true)
@@ -143,15 +154,18 @@ fun HomeScreen(
             if (onScreen && !wasOnScreen) lastChannelProbeAt = 0L
             wasOnScreen = onScreen
             if (onScreen) {
-                alive = ShizukuHelper.isBinderAlive()
-                granted = alive && ShizukuHelper.isPermissionGranted()
+                val now = SystemClock.elapsedRealtime()
+                val revChanged = binderRev != lastChannelKey
+                // binder 事件到了 → 立刻问；否则 30 秒兜底一次权限位（取消授权没有事件）
+                if (revChanged || now - lastPermProbeAt > 30_000L) {
+                    lastPermProbeAt = now
+                    alive = ShizukuHelper.isBinderAlive()
+                    granted = alive && ShizukuHelper.isPermissionGranted()
+                }
                 // 用户切出去装完 Shizuku 再回来，这里要能自己认出来
                 if (!alive) installed = ShizukuHelper.isShizukuInstalled(context)
-                // 通道语义只在 Shizuku 状态变化、或 3 分钟兜底（外部给了 root / 在别处授权）时才重算
-                val key = Triple(alive, granted, installed)
-                val now = SystemClock.elapsedRealtime()
-                if (key != lastChannelKey || now - lastChannelProbeAt > 180_000L) {
-                    lastChannelKey = key
+                if (revChanged || now - lastChannelProbeAt > 60_000L) {
+                    lastChannelKey = binderRev
                     lastChannelProbeAt = now
                     backend = withContext(Dispatchers.IO) {
                         runCatching { ShellRunner.backend() }.getOrDefault(ShellRunner.Backend.NONE)
@@ -175,8 +189,9 @@ fun HomeScreen(
                     if (app != null) CaptureController.startPassive(app)
                 }
             }
-            // 前台才 2 秒问一次；后台/熄屏时把周期拉到 4 秒，且这一轮不发任何 IPC
-            delay(if (onScreen) 2000L else 4000L)
+            // 前台 1 秒转一圈只是为了尽快接住事件标记（每圈只读两个布尔，不发 IPC）；
+            // 后台/熄屏时拉长到 4 秒
+            delay(if (onScreen) 1000L else 4000L)
         }
     }
 
