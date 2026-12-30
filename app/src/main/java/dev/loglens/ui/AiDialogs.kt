@@ -422,7 +422,7 @@ fun AiAnalyzeDialog(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Switch(checked = redactOn, onCheckedChange = { redactOn = it })
                 Spacer(Modifier.width(10.dp))
-                Text("发送前脱敏（Key / 邮箱 / 手机号 / 长串）", fontSize = 12.sp)
+                Text("发送前脱敏（Key / 邮箱 / 手机号 / 标识串，同值同码）", fontSize = 12.sp)
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Switch(checked = dedupe, onCheckedChange = { dedupe = it })

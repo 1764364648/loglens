@@ -26,24 +26,8 @@ data class PreparedSegment(
 
 object LogSegment {
 
-    // 保守脱敏：只替换一眼能确认是敏感值的形态，不擅自改写日志语义
-    private val KV = Regex(
-        """(?i)((?:api[_-]?key|access[_-]?token|refresh[_-]?token|token|secret|password|passwd|pwd|authorization)\s*[:=]\s*)["']?[A-Za-z0-9\-._~+/]{8,}["']?"""
-    )
-    private val BEARER = Regex("""(?i)(bearer\s+)[A-Za-z0-9\-._~+/]{8,}""")
-    private val EMAIL = Regex("""[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}""")
-    private val PHONE = Regex("""(?<!\d)1[3-9]\d{9}(?!\d)""")
-    private val LONG_HEX = Regex("""(?<![0-9a-fA-F])[0-9a-fA-F]{16,}(?![0-9a-fA-F])""")
-
-    fun redact(line: String): String {
-        var s = line
-        s = KV.replace(s) { it.groupValues[1] + "<已脱敏>" }
-        s = BEARER.replace(s) { it.groupValues[1] + "<已脱敏>" }
-        s = EMAIL.replace(s, "<邮箱>")
-        s = PHONE.replace(s, "<手机号>")
-        s = LONG_HEX.replace(s, "<长串>")
-        return s
-    }
+    /** 脱敏实现挪到 [Redact]（那里按上下文词 / 形态白名单 / 熵 / 类型+指纹处理），这里只保留入口 */
+    fun redact(line: String): String = Redact.redact(line)
 
     /**
      * 没检测到崩溃时的自动挑选：发哪几行由工具决定，不让用户自己勾。
