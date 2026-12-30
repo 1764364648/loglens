@@ -2,6 +2,7 @@ package dev.loglens.ui
 
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -404,7 +405,6 @@ fun AiAnalyzeDialog(
     var cacheHit by remember { mutableStateOf(0) }
     var turns by remember { mutableStateOf<List<AiAnalyzer.Turn>>(emptyList()) }
     var followUp by remember { mutableStateOf("") }
-    var askOpen by remember { mutableStateOf(false) }
     val round = turns.count { it.role == "assistant" }
 
     /**
@@ -430,7 +430,6 @@ fun AiAnalyzeDialog(
                             turns + AiAnalyzer.Turn("user", q) + AiAnalyzer.Turn("assistant", r.answer)
                         }
                         followUp = ""
-                        askOpen = false
                     }
                     is AiAnalyzer.Outcome.Fail -> error = r.message
                 }
@@ -515,7 +514,6 @@ fun AiAnalyzeDialog(
                         error = null
                         stopped = false
                         turns = emptyList()
-                        askOpen = false
                         followUp = ""
                         send()
                     }) { Text("重跑") }
@@ -556,38 +554,31 @@ fun AiAnalyzeDialog(
                     }
                 }
 
-                // 追问：带着同一段日志和上一轮结论继续问，片段不重发。
-                // 不做成自由聊天——片段本身几十行，再叠多轮历史模型会跑偏，token 也翻倍。
-                if (round < MAX_ROUNDS) {
-                    if (!askOpen) {
-                        TextButton(
-                            onClick = { askOpen = true },
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text("继续追问（同一段日志 · 第 ${round + 1} 轮，最多 $MAX_ROUNDS 轮）")
-                        }
-                    } else {
-                        OutlinedTextField(
-                            value = followUp,
-                            onValueChange = { followUp = it },
-                            label = { Text("接着问，比如「哪一行该改」") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            OutlinedCancelButton(
-                                onClick = { askOpen = false; followUp = "" },
-                                modifier = Modifier.weight(1f),
-                                label = "收起"
+                // 建议的下一问：只提「从这段结论里能接着问的具体事」，
+                // 不写「再详细一点」这类废话——那种 chip 换了内容也一样能用，等于没建议。
+                // 点一下只把话填进输入框（不直接发钱），改完自己按发送。
+                val hints = remember(answer, episodes) { suggestFollowUps(episodes.firstOrNull()?.kind) }
+                if (hints.isNotEmpty() && round < MAX_ROUNDS) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        hints.forEach { h ->
+                            Text(
+                                h,
+                                fontSize = 11.sp,
+                                color = colors.primary,
+                                maxLines = 1,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(colors.primary.copy(alpha = 0.10f))
+                                    .clickable { followUp = h }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp)
                             )
-                            Button(
-                                onClick = { runSend(followUp.trim()) },
-                                enabled = !busy && followUp.isNotBlank(),
-                                modifier = Modifier.weight(1f)
-                            ) { Text(if (busy) "分析中…" else "追问") }
                         }
                     }
-                } else {
+                }
+                if (round >= MAX_ROUNDS) {
                     Text(
                         "已追问 $MAX_ROUNDS 轮。再往上挂上下文只会更贵更散，重开弹窗重新分析更省。",
                         fontSize = 11.sp,
@@ -731,7 +722,6 @@ fun AiAnalyzeDialog(
                         fontSize = 12.sp,
                         modifier = Modifier.weight(1f)
                     )
-                    TextButton(onClick = stop) { Text("停止") }
                 }
             }
             if (stopped && !busy) {
@@ -755,25 +745,49 @@ fun AiAnalyzeDialog(
             }
         }
 
+        // 追问输入常驻在底部（不随结论滚走，也不藏进折叠按钮）：
+        // 别家的做法是 composer 钉在内容下方，问题随时能敲；
+        // 藏一层「继续追问」再展开，等于每次多两次点击才轮到打字。
+        if (answer != null && round < MAX_ROUNDS) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                OutlinedTextField(
+                    value = followUp,
+                    onValueChange = { followUp = it },
+                    label = { Text("接着问，比如「哪一行该改」") },
+                    singleLine = true,
+                    enabled = !busy,
+                    modifier = Modifier.weight(1f)
+                )
+                Spacer(Modifier.width(8.dp))
+                OutlinedCancelButton(
+                    onClick = { runSend(followUp.trim()) },
+                    modifier = Modifier.width(56.dp),
+                    label = "问"
+                )
+            }
+        }
+
         Spacer(Modifier.height(12.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             OutlinedCancelButton(onClick = onOpenSettings, modifier = Modifier.weight(1f), label = "设置")
-            val done = answer != null
+            val done = answer != null && !busy
+            // 生成中主操作位就是「停止」：别家一致做法是把 Stop 放在同一个圆盘上，
+            // 而不是让主按钮变成不可点的「分析中…」再在旁边另开一个停止。
             Button(
                 onClick = {
                     when {
+                        busy -> stop()
                         done -> onDismiss()
-                        busy -> Unit
                         else -> send()
                     }
                 },
-                enabled = done || (!busy && segment.lines.isNotEmpty()),
+                enabled = busy || done || segment.lines.isNotEmpty(),
                 modifier = Modifier.weight(1f)
             ) {
                 Text(
                     when {
+                        busy -> "停止"
                         done -> "关闭"
-                        busy -> "分析中…"
                         segment.lines.isEmpty() -> "没有可发的日志"
                         stopped -> "重发"
                         error != null -> "重试"
@@ -845,4 +859,18 @@ internal fun errorHint(msg: String): String = when {
     msg.contains("UnknownHost") || msg.contains("ConnectException") ->
         "连不上这个地址：先确认网络，再确认 Base URL 能不能在浏览器里打开"
     else -> ""
+}
+
+/**
+ * 建议的下一问。
+ *
+ * 只写「从这段崩溃里能接着问的具体事」。通用建议（再详细点 / 多说些）
+ * 换了任何内容都一样能用，等于没建议；这里每条都绑着崩溃类型，
+ * 点下去就是一次真的能推进的动作。最多 3 条，一条一行不换行。
+ */
+internal fun suggestFollowUps(kind: CrashEpisode.Kind?): List<String> = when (kind) {
+    CrashEpisode.Kind.JAVA -> listOf("哪一行该改", "给出具体代码补丁", "怎么验证修好了")
+    CrashEpisode.Kind.ANR -> listOf("主线程卡在哪", "最可能的原因", "怎么复现")
+    CrashEpisode.Kind.NATIVE -> listOf("哪个 .so 帧最可疑", "signal 说明了什么", "怎么定位到代码")
+    CrashEpisode.Kind.UNKNOWN, null -> listOf("最可疑的是哪几行", "怎么缩小范围")
 }

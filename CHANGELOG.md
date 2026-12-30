@@ -1,3 +1,13 @@
+## 1.6.13 — 追问改成常驻输入 + 建议 chip
+
+按别家实际做法重做追问的**窗口机制**（不是消息结构）：
+
+- 追问输入框从「点一个『继续追问』折叠按钮再展开」改成**常驻在弹窗底部**，不随结论滚动。依据：Appetite UI 的 Prompt Composer 钉在 thread 下方、v0 iOS 的 composer 浮在滚动内容之上、Paseo 的 composer 常驻会话表面。折叠一层等于每次多两次点击才轮到打字。
+- 结论下方加 **2–3 个建议 chip，点击只填进输入框、不直接发送**（insert 模式）。依据：Atomus Suggestions 的 `send` / `insert` 双模式；AI UX Playground 明确把「点一下就提交、不让改」列为反模式。我们的每一次发送都走用户自己的 key，不能一键替他花钱。
+- chip 内容绑崩溃类型（Java / ANR / Native / 未知各一套），**不写「再详细一点」这类换了内容也成立的泛问**——AI UX Playground 把泛 chip 列为反模式。上限 3 条（ServiceTitan SuggestionList 设计上限 3、每条约 40 字符），一行横滚不换行（Atomus：边缘淡出的一行）。
+- 生成中主按钮位变 **停止**，删掉状态行里另开的「停止」按钮。依据：Appetite UI「Generating 时把 Stop 放在同一个圆盘上」——主操作位就该是当前唯一能做的事。
+- 新增 4 例测试（`SuggestFollowUpsTest`）：条数 1–3、无泛问词、不同类型不雷同、未知类型不空白。244 全绿。
+
 ## 1.6.12 · 2026-12-30
 
 ### 追问的取舍查到了实据，并修正了理由
