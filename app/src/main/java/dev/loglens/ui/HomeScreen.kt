@@ -285,6 +285,11 @@ fun HomeScreen(
                 granted = granted,
                 installed = installed,
                 needManualGrant = needManual,
+                // backend 是缓存值，可能还停在授权前那一拍；selfGranted 是探针直读的结果，
+                // 两者取或，避免「刚授完权、卡片已显示就绪、按钮还拦着去开 Shizuku」的空窗
+                localReady = backend == ShellRunner.Backend.ROOT ||
+                    backend == ShellRunner.Backend.SELF_GRANT ||
+                    selfGranted,
                 selected = selected,
                 capturing = capturing,
                 preparing = preparing,
@@ -444,7 +449,7 @@ private fun HomeContent(
                 Text(
                     text = when {
                         backend == ShellRunner.Backend.SELF_GRANT ->
-                            "READ_LOGS 已授予本包：Shizuku 掉线、被系统杀掉，也还能继续抓"
+                            "READ_LOGS 已授给本包，日志由本进程直接读。Shizuku 在不在跑都不影响这次采集"
                         selfGranted && backend == ShellRunner.Backend.SHIZUKU ->
                             "READ_LOGS 也已授予，但 Shizuku 在跑时优先走它——" +
                                 "Android 13 起自授权每会话仍要过一次系统弹窗，shell 身份不弹"
@@ -791,6 +796,8 @@ private fun HomeActionBar(
     granted: Boolean,
     installed: Boolean,
     needManualGrant: Boolean,
+    /** 本机通道（root / 自授权 READ_LOGS）就绪：这时 Shizuku 死不死都能抓 */
+    localReady: Boolean,
     selected: AppRepository.AppItem?,
     capturing: Boolean,
     preparing: Boolean,
@@ -811,7 +818,79 @@ private fun HomeActionBar(
                 .windowInsetsPadding(WindowInsets.navigationBars)
                 .padding(horizontal = 16.dp, vertical = 10.dp)
         ) {
+            // 开始块复用到两处：本机通道就绪时、以及所有门槛都过了之后
+            val startBlock: @Composable () -> Unit = {
+                Column {
+                    if (selected == null) {
+                        Text(
+                            "先选一个目标应用",
+                            style = AppType.bodySmall,
+                            color = colors.onSurfaceSecondary,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 6.dp)
+                        )
+                    }
+                    Button(
+                        onClick = onStart,
+                        enabled = selected != null,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(52.dp),
+                        shape = RoundedCornerShape(14.dp)
+                    ) {
+                        Icon(Icons.Rounded.Bolt, null, Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("开始捕获")
+                    }
+                }
+            }
+
             when {
+                // 正在跑 / 正在起，比任何通道门槛都靠前：
+                // 之前这两个分支排在最末，Shizuku 一掉线，明明在抓的页面会变成「打开 Shizuku」
+                capturing -> {
+                    OutlinedButton(
+                        onClick = onStop,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp),
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, palette.error.copy(alpha = 0.55f)),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = palette.error)
+                    ) {
+                        Text("停止捕获")
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Button(
+                        onClick = onOpenLogs,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(52.dp),
+                        shape = RoundedCornerShape(14.dp)
+                    ) {
+                        Icon(Icons.Rounded.Terminal, null, Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("查看实时日志")
+                    }
+                }
+
+                preparing -> Button(
+                    onClick = {},
+                    enabled = false,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(52.dp),
+                    shape = RoundedCornerShape(14.dp)
+                ) {
+                    Text("正在启动…")
+                }
+
+                // 自授权 READ_LOGS 或 root 已经能用时，Shizuku 只是可选项，
+                // 不该再占着主操作位把人拦住——这正是「授权了却不让抓」的根子
+                localReady -> startBlock()
+
                 !installed -> Button(
                     onClick = onInstallShizuku,
                     modifier = Modifier
@@ -860,68 +939,7 @@ private fun HomeActionBar(
                     Text("请求授权")
                 }
 
-                capturing -> {
-                    OutlinedButton(
-                        onClick = onStop,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp),
-                        shape = RoundedCornerShape(14.dp),
-                        border = BorderStroke(1.dp, palette.error.copy(alpha = 0.55f)),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = palette.error)
-                    ) {
-                        Text("停止捕获")
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    Button(
-                        onClick = onOpenLogs,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(52.dp),
-                        shape = RoundedCornerShape(14.dp)
-                    ) {
-                        Icon(Icons.Rounded.Terminal, null, Modifier.size(18.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text("查看实时日志")
-                    }
-                }
-
-                preparing -> Button(
-                    onClick = {},
-                    enabled = false,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(52.dp),
-                    shape = RoundedCornerShape(14.dp)
-                ) {
-                    Text("正在启动…")
-                }
-
-                else -> Column {
-                    if (selected == null) {
-                        Text(
-                            "先选一个目标应用",
-                            style = AppType.bodySmall,
-                            color = colors.onSurfaceSecondary,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(bottom = 6.dp)
-                        )
-                    }
-                    Button(
-                        onClick = onStart,
-                        enabled = selected != null,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(52.dp),
-                        shape = RoundedCornerShape(14.dp)
-                    ) {
-                        Icon(Icons.Rounded.Bolt, null, Modifier.size(18.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text("开始捕获")
-                    }
-                }
+                else -> startBlock()
             }
         }
     }

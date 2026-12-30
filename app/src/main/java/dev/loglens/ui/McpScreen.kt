@@ -323,11 +323,14 @@ fun McpScreen(
                     listOf("读日志", "诊断", "控制").forEach { group ->
                         val items = McpTools.tools.filter { it.group == group }
                         if (items.isEmpty()) return@forEach
+                        // 数字与「会改状态」的判断都从工具自己的注解算出来，
+                        // 不再写死文案——写死过一次，把纯只读的 list_apps 也算成了写工具
                         Text(
                             when (group) {
-                                "读日志" -> "读日志 · ${items.size} 个 · 不改任何状态"
+                                "读日志" -> "读日志 · ${items.size} 个 · 一个字节都不改"
                                 "诊断" -> "诊断 · ${items.size} 个 · 跑 dumpsys，慢，串行执行"
-                                else -> "控制 · ${items.size} 个 · 会改状态，客户端会先弹确认"
+                                else -> "控制 · ${items.size} 个 · 其中 " +
+                                    "${items.count { it.destructive }} 个会改采集状态，客户端会先弹确认"
                             },
                             style = AppType.labelMedium,
                             color = if (group == "控制") colors.primary else colors.onSurfaceSecondary
@@ -346,6 +349,13 @@ fun McpScreen(
                                     color = colors.onSurfaceSecondary,
                                     lineHeight = 16.sp
                                 )
+                                if (!t.readOnly) {
+                                    Text(
+                                        if (t.destructive) "会改采集状态" else "只重探通道，不碰采集与窗口数据",
+                                        style = AppType.labelSmall,
+                                        color = if (t.destructive) colors.primary else colors.onSurfaceSecondary
+                                    )
+                                }
                             }
                         }
                     }

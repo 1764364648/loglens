@@ -186,7 +186,8 @@ object McpTools {
                 "limit" to int("最多返回几个，默认 40", 1, 200, 40),
                 "include_system" to bool("是否把系统应用也算进来，默认不含", false)
             ),
-            group = "控制"
+            // 纯查询，不改任何东西；放在控制流程里只是因为它是 start_capture 的前置步骤
+            group = "读日志"
         ),
         ToolDef(
             name = "start_capture",
