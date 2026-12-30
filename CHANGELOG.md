@@ -740,3 +740,22 @@ R8 还顺手把 dex 里的 `SourceFile` 换成了 `r8-map-id-<构建hash>`（本
 - 权限位兜底 30 秒 → 60 秒。这是唯一还在定时问的东西，因为「取消授权」系统没给任何事件。
 - 手动「重新检测」（`resetProbes()`）会清掉落盘，用户装完 Magisk 不想等重启可以自己点。
 - 新增 `RootProbePolicyTest` 5 例，合计 256 全绿。
+
+## 1.6.19 — 权限位也不再定时问
+
+上一版还剩一个 60 秒兜底在问权限位。用户不接受，追问「这个不能解决掉吗」。
+
+查证：
+- Shizuku 官方 API 只有两种监听——`addBinderReceivedListener`/`addBinderDeadListener`（binder 生死）
+  和 `addRequestPermissionResultListener`（**只报告你自己发起的那次请求**）。
+  没有「授权被第三方撤销」的通知。
+- Android 官方权限指南的要求是「**每次执行需要该权限的操作时，检查自己是否具有该权限**」
+  —— 官方口径本身就用前校验，不是后台定时盯状态。
+- AppOpsNext 一类成熟工具的做法写明：「打开时比、回前台时比，**关闭时不比**」。
+
+落地：
+- 首页删掉 60 秒定时。现在只在两个时机问权限：binder 生死事件、用户刚回到页面。
+  页面一直开着不动时，一次 IPC 都不发。
+- 真正要用权限的地方本来就在校验：`LogcatEngine.spawn()` 每次都调 `readLogsGranted()`，
+  被撤销会在启动采集的那一刻立刻暴露（比 60 秒轮询准，轮询本身还有最长 60 秒的「说谎窗口」）。
+- `permissionGranted()` 无缓存，直接 `checkSelfPermission`，不存在缓存污染。

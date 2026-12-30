@@ -5,7 +5,6 @@ import android.content.Context
 import android.content.ClipboardManager
 import android.content.Intent
 import android.os.PowerManager
-import android.os.SystemClock
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
@@ -136,17 +135,21 @@ fun HomeScreen(
     LaunchedEffect(Unit) {
         // 探测分两类：
         //   binder 生死：事件驱动（上面的 observeBinder），不等轮询
-        //   通道语义 / 权限位：只在「事件到了」「回前台」「结果变了」时重算，**没有定时器**
+        //   通道语义 / 权限位：只在「事件到了」「回前台」「结果变了」时重算，**一个定时器都没有**
         //
-        // 唯一还在定时问的是权限位（60 秒一次）：你在 Shizuku 里取消授权这件事
-        // 系统没给任何广播或监听，除了问没有别的办法。它是一次本地 binder 调用，不唤醒任何进程。
+        // 权限位为什么不需要定时盯着：Android 官方权限指南要求的是「每次执行需要该权限的操作时
+        // 检查自己是否具有该权限」——也就是用前校验，而不是后台定时盯状态。
+        // 采集引擎每次 spawn 都会调 readLogsGranted()，那才是真正该校验的时刻。
+        // Shizuku 官方 API 也只有 binder 生死 + 「你自己发起请求」的结果两种监听，
+        // 没有「授权被别人撤销」的通知；用户去 Shizuku 里改设置后必然要回到本页面，
+        // 所以「回前台查一次」覆盖了唯一可能的时机（AppOpsNext 这类成熟工具也是这么做的）。
         //
-        // root 那边已经没有定时：结论按「本次开机」落盘（Magisk 装/删都要重启），
+        // root 那边同样没有定时：结论按「本次开机」落盘（Magisk 装/删都要重启），
         // 同一次开机内问过就不再问；重启后 bootKey 变了才会再探一次。
+        var justResumed = true
         var lastChannelKey = -1
         var lastBackendGranted: Boolean? = null
         var wasOnScreen = true
-        var lastPermProbeAt = 0L
         while (true) {
             // 页面在后台或熄屏时没人看这块状态，一次 IPC 都不发。
             // 熄屏时 Activity 仍是 resumed，只看 visible() 会漏，所以还要看亮屏状态。
@@ -155,14 +158,17 @@ fun HomeScreen(
             }.getOrDefault(true)
             val onScreen = screenOn && UiPresence.visible()
             // 刚从后台/熄屏回来：用户可能就在外面装了 Shizuku、给了 root 或授了权，强制重算一次
-            if (onScreen && !wasOnScreen) lastBackendGranted = null
+            if (onScreen && !wasOnScreen) {
+                lastBackendGranted = null
+                justResumed = true
+            }
             wasOnScreen = onScreen
             if (onScreen) {
-                val now = SystemClock.elapsedRealtime()
                 val revChanged = binderRev != lastChannelKey
-                // binder 事件到了 → 立刻问；权限位只有 60 秒兜底这一条路
-                if (revChanged || now - lastPermProbeAt > 60_000L) {
-                    lastPermProbeAt = now
+                // 只有两个时机问权限：binder 生死变了，或者用户刚回到这个页面。
+                // 没有定时器——页面一直开着不动的时候，一次 IPC 都不会发。
+                if (revChanged || justResumed) {
+                    justResumed = false
                     alive = ShizukuHelper.isBinderAlive()
                     granted = alive && ShizukuHelper.isPermissionGranted()
                 }
