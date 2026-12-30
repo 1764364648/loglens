@@ -21,8 +21,8 @@ android {
         applicationId = "dev.loglens"
         minSdk = 26
         targetSdk = 36
-        versionCode = 61
-        versionName = "1.6.20"
+        versionCode = 62
+        versionName = "1.6.21"
         vectorDrawables { useSupportLibrary = true }
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64") }
     }
@@ -85,7 +85,6 @@ dependencies {
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.ui:ui-graphics")
     implementation("androidx.compose.ui:ui-tooling-preview")
-    implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-extended")
     implementation("androidx.compose.animation:animation")
 

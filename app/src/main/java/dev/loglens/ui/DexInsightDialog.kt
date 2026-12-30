@@ -10,8 +10,9 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import top.yukonga.miuix.kmp.theme.MiuixTheme
+import dev.loglens.ui.theme.AppType
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -60,7 +61,7 @@ fun DexInsightDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("这段代码在做什么", style = MaterialTheme.typography.titleSmall) },
+        title = { Text("这段代码在做什么", style = AppType.titleSmall) },
         text = {
             Column(
                 Modifier
@@ -70,13 +71,13 @@ fun DexInsightDialog(
                 when {
                     loading -> Text(
                         "正在读 $packageName 的安装包…",
-                        style = MaterialTheme.typography.bodySmall,
+                        style = AppType.bodySmall,
                         color = palette.info
                     )
 
                     error != null -> Text(
                         "读失败：$error",
-                        style = MaterialTheme.typography.bodySmall,
+                        style = AppType.bodySmall,
                         color = palette.warn
                     )
 
@@ -84,15 +85,15 @@ fun DexInsightDialog(
                         Text(
                             "读不出来。通常是这几种情况：没有可用的 shell 通道去取对方安装包、" +
                                 "这个包把 dex 加密了（加固），或者崩溃帧已经不在安装包里（热修/插件化）。",
-                            style = MaterialTheme.typography.bodySmall,
+                            style = AppType.bodySmall,
                             color = palette.warn
                         )
                         Spacer(Modifier.height(6.dp))
                         Text(
                             "它不是符号化：类名方法名依然是混淆的，因为对方没公开 mapping.txt。" +
                                 "这条路给的是「这段代码调用了什么」，够用来对异常类型。",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            style = AppType.labelSmall,
+                            color = MiuixTheme.colorScheme.onSurfaceSecondary
                         )
                     }
 
@@ -100,7 +101,7 @@ fun DexInsightDialog(
                         val i = r.insight ?: return@forEach
                         Text(
                             "${r.frame.clazz}.${r.frame.method}",
-                            style = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace),
+                            style = AppType.labelMedium.copy(fontFamily = FontFamily.Monospace),
                             color = palette.info
                         )
                         val fw = i.frameworkCalls()
@@ -108,15 +109,15 @@ fun DexInsightDialog(
                             Text(
                                 "调用了 " + fw.take(6).joinToString("、") +
                                     if (fw.size > 6) " 等 ${fw.size} 处" else "",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurface
+                                style = AppType.bodySmall,
+                                color = MiuixTheme.colorScheme.onSurface
                             )
                         }
                         if (i.strings.isNotEmpty()) {
                             Text(
                                 "字符串 " + i.strings.take(5).joinToString("、") { "“$it”" },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                style = AppType.bodySmall,
+                                color = MiuixTheme.colorScheme.onSurfaceSecondary
                             )
                         }
                         Spacer(Modifier.height(8.dp))
@@ -127,7 +128,7 @@ fun DexInsightDialog(
         confirmButton = {
             Row {
                 TextButton(onClick = onDismiss) {
-                    Text("关闭", style = MaterialTheme.typography.labelLarge)
+                    Text("关闭", style = AppType.labelLarge)
                 }
             }
         }

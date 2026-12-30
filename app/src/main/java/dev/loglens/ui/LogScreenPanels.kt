@@ -58,8 +58,9 @@ import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.VerticalAlignBottom
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import top.yukonga.miuix.kmp.theme.MiuixTheme
+import dev.loglens.ui.theme.AppType
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -436,7 +437,7 @@ internal fun FilterSection(
     showCounts: Boolean,
     statsLine: String
 ) {
-    val colors = MaterialTheme.colorScheme
+    val colors = MiuixTheme.colorScheme
     val palette = LocalLogPalette.current
 
     Column(Modifier.padding(horizontal = 16.dp)) {
@@ -449,7 +450,7 @@ internal fun FilterSection(
             placeholder = {
                 Text(
                     if (regex) "正则匹配 message / tag / 时间" else "过滤关键字、tag 或时间",
-                    style = MaterialTheme.typography.bodySmall
+                    style = AppType.bodySmall
                 )
             },
             leadingIcon = {
@@ -470,7 +471,7 @@ internal fun FilterSection(
                     }
                 }
             },
-            textStyle = MaterialTheme.typography.bodySmall
+            textStyle = AppType.bodySmall
         )
 
         Spacer(Modifier.height(8.dp))
@@ -503,19 +504,19 @@ internal fun FilterSection(
                         }
                         Text(
                             if (showCounts) "${lv.letter} $n" else lv.letter,
-                            style = MaterialTheme.typography.labelMedium,
+                            style = AppType.labelMedium,
                             fontWeight = FontWeight.Bold
                         )
                     },
                     colors = FilterChipDefaults.filterChipColors(
-                        labelColor = colors.onSurfaceVariant,
+                        labelColor = colors.onSurfaceSecondary,
                         selectedContainerColor = tint.copy(alpha = 0.18f),
                         selectedLabelColor = tint
                     ),
                     border = FilterChipDefaults.filterChipBorder(
                         enabled = true,
                         selected = active,
-                        borderColor = colors.outlineVariant,
+                        borderColor = colors.dividerLine,
                         selectedBorderColor = tint.copy(alpha = 0.5f)
                     )
                 )
@@ -525,17 +526,17 @@ internal fun FilterSection(
                 selected = onlyCrash,
                 onClick = onCrashToggle,
                 label = {
-                    Text("只看崩溃", style = MaterialTheme.typography.labelMedium)
+                    Text("只看崩溃", style = AppType.labelMedium)
                 },
                 colors = FilterChipDefaults.filterChipColors(
-                    labelColor = colors.onSurfaceVariant,
+                    labelColor = colors.onSurfaceSecondary,
                     selectedContainerColor = palette.error.copy(alpha = 0.16f),
                     selectedLabelColor = palette.error
                 ),
                 border = FilterChipDefaults.filterChipBorder(
                     enabled = true,
                     selected = onlyCrash,
-                    borderColor = colors.outlineVariant,
+                    borderColor = colors.dividerLine,
                     selectedBorderColor = palette.error.copy(alpha = 0.5f)
                 )
             )
@@ -546,18 +547,18 @@ internal fun FilterSection(
                 label = {
                     Text(
                         if (regexInvalid) "正则写错了" else "正则",
-                        style = MaterialTheme.typography.labelMedium
+                        style = AppType.labelMedium
                     )
                 },
                 colors = FilterChipDefaults.filterChipColors(
-                    labelColor = colors.onSurfaceVariant,
+                    labelColor = colors.onSurfaceSecondary,
                     selectedContainerColor = palette.info.copy(alpha = 0.16f),
                     selectedLabelColor = palette.info
                 ),
                 border = FilterChipDefaults.filterChipBorder(
                     enabled = true,
                     selected = regex,
-                    borderColor = colors.outlineVariant,
+                    borderColor = colors.dividerLine,
                     selectedBorderColor = palette.info.copy(alpha = 0.5f)
                 )
             )
@@ -568,18 +569,18 @@ internal fun FilterSection(
                 label = {
                     Text(
                         if (bookmarkCount > 0) "书签 $bookmarkCount" else "书签",
-                        style = MaterialTheme.typography.labelMedium
+                        style = AppType.labelMedium
                     )
                 },
                 colors = FilterChipDefaults.filterChipColors(
-                    labelColor = colors.onSurfaceVariant,
+                    labelColor = colors.onSurfaceSecondary,
                     selectedContainerColor = palette.warn.copy(alpha = 0.16f),
                     selectedLabelColor = palette.warn
                 ),
                 border = FilterChipDefaults.filterChipBorder(
                     enabled = true,
                     selected = onlyBookmarked,
-                    borderColor = colors.outlineVariant,
+                    borderColor = colors.dividerLine,
                     selectedBorderColor = palette.warn.copy(alpha = 0.5f)
                 )
             )
@@ -588,17 +589,17 @@ internal fun FilterSection(
                 selected = advancedOpen,
                 onClick = onAdvancedToggle,
                 label = {
-                    Text("tag / pid", style = MaterialTheme.typography.labelMedium)
+                    Text("tag / pid", style = AppType.labelMedium)
                 },
                 colors = FilterChipDefaults.filterChipColors(
-                    labelColor = colors.onSurfaceVariant,
+                    labelColor = colors.onSurfaceSecondary,
                     selectedContainerColor = colors.secondary.copy(alpha = 0.16f),
                     selectedLabelColor = colors.secondary
                 ),
                 border = FilterChipDefaults.filterChipBorder(
                     enabled = true,
                     selected = advancedOpen,
-                    borderColor = colors.outlineVariant,
+                    borderColor = colors.dividerLine,
                     selectedBorderColor = colors.secondary.copy(alpha = 0.5f)
                 )
             )
@@ -608,8 +609,8 @@ internal fun FilterSection(
 
         Text(
             statsLine,
-            style = MaterialTheme.typography.labelSmall,
-            color = colors.onSurfaceVariant
+            style = AppType.labelSmall,
+            color = colors.onSurfaceSecondary
         )
     }
 }
@@ -626,7 +627,7 @@ internal fun AdvancedFilterPanel(
     onPids: (String) -> Unit,
     onReset: () -> Unit
 ) {
-    val colors = MaterialTheme.colorScheme
+    val colors = MiuixTheme.colorScheme
 
     Card(
         modifier = Modifier
@@ -639,15 +640,15 @@ internal fun AdvancedFilterPanel(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     "按 tag / 进程号精确过滤，多个用逗号分隔",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = colors.onSurfaceVariant,
+                    style = AppType.labelSmall,
+                    color = colors.onSurfaceSecondary,
                     modifier = Modifier.weight(1f)
                 )
                 TextButton(
                     onClick = onReset,
                     colors = ButtonDefaults.textButtonColors(contentColor = colors.primary)
                 ) {
-                    Text("重置筛选", style = MaterialTheme.typography.labelMedium)
+                    Text("重置筛选", style = AppType.labelMedium)
                 }
             }
             OutlinedTextField(
@@ -657,9 +658,9 @@ internal fun AdvancedFilterPanel(
                 singleLine = true,
                 shape = RoundedCornerShape(12.dp),
                 placeholder = {
-                    Text("只看这些 tag，如 ActivityManager,NetworkManager", style = MaterialTheme.typography.labelSmall)
+                    Text("只看这些 tag，如 ActivityManager,NetworkManager", style = AppType.labelSmall)
                 },
-                textStyle = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace)
+                textStyle = AppType.labelSmall.copy(fontFamily = FontFamily.Monospace)
             )
             Spacer(Modifier.height(6.dp))
             OutlinedTextField(
@@ -669,9 +670,9 @@ internal fun AdvancedFilterPanel(
                 singleLine = true,
                 shape = RoundedCornerShape(12.dp),
                 placeholder = {
-                    Text("排除这些 tag，如 OpenGLRenderer,Choreographer", style = MaterialTheme.typography.labelSmall)
+                    Text("排除这些 tag，如 OpenGLRenderer,Choreographer", style = AppType.labelSmall)
                 },
-                textStyle = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace)
+                textStyle = AppType.labelSmall.copy(fontFamily = FontFamily.Monospace)
             )
             Spacer(Modifier.height(6.dp))
             OutlinedTextField(
@@ -681,9 +682,9 @@ internal fun AdvancedFilterPanel(
                 singleLine = true,
                 shape = RoundedCornerShape(12.dp),
                 placeholder = {
-                    Text("只看这些进程号，如 12345,12399", style = MaterialTheme.typography.labelSmall)
+                    Text("只看这些进程号，如 12345,12399", style = AppType.labelSmall)
                 },
-                textStyle = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace)
+                textStyle = AppType.labelSmall.copy(fontFamily = FontFamily.Monospace)
             )
         }
     }

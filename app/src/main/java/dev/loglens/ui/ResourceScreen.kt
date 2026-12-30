@@ -12,8 +12,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import top.yukonga.miuix.kmp.theme.MiuixTheme
+import dev.loglens.ui.theme.AppType
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -53,7 +54,7 @@ fun ResourceScreen(
     selected: AppRepository.AppItem?,
     onBack: () -> Unit
 ) {
-    val colors = MaterialTheme.colorScheme
+    val colors = MiuixTheme.colorScheme
     val palette = LocalLogPalette.current
     val target = selected?.label ?: prefs.lastLabel
     val pkg = selected?.packageName ?: prefs.lastPackage
@@ -81,11 +82,11 @@ fun ResourceScreen(
             TopAppBar(
                 title = {
                     Column {
-                        Text("资源分析", style = MaterialTheme.typography.titleLarge, color = colors.onSurface)
+                        Text("资源分析", style = AppType.titleLarge, color = colors.onSurface)
                         Text(
                             text = if (pkg.isNotBlank()) "$target · uid=$uid" else "还没选目标应用",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = colors.onSurfaceVariant,
+                            style = AppType.labelSmall,
+                            color = colors.onSurfaceSecondary,
                             maxLines = 1
                         )
                     }
@@ -110,14 +111,14 @@ fun ResourceScreen(
             if (pkg.isBlank()) {
                 Text(
                     "先回首页选一个目标应用，这里才能取它自己的唤醒锁、内存与 alarm。",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = colors.onSurfaceVariant
+                    style = AppType.bodyMedium,
+                    color = colors.onSurfaceSecondary
                 )
                 return@Column
             }
 
             if (loading) {
-                Text("正在取快照…", style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
+                Text("正在取快照…", style = AppType.bodyMedium, color = colors.onSurfaceSecondary)
             }
 
             sections.forEach { section ->
@@ -134,22 +135,22 @@ fun ResourceScreen(
                             SectionHeader(section.title)
                             Text(
                                 text = if (section.found > 0) "命中 ${section.found}" else "未命中",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (section.found > 0) palette.warn else colors.onSurfaceVariant,
+                                style = AppType.labelSmall,
+                                color = if (section.found > 0) palette.warn else colors.onSurfaceSecondary,
                                 modifier = Modifier.padding(start = 8.dp)
                             )
                         }
                         Text(
                             section.conclusion,
-                            style = MaterialTheme.typography.bodySmall,
+                            style = AppType.bodySmall,
                             color = colors.onSurface
                         )
                         Text(
                             section.body,
-                            style = MaterialTheme.typography.labelSmall,
+                            style = AppType.labelSmall,
                             fontFamily = FontFamily.Monospace,
                             lineHeight = 16.sp,
-                            color = colors.onSurfaceVariant
+                            color = colors.onSurfaceSecondary
                         )
                     }
                 }
@@ -158,8 +159,8 @@ fun ResourceScreen(
             if (!loading && sections.isEmpty()) {
                 Text(
                     "一项都没取到：多半是 Shizuku 没在运行，或系统限制了 dumpsys。回首页确认通道状态。",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = colors.onSurfaceVariant
+                    style = AppType.bodyMedium,
+                    color = colors.onSurfaceSecondary
                 )
             }
         }

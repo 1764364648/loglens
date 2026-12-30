@@ -39,8 +39,9 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.ui.text.style.TextOverflow
 import dev.loglens.ui.mx.AlertDialog
 import dev.loglens.ui.mx.BottomAppBar
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import top.yukonga.miuix.kmp.theme.MiuixTheme
+import dev.loglens.ui.theme.AppType
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -120,7 +121,7 @@ fun MinimapBar(
             .width(7.dp)
             .onSizeChanged { heightPx = it.height.coerceAtLeast(1) }
             .clip(RoundedCornerShape(4.dp))
-            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f))
+            .background(MiuixTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f))
             .pointerInput(rows.size, heightPx) {
                 detectTapGestures { offset ->
                     // 只把「点在哪一段」的 0..1 比例抛给调用方。
@@ -189,7 +190,7 @@ fun ToolsBar(
     bookmarkCount: Int = 0,
     onClearMarks: () -> Unit = {}
 ) {
-    val colors = MaterialTheme.colorScheme
+    val colors = MiuixTheme.colorScheme
     val palette = LocalLogPalette.current
 
     // 这排入口原来靠横向滚动，滑不到就等于功能不存在（历史文件/存图/多选都可能被挤出屏幕）。
@@ -206,9 +207,9 @@ fun ToolsBar(
             FilterChip(
                 selected = active,
                 onClick = { onApplyPreset(preset) },
-                label = { Text(preset.name, style = MaterialTheme.typography.labelMedium) },
+                label = { Text(preset.name, style = AppType.labelMedium) },
                 colors = FilterChipDefaults.filterChipColors(
-                    labelColor = colors.onSurfaceVariant,
+                    labelColor = colors.onSurfaceSecondary,
                     selectedContainerColor = colors.primary.copy(alpha = 0.16f),
                     selectedLabelColor = colors.primary
                 )
@@ -220,15 +221,15 @@ fun ToolsBar(
             leadingIcon = {
                 Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(14.dp))
             },
-            label = { Text("存为预设", style = MaterialTheme.typography.labelMedium) },
-            colors = FilterChipDefaults.filterChipColors(labelColor = colors.onSurfaceVariant)
+            label = { Text("存为预设", style = AppType.labelMedium) },
+            colors = FilterChipDefaults.filterChipColors(labelColor = colors.onSurfaceSecondary)
         )
 
         Box(
             Modifier
                 .width(1.dp)
                 .height(18.dp)
-                .background(colors.outlineVariant)
+                .background(colors.dividerLine)
         )
 
         FilterChip(
@@ -244,11 +245,11 @@ fun ToolsBar(
             label = {
                 Text(
                     if (highlightCount > 0) "高亮 $highlightCount" else "高亮规则",
-                    style = MaterialTheme.typography.labelMedium
+                    style = AppType.labelMedium
                 )
             },
             colors = FilterChipDefaults.filterChipColors(
-                labelColor = colors.onSurfaceVariant,
+                labelColor = colors.onSurfaceSecondary,
                 selectedContainerColor = palette.warn.copy(alpha = 0.16f),
                 selectedLabelColor = palette.warn
             )
@@ -264,9 +265,9 @@ fun ToolsBar(
                     modifier = Modifier.size(14.dp)
                 )
             },
-            label = { Text(crashSummary, style = MaterialTheme.typography.labelMedium) },
+            label = { Text(crashSummary, style = AppType.labelMedium) },
             colors = FilterChipDefaults.filterChipColors(
-                labelColor = colors.onSurfaceVariant,
+                labelColor = colors.onSurfaceSecondary,
                 selectedContainerColor = palette.error.copy(alpha = 0.16f),
                 selectedLabelColor = palette.error
             )
@@ -284,10 +285,10 @@ fun ToolsBar(
                     )
                 },
                 label = {
-                    Text("下一个 · 共 $findTotal", style = MaterialTheme.typography.labelMedium)
+                    Text("下一个 · 共 $findTotal", style = AppType.labelMedium)
                 },
                 colors = FilterChipDefaults.filterChipColors(
-                    labelColor = colors.onSurfaceVariant,
+                    labelColor = colors.onSurfaceSecondary,
                     selectedContainerColor = palette.info.copy(alpha = 0.16f),
                     selectedLabelColor = palette.info
                 )
@@ -298,19 +299,19 @@ fun ToolsBar(
             selected = false,
             onClick = onOpenIssues,
             label = {
-                Text(issueSummary.ifBlank { "问题体检" }, style = MaterialTheme.typography.labelMedium)
+                Text(issueSummary.ifBlank { "问题体检" }, style = AppType.labelMedium)
             },
-            colors = FilterChipDefaults.filterChipColors(labelColor = colors.onSurfaceVariant)
+            colors = FilterChipDefaults.filterChipColors(labelColor = colors.onSurfaceSecondary)
         )
 
         FilterChip(
             selected = overlayOn,
             onClick = onOpenOverlay,
             label = {
-                Text(if (overlayOn) "悬浮窗已开" else "悬浮窗", style = MaterialTheme.typography.labelMedium)
+                Text(if (overlayOn) "悬浮窗已开" else "悬浮窗", style = AppType.labelMedium)
             },
             colors = FilterChipDefaults.filterChipColors(
-                labelColor = colors.onSurfaceVariant,
+                labelColor = colors.onSurfaceSecondary,
                 selectedContainerColor = colors.primary.copy(alpha = 0.16f),
                 selectedLabelColor = colors.primary
             )
@@ -319,15 +320,15 @@ fun ToolsBar(
         FilterChip(
             selected = false,
             onClick = onOpenHistory,
-            label = { Text("历史文件", style = MaterialTheme.typography.labelMedium) },
-            colors = FilterChipDefaults.filterChipColors(labelColor = colors.onSurfaceVariant)
+            label = { Text("历史文件", style = AppType.labelMedium) },
+            colors = FilterChipDefaults.filterChipColors(labelColor = colors.onSurfaceSecondary)
         )
 
         FilterChip(
             selected = false,
             onClick = onSnapshot,
-            label = { Text("存图", style = MaterialTheme.typography.labelMedium) },
-            colors = FilterChipDefaults.filterChipColors(labelColor = colors.onSurfaceVariant)
+            label = { Text("存图", style = AppType.labelMedium) },
+            colors = FilterChipDefaults.filterChipColors(labelColor = colors.onSurfaceSecondary)
         )
 
         FilterChip(
@@ -336,10 +337,10 @@ fun ToolsBar(
             label = {
                 Text(
                     if (selectMode) "已选 $selectCount" else "多选",
-                    style = MaterialTheme.typography.labelMedium
+                    style = AppType.labelMedium
                 )
             },
-            colors = FilterChipDefaults.filterChipColors(labelColor = colors.onSurfaceVariant)
+            colors = FilterChipDefaults.filterChipColors(labelColor = colors.onSurfaceSecondary)
         )
 
         if (bookmarkCount > 0) {
@@ -349,7 +350,7 @@ fun ToolsBar(
                 label = {
                     Text(
                         "清除收藏 $bookmarkCount",
-                        style = MaterialTheme.typography.labelMedium
+                        style = AppType.labelMedium
                     )
                 },
                 colors = FilterChipDefaults.filterChipColors(labelColor = LocalLogPalette.current.warn)
@@ -359,8 +360,8 @@ fun ToolsBar(
         FilterChip(
             selected = false,
             onClick = onOpenTags,
-            label = { Text("热点标签", style = MaterialTheme.typography.labelMedium) },
-            colors = FilterChipDefaults.filterChipColors(labelColor = colors.onSurfaceVariant)
+            label = { Text("热点标签", style = AppType.labelMedium) },
+            colors = FilterChipDefaults.filterChipColors(labelColor = colors.onSurfaceSecondary)
         )
 
         FilterChip(
@@ -369,10 +370,10 @@ fun ToolsBar(
             label = {
                 Text(
                     bufferSummary.ifBlank { "缓冲区" },
-                    style = MaterialTheme.typography.labelMedium
+                    style = AppType.labelMedium
                 )
             },
-            colors = FilterChipDefaults.filterChipColors(labelColor = colors.onSurfaceVariant)
+            colors = FilterChipDefaults.filterChipColors(labelColor = colors.onSurfaceSecondary)
         )
     }
 }
@@ -419,7 +420,7 @@ fun HighlightRulesDialog(
     onSave: (List<HighlightRule>) -> Unit,
     onDismiss: () -> Unit
 ) {
-    val colors = MaterialTheme.colorScheme
+    val colors = MiuixTheme.colorScheme
     val draft = remember { mutableStateListOf<HighlightRule>().also { it.addAll(rules) } }
     var keyword by remember { mutableStateOf("") }
     var useRegex by remember { mutableStateOf(false) }
@@ -435,21 +436,21 @@ fun HighlightRulesDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = colors.surfaceVariant,
-        title = { Text("高亮规则", style = MaterialTheme.typography.titleSmall) },
+        title = { Text("高亮规则", style = AppType.titleSmall) },
         text = {
             Column {
                 Text(
                     "给自己的关键词各配一种颜色。写正则时用 tag 名当锚点最省事，比如 ^OkHttp.*。",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = colors.onSurfaceVariant
+                    style = AppType.labelSmall,
+                    color = colors.onSurfaceSecondary
                 )
                 Spacer(Modifier.height(8.dp))
 
                 if (draft.isEmpty()) {
                     Text(
                         "还没有规则。加一条试试：关键词 okhttp，颜色随便挑。",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = colors.onSurfaceVariant
+                        style = AppType.labelSmall,
+                        color = colors.onSurfaceSecondary
                     )
                 } else {
                     Column(
@@ -477,7 +478,7 @@ fun HighlightRulesDialog(
                                 Column(Modifier.weight(1f)) {
                                     Text(
                                         rule.keyword,
-                                        style = MaterialTheme.typography.labelMedium.copy(
+                                        style = AppType.labelMedium.copy(
                                             fontFamily = FontFamily.Monospace
                                         ),
                                         color = colors.onSurface
@@ -488,8 +489,8 @@ fun HighlightRulesDialog(
                                             if (rule.wholeLine) append("整行 ")
                                             if (!rule.enabled) append("已停用")
                                         }.ifBlank { "字面量匹配" },
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = colors.onSurfaceVariant
+                                        style = AppType.labelSmall,
+                                        color = colors.onSurfaceSecondary
                                     )
                                 }
                                 Switch(
@@ -508,7 +509,7 @@ fun HighlightRulesDialog(
                                     Icon(
                                         Icons.Rounded.DeleteOutline,
                                         contentDescription = "删除",
-                                        tint = colors.onSurfaceVariant,
+                                        tint = colors.onSurfaceSecondary,
                                         modifier = Modifier.size(18.dp)
                                     )
                                 }
@@ -525,9 +526,9 @@ fun HighlightRulesDialog(
                     singleLine = true,
                     shape = RoundedCornerShape(12.dp),
                     placeholder = {
-                        Text("关键词或正则", style = MaterialTheme.typography.labelSmall)
+                        Text("关键词或正则", style = AppType.labelSmall)
                     },
-                    textStyle = MaterialTheme.typography.labelSmall.copy(
+                    textStyle = AppType.labelSmall.copy(
                         fontFamily = FontFamily.Monospace
                     )
                 )
@@ -554,10 +555,10 @@ fun HighlightRulesDialog(
                             selected = i == colorIndex,
                             onClick = { colorIndex = i },
                             label = {
-                                Text("色${i + 1}", style = MaterialTheme.typography.labelSmall)
+                                Text("色${i + 1}", style = AppType.labelSmall)
                             },
                             colors = FilterChipDefaults.filterChipColors(
-                                labelColor = colors.onSurfaceVariant,
+                                labelColor = colors.onSurfaceSecondary,
                                 selectedContainerColor = c.copy(alpha = 0.2f),
                                 selectedLabelColor = c
                             )
@@ -568,15 +569,15 @@ fun HighlightRulesDialog(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         "按正则解释",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = colors.onSurfaceVariant
+                        style = AppType.labelSmall,
+                        color = colors.onSurfaceSecondary
                     )
                     Switch(checked = useRegex, onCheckedChange = { useRegex = it })
                     Spacer(Modifier.width(10.dp))
                     Text(
                         "整行染色",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = colors.onSurfaceVariant
+                        style = AppType.labelSmall,
+                        color = colors.onSurfaceSecondary
                     )
                     Switch(checked = wholeLine, onCheckedChange = { wholeLine = it })
                 }
@@ -602,7 +603,7 @@ fun HighlightRulesDialog(
                         },
                         colors = ButtonDefaults.textButtonColors(contentColor = colors.primary)
                     ) {
-                        Text("添加", style = MaterialTheme.typography.labelLarge)
+                        Text("添加", style = AppType.labelLarge)
                     }
                 }
             }
@@ -612,7 +613,7 @@ fun HighlightRulesDialog(
                 onClick = onDismiss,
                 colors = ButtonDefaults.textButtonColors(contentColor = colors.primary)
             ) {
-                Text("好了", style = MaterialTheme.typography.labelLarge)
+                Text("好了", style = AppType.labelLarge)
             }
         }
     )
@@ -634,7 +635,7 @@ fun CrashStatsDialog(
     onExplain: ((CrashAggregate) -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
-    val colors = MaterialTheme.colorScheme
+    val colors = MiuixTheme.colorScheme
     val palette = LocalLogPalette.current
 
     AlertDialog(
@@ -642,12 +643,12 @@ fun CrashStatsDialog(
         containerColor = colors.surfaceVariant,
         title = {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("崩溃归集", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+                Text("崩溃归集", style = AppType.titleSmall, modifier = Modifier.weight(1f))
                 TextButton(
                     onClick = onClear,
                     colors = ButtonDefaults.textButtonColors(contentColor = palette.warn)
                 ) {
-                    Text("清空统计", style = MaterialTheme.typography.labelMedium)
+                    Text("清空统计", style = AppType.labelMedium)
                 }
             }
         },
@@ -673,8 +674,8 @@ fun CrashStatsDialog(
                 if (rows.isEmpty()) {
                     Text(
                         "还没有崩溃记录。目标应用崩一次，这里就会按异常类型累计。",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = colors.onSurfaceVariant
+                        style = AppType.labelSmall,
+                        color = colors.onSurfaceSecondary
                     )
                 } else {
                     Column(
@@ -696,7 +697,7 @@ fun CrashStatsDialog(
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         Text(
                                             agg.type.take(38),
-                                            style = MaterialTheme.typography.labelMedium.copy(
+                                            style = AppType.labelMedium.copy(
                                                 fontFamily = FontFamily.Monospace
                                             ),
                                             color = colors.onSurface
@@ -705,7 +706,7 @@ fun CrashStatsDialog(
                                             Spacer(Modifier.width(6.dp))
                                             Text(
                                                 "新",
-                                                style = MaterialTheme.typography.labelSmall.copy(
+                                                style = AppType.labelSmall.copy(
                                                     fontSize = 8.sp,
                                                     fontWeight = FontWeight.Bold
                                                 ),
@@ -715,13 +716,13 @@ fun CrashStatsDialog(
                                     }
                                     Text(
                                         "首次 ${timeLabel(agg.firstSeen)} · 最近 ${timeLabel(agg.lastSeen)}",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = colors.onSurfaceVariant
+                                        style = AppType.labelSmall,
+                                        color = colors.onSurfaceSecondary
                                     )
                                 }
                                 Text(
                                     "×${agg.count}",
-                                    style = MaterialTheme.typography.labelMedium.copy(
+                                    style = AppType.labelMedium.copy(
                                         fontFamily = FontFamily.Monospace
                                     ),
                                     color = palette.error
@@ -730,7 +731,7 @@ fun CrashStatsDialog(
                                     TextButton(onClick = { onExplain.invoke(agg) }) {
                                         Text(
                                             "读",
-                                            style = MaterialTheme.typography.labelMedium,
+                                            style = AppType.labelMedium,
                                             color = palette.info
                                         )
                                     }
@@ -739,7 +740,7 @@ fun CrashStatsDialog(
                                     Icon(
                                         Icons.Rounded.Search,
                                         contentDescription = "定位",
-                                        tint = colors.onSurfaceVariant,
+                                        tint = colors.onSurfaceSecondary,
                                         modifier = Modifier.size(16.dp)
                                     )
                                 }
@@ -755,7 +756,7 @@ fun CrashStatsDialog(
                     TextButton(onClick = onOpenArchive) {
                         Text(
                             "崩溃存档 $archiveCount 条 · 可分析",
-                            style = MaterialTheme.typography.labelLarge,
+                            style = AppType.labelLarge,
                             color = palette.info
                         )
                     }
@@ -764,7 +765,7 @@ fun CrashStatsDialog(
                     onClick = onDismiss,
                     colors = ButtonDefaults.textButtonColors(contentColor = colors.primary)
                 ) {
-                    Text("关闭", style = MaterialTheme.typography.labelLarge)
+                    Text("关闭", style = AppType.labelLarge)
                 }
             }
         }
@@ -784,10 +785,10 @@ fun CrashArchiveDialog(
     onClearAll: () -> Unit,
     onDismiss: () -> Unit
 ) {
-    val colors = MaterialTheme.colorScheme
+    val colors = MiuixTheme.colorScheme
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("崩溃存档", style = MaterialTheme.typography.titleSmall) },
+        title = { Text("崩溃存档", style = AppType.titleSmall) },
         text = {
             Column {
                 Text(
@@ -796,8 +797,8 @@ fun CrashArchiveDialog(
                     } else {
                         "共 ${items.size} 条，一条崩溃一个文件。点一条直接交给 AI 分析，也可以单独分享出去。"
                     },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.onSurfaceVariant
+                    style = AppType.bodySmall,
+                    color = colors.onSurfaceSecondary
                 )
                 Spacer(Modifier.height(10.dp))
                 LazyColumn(Modifier.heightIn(max = 340.dp)) {
@@ -813,19 +814,19 @@ fun CrashArchiveDialog(
                             Column(Modifier.weight(1f)) {
                                 Text(
                                     item.sig,
-                                    style = MaterialTheme.typography.bodySmall,
+                                    style = AppType.bodySmall,
                                     color = colors.onSurface,
                                     maxLines = 2,
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
                                     "${item.time} · ${item.lineCount} 行 · ${item.sizeBytes / 1024} KB",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = colors.onSurfaceVariant
+                                    style = AppType.labelSmall,
+                                    color = colors.onSurfaceSecondary
                                 )
                             }
                             TextButton(onClick = { onShare(item) }) {
-                                Text("分享", style = MaterialTheme.typography.labelMedium)
+                                Text("分享", style = AppType.labelMedium)
                             }
                         }
                     }
@@ -835,10 +836,10 @@ fun CrashArchiveDialog(
         confirmButton = {
             Row {
                 TextButton(onClick = onClearAll) {
-                    Text("清空存档", style = MaterialTheme.typography.labelLarge)
+                    Text("清空存档", style = AppType.labelLarge)
                 }
                 TextButton(onClick = onDismiss) {
-                    Text("关闭", style = MaterialTheme.typography.labelLarge)
+                    Text("关闭", style = AppType.labelLarge)
                 }
             }
         }
@@ -847,14 +848,14 @@ fun CrashArchiveDialog(
 
 @Composable
 private fun StatCell(label: String, value: Int, tint: Color) {
-    val colors = MaterialTheme.colorScheme
+    val colors = MiuixTheme.colorScheme
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         Text(
             value.toString(),
-            style = MaterialTheme.typography.titleMedium.copy(fontFamily = FontFamily.Monospace),
+            style = AppType.titleMedium.copy(fontFamily = FontFamily.Monospace),
             color = tint
         )
-        Text(label, style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
+        Text(label, style = AppType.labelSmall, color = colors.onSurfaceSecondary)
     }
 }
 
@@ -880,18 +881,18 @@ fun IssueDialog(
     onJump: (IssueHit) -> Unit,
     onDismiss: () -> Unit
 ) {
-    val colors = MaterialTheme.colorScheme
+    val colors = MiuixTheme.colorScheme
     val palette = LocalLogPalette.current
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = colors.surfaceVariant,
-        title = { Text("问题体检", style = MaterialTheme.typography.titleSmall) },
+        title = { Text("问题体检", style = AppType.titleSmall) },
         text = {
             Column {
                 Text(
                     if (hits.isEmpty()) "当前缓冲里没命中典型故障模式。" else "按故障类型归集，点一条直接跳到现场。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.onSurfaceVariant
+                    style = AppType.bodySmall,
+                    color = colors.onSurfaceSecondary
                 )
                 Spacer(Modifier.height(10.dp))
                 hits.forEach { hit ->
@@ -920,13 +921,13 @@ fun IssueDialog(
                         Column(Modifier.weight(1f)) {
                             Text(
                                 hit.rule.name,
-                                style = MaterialTheme.typography.bodySmall,
+                                style = AppType.bodySmall,
                                 color = colors.onSurface
                             )
                             Text(
                                 hit.rule.hint,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = colors.onSurfaceVariant
+                                style = AppType.labelSmall,
+                                color = colors.onSurfaceSecondary
                             )
                         }
                         Spacer(Modifier.width(8.dp))
@@ -934,7 +935,7 @@ fun IssueDialog(
                             selected = true,
                             onClick = { onJump(hit) },
                             label = {
-                                Text("${hit.count} 条", style = MaterialTheme.typography.labelMedium)
+                                Text("${hit.count} 条", style = AppType.labelMedium)
                             },
                             colors = FilterChipDefaults.filterChipColors(
                                 labelColor = tint,
@@ -949,7 +950,7 @@ fun IssueDialog(
         },
         confirmButton = {
             TextButton(onClick = onDismiss) {
-                Text("关闭", style = MaterialTheme.typography.labelLarge)
+                Text("关闭", style = AppType.labelLarge)
             }
         }
     )
@@ -966,19 +967,19 @@ fun LogFilesDialog(
     onDelete: (LogFiles.Item) -> Unit,
     onDismiss: () -> Unit
 ) {
-    val colors = MaterialTheme.colorScheme
+    val colors = MiuixTheme.colorScheme
     val palette = LocalLogPalette.current
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = colors.surfaceVariant,
-        title = { Text("历史日志文件", style = MaterialTheme.typography.titleSmall) },
+        title = { Text("历史日志文件", style = AppType.titleSmall) },
         text = {
             Column {
                 Text(
                     if (items.isEmpty()) "还没有落盘文件，开着录制跑一会儿就会出现在这里。"
                     else "共 ${items.size} 个文件，点名字打开，删除即移出磁盘。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.onSurfaceVariant
+                    style = AppType.bodySmall,
+                    color = colors.onSurfaceSecondary
                 )
                 Spacer(Modifier.height(10.dp))
                 LazyColumn(Modifier.heightIn(max = 360.dp)) {
@@ -1001,22 +1002,22 @@ fun LogFilesDialog(
                             Column(Modifier.weight(1f)) {
                                 Text(
                                     item.name,
-                                    style = MaterialTheme.typography.bodySmall,
+                                    style = AppType.bodySmall,
                                     color = colors.onSurface,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
                                     "${item.sizeText} · ${item.timeText}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = colors.onSurfaceVariant
+                                    style = AppType.labelSmall,
+                                    color = colors.onSurfaceSecondary
                                 )
                             }
                             TextButton(onClick = { onShare(item) }) {
-                                Text("分享", style = MaterialTheme.typography.labelMedium)
+                                Text("分享", style = AppType.labelMedium)
                             }
                             TextButton(onClick = { onDelete(item) }) {
-                                Text("删除", style = MaterialTheme.typography.labelMedium)
+                                Text("删除", style = AppType.labelMedium)
                             }
                         }
                     }
@@ -1025,7 +1026,7 @@ fun LogFilesDialog(
         },
         confirmButton = {
             TextButton(onClick = onDismiss) {
-                Text("关闭", style = MaterialTheme.typography.labelLarge)
+                Text("关闭", style = AppType.labelLarge)
             }
         }
     )
@@ -1040,7 +1041,7 @@ fun BufferDialog(
     onDismiss: () -> Unit,
     onClearDevice: () -> Unit = {}
 ) {
-    val colors = MaterialTheme.colorScheme
+    val colors = MiuixTheme.colorScheme
     // `logcat -b all -c` 清的是整机所有 App 的缓冲、不可恢复：必须两步确认，不能一个按钮直接执行
     var confirmClear by remember { mutableStateOf(false) }
     val all = listOf(
@@ -1054,32 +1055,32 @@ fun BufferDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = colors.surfaceVariant,
-        title = { Text("日志缓冲区", style = MaterialTheme.typography.titleSmall) },
+        title = { Text("日志缓冲区", style = AppType.titleSmall) },
         text = {
             Column {
                 Text(
                     "勾选要抓的缓冲区，改完会重启一次抓取。内核日志需要设备放开权限，抓不到属正常。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.onSurfaceVariant
+                    style = AppType.bodySmall,
+                    color = colors.onSurfaceSecondary
                 )
                 Spacer(Modifier.height(10.dp))
                 if (!confirmClear) {
                     TextButton(onClick = { confirmClear = true }) {
                         Text(
                             "清空设备日志缓冲（logcat -b all -c）",
-                            style = MaterialTheme.typography.labelMedium,
+                            style = AppType.labelMedium,
                             color = LocalLogPalette.current.warn
                         )
                     }
                 } else {
                     Text(
                         "这会清掉整机所有 App 的日志缓冲（包括没在抓的），清完无法恢复。",
-                        style = MaterialTheme.typography.bodySmall,
+                        style = AppType.bodySmall,
                         color = LocalLogPalette.current.error
                     )
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         TextButton(onClick = { confirmClear = false }) {
-                            Text("取消", style = MaterialTheme.typography.labelMedium)
+                            Text("取消", style = AppType.labelMedium)
                         }
                         TextButton(
                             onClick = {
@@ -1089,7 +1090,7 @@ fun BufferDialog(
                         ) {
                             Text(
                                 "确认清空",
-                                style = MaterialTheme.typography.labelMedium,
+                                style = AppType.labelMedium,
                                 color = LocalLogPalette.current.error
                             )
                         }
@@ -1098,7 +1099,7 @@ fun BufferDialog(
                 TextButton(
                     onClick = { all.map { it.first }.filter { !selected.contains(it) }.forEach(onToggle) }
                 ) {
-                    Text("全选（含内核 / 事件流）", style = MaterialTheme.typography.labelMedium)
+                    Text("全选（含内核 / 事件流）", style = AppType.labelMedium)
                 }
                 Spacer(Modifier.height(4.dp))
                 all.forEach { (key, label) ->
@@ -1112,8 +1113,8 @@ fun BufferDialog(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(Modifier.weight(1f)) {
-                            Text(label, style = MaterialTheme.typography.bodySmall, color = colors.onSurface)
-                            Text(key, style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
+                            Text(label, style = AppType.bodySmall, color = colors.onSurface)
+                            Text(key, style = AppType.labelSmall, color = colors.onSurfaceSecondary)
                         }
                         Switch(checked = on, onCheckedChange = { onToggle(key) })
                     }
@@ -1122,7 +1123,7 @@ fun BufferDialog(
         },
         confirmButton = {
             TextButton(onClick = onDismiss) {
-                Text("完成", style = MaterialTheme.typography.labelLarge)
+                Text("完成", style = AppType.labelLarge)
             }
         }
     )
@@ -1137,19 +1138,19 @@ fun TagStatsDialog(
     onPick: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
-    val colors = MaterialTheme.colorScheme
+    val colors = MiuixTheme.colorScheme
     val palette = LocalLogPalette.current
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = colors.surfaceVariant,
-        title = { Text("热点标签", style = MaterialTheme.typography.titleSmall) },
+        title = { Text("热点标签", style = AppType.titleSmall) },
         text = {
             Column {
                 Text(
                     if (tags.isEmpty()) "当前视图没有可统计的条目。"
                     else "共 $total 条，按出现次数排序。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.onSurfaceVariant
+                    style = AppType.bodySmall,
+                    color = colors.onSurfaceSecondary
                 )
                 Spacer(Modifier.height(10.dp))
                 LazyColumn(Modifier.heightIn(max = 360.dp)) {
@@ -1168,7 +1169,7 @@ fun TagStatsDialog(
                             Column(Modifier.weight(1f)) {
                                 Text(
                                     name.ifBlank { "(无标签)" },
-                                    style = MaterialTheme.typography.bodySmall,
+                                    style = AppType.bodySmall,
                                     color = colors.onSurface,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
@@ -1179,7 +1180,7 @@ fun TagStatsDialog(
                                         .fillMaxWidth()
                                         .height(3.dp)
                                         .clip(RoundedCornerShape(2.dp))
-                                        .background(colors.onSurfaceVariant.copy(alpha = 0.15f))
+                                        .background(colors.onSurfaceSecondary.copy(alpha = 0.15f))
                                 ) {
                                     Box(
                                         Modifier
@@ -1193,7 +1194,7 @@ fun TagStatsDialog(
                             Spacer(Modifier.width(10.dp))
                             Text(
                                 count.toString(),
-                                style = MaterialTheme.typography.labelMedium,
+                                style = AppType.labelMedium,
                                 color = palette.info
                             )
                         }
@@ -1203,7 +1204,7 @@ fun TagStatsDialog(
         },
         confirmButton = {
             TextButton(onClick = onDismiss) {
-                Text("关闭", style = MaterialTheme.typography.labelLarge)
+                Text("关闭", style = AppType.labelLarge)
             }
         }
     )
@@ -1223,11 +1224,11 @@ fun EntryActionsDialog(
     onFilterPid: () -> Unit,
     onDismiss: () -> Unit
 ) {
-    val colors = MaterialTheme.colorScheme
+    val colors = MiuixTheme.colorScheme
     val palette = LocalLogPalette.current
     val actions = buildList {
         // 解释放第一项：看到不认识的行，第一反应是「这什么意思」，而不是先复制
-        if (onExplain != null) add("这一行是什么意思" to (colors.tertiary to onExplain))
+        if (onExplain != null) add("这一行是什么意思" to (colors.tertiaryContainer to onExplain))
         add("复制这一行" to (palette.debug to onCopy))
         add("分享这一行" to (palette.info to onShare))
         add((if (bookmarked) "取消收藏" else "收藏这一行") to (palette.warn to onBookmark))
@@ -1237,7 +1238,7 @@ fun EntryActionsDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = colors.surfaceVariant,
-        title = { Text(title, style = MaterialTheme.typography.titleSmall, maxLines = 2) },
+        title = { Text(title, style = AppType.titleSmall, maxLines = 2) },
         text = {
             Column {
                 actions.forEach { (label, pair) ->
@@ -1261,14 +1262,14 @@ fun EntryActionsDialog(
                                 .background(tint)
                         )
                         Spacer(Modifier.width(10.dp))
-                        Text(label, style = MaterialTheme.typography.bodyMedium, color = colors.onSurface)
+                        Text(label, style = AppType.bodyMedium, color = colors.onSurface)
                     }
                 }
             }
         },
         confirmButton = {
             TextButton(onClick = onDismiss) {
-                Text("取消", style = MaterialTheme.typography.labelLarge)
+                Text("取消", style = AppType.labelLarge)
             }
         }
     )
@@ -1284,7 +1285,7 @@ fun SelectionBar(
     onSelectAll: () -> Unit,
     onExit: () -> Unit
 ) {
-    val colors = MaterialTheme.colorScheme
+    val colors = MiuixTheme.colorScheme
     val palette = LocalLogPalette.current
     BottomAppBar {
         Row(
@@ -1308,7 +1309,7 @@ private fun SelectAction(
     tint: Color,
     onClick: () -> Unit
 ) {
-    val colors = MaterialTheme.colorScheme
+    val colors = MiuixTheme.colorScheme
     Column(
         modifier = Modifier
             .clip(RoundedCornerShape(10.dp))
@@ -1318,7 +1319,7 @@ private fun SelectAction(
     ) {
         Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(20.dp))
         Spacer(Modifier.height(2.dp))
-        Text(label, style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
+        Text(label, style = AppType.labelSmall, color = colors.onSurfaceSecondary)
     }
 }
 
@@ -1330,7 +1331,7 @@ fun HistoryChips(
     onRemove: (String) -> Unit
 ) {
     if (history.isEmpty()) return
-    val colors = MaterialTheme.colorScheme
+    val colors = MiuixTheme.colorScheme
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1342,7 +1343,7 @@ fun HistoryChips(
             Box(
                 Modifier
                     .clip(RoundedCornerShape(50))
-                    .background(colors.onSurfaceVariant.copy(alpha = 0.08f))
+                    .background(colors.onSurfaceSecondary.copy(alpha = 0.08f))
                     .pointerInput(q) {
                         detectTapGestures(
                             onTap = { onPick(q) },
@@ -1353,8 +1354,8 @@ fun HistoryChips(
             ) {
                 Text(
                     q,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = colors.onSurfaceVariant,
+                    style = AppType.labelSmall,
+                    color = colors.onSurfaceSecondary,
                     maxLines = 1
                 )
             }
@@ -1371,7 +1372,7 @@ fun ExplainDialog(
     entry: LogEntry?,
     onDismiss: () -> Unit
 ) {
-    val colors = MaterialTheme.colorScheme
+    val colors = MiuixTheme.colorScheme
     val explain = remember(entry?.id) {
         dev.loglens.data.Explains.explain(entry) ?: dev.loglens.data.Explains.fallback(entry)
     }
@@ -1382,7 +1383,7 @@ fun ExplainDialog(
         title = {
             Text(
                 explain.title,
-                style = MaterialTheme.typography.titleSmall,
+                style = AppType.titleSmall,
                 maxLines = 2
             )
         },
@@ -1391,26 +1392,26 @@ fun ExplainDialog(
                 modifier = Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Text(explain.what, style = MaterialTheme.typography.bodyMedium)
+                Text(explain.what, style = AppType.bodyMedium)
                 if (explain.why.isNotEmpty()) {
-                    Text("常见原因", style = MaterialTheme.typography.labelLarge, color = colors.onSurfaceVariant)
-                    explain.why.forEach { Text("• $it", style = MaterialTheme.typography.bodySmall) }
+                    Text("常见原因", style = AppType.labelLarge, color = colors.onSurfaceSecondary)
+                    explain.why.forEach { Text("• $it", style = AppType.bodySmall) }
                 }
                 if (explain.fix.isNotEmpty()) {
-                    Text("先查这里", style = MaterialTheme.typography.labelLarge, color = colors.onSurfaceVariant)
-                    explain.fix.forEach { Text("• $it", style = MaterialTheme.typography.bodySmall) }
+                    Text("先查这里", style = AppType.labelLarge, color = colors.onSurfaceSecondary)
+                    explain.fix.forEach { Text("• $it", style = AppType.bodySmall) }
                 }
-                HorizontalDivider(color = colors.outlineVariant)
+                HorizontalDivider(color = colors.dividerLine)
                 Text(
                     entry.message.take(240),
-                    style = MaterialTheme.typography.bodySmall,
+                    style = AppType.bodySmall,
                     fontFamily = FontFamily.Monospace,
-                    color = colors.onSurfaceVariant
+                    color = colors.onSurfaceSecondary
                 )
             }
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) { Text("知道了", style = MaterialTheme.typography.labelLarge) }
+            TextButton(onClick = onDismiss) { Text("知道了", style = AppType.labelLarge) }
         }
     )
 }

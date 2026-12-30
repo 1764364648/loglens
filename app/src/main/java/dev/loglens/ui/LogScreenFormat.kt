@@ -57,8 +57,9 @@ import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.VerticalAlignBottom
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import top.yukonga.miuix.kmp.theme.MiuixTheme
+import dev.loglens.ui.theme.AppType
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -299,7 +300,7 @@ internal fun FoldRow(
     expanded: Boolean,
     onToggle: () -> Unit
 ) {
-    val colors = MaterialTheme.colorScheme
+    val colors = MiuixTheme.colorScheme
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -312,7 +313,7 @@ internal fun FoldRow(
                 .width(3.dp)
                 .height(14.dp)
                 .clip(RoundedCornerShape(2.dp))
-                .background(colors.outlineVariant)
+                .background(colors.dividerLine)
         )
         Spacer(Modifier.width(8.dp))
         Text(
@@ -324,14 +325,14 @@ internal fun FoldRow(
                 kind == FoldKind.FLOOD -> "⋯ ${head.tag} 连续刷屏 $count 条，点开看"
                 else -> "⋯ 已折叠 $count 行堆栈，点开看"
             },
-            style = MaterialTheme.typography.labelSmall,
-            color = colors.onSurfaceVariant
+            style = AppType.labelSmall,
+            color = colors.onSurfaceSecondary
         )
         Spacer(Modifier.weight(1f))
         Icon(
             if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
             contentDescription = null,
-            tint = colors.onSurfaceVariant,
+            tint = colors.onSurfaceSecondary,
             modifier = Modifier.size(14.dp)
         )
     }

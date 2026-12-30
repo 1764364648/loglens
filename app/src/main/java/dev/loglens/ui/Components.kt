@@ -17,11 +17,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Apps
 import dev.loglens.ui.mx.Icon
-import androidx.compose.material3.MaterialTheme
 import dev.loglens.ui.mx.Surface
 import dev.loglens.ui.mx.Switch
 import dev.loglens.ui.mx.Text
 import androidx.compose.runtime.Composable
+import top.yukonga.miuix.kmp.theme.MiuixTheme
+import dev.loglens.ui.theme.AppType
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
@@ -79,7 +80,7 @@ fun AppIcon(packageName: String, size: Int = 44, corner: Int = 12) {
         modifier = Modifier
             .size(size.dp)
             .clip(shape)
-            .background(MaterialTheme.colorScheme.surfaceVariant),
+            .background(MiuixTheme.colorScheme.surfaceVariant),
         contentAlignment = Alignment.Center
     ) {
         if (icon != null) {
@@ -94,7 +95,7 @@ fun AppIcon(packageName: String, size: Int = 44, corner: Int = 12) {
             Icon(
                 Icons.Rounded.Apps,
                 contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                tint = MiuixTheme.colorScheme.onSurfaceSecondary,
                 modifier = Modifier.size((size * 0.45f).dp)
             )
         }
@@ -107,8 +108,8 @@ fun SectionHeader(text: String, modifier: Modifier = Modifier) {
     Text(
         text = text,
         modifier = modifier,
-        style = MaterialTheme.typography.labelLarge,
-        color = MaterialTheme.colorScheme.onSurfaceVariant
+        style = AppType.labelLarge,
+        color = MiuixTheme.colorScheme.onSurfaceSecondary
     )
 }
 
@@ -131,7 +132,7 @@ fun StatusChip(label: String, color: Color) {
                     .background(color)
             )
             Spacer(Modifier.width(6.dp))
-            Text(label, style = MaterialTheme.typography.labelMedium)
+            Text(label, style = AppType.labelMedium)
         }
     }
 }
@@ -178,14 +179,14 @@ fun SettingRow(
         ) {
             Text(
                 title,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurface
+                style = AppType.bodyMedium,
+                color = MiuixTheme.colorScheme.onSurface
             )
             Spacer(Modifier.height(2.dp))
             Text(
                 subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                style = AppType.bodySmall,
+                color = MiuixTheme.colorScheme.onSurfaceSecondary
             )
         }
         Switch(checked = checked, onCheckedChange = onCheckedChange)

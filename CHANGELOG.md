@@ -778,3 +778,26 @@ R8 还顺手把 dex 里的 `SourceFile` 换成了 `r8-map-id-<构建hash>`（本
 - 到上限不再只留一句「重开弹窗」的死路：直接给「重开一轮（同一段日志）」按钮，
   点了就地跑一次独立分析，不用关弹窗再回去找同一行。
 - 文案改成说清真实原因（上下文够长了，再挂每轮都要重算）。
+
+## 1.6.21 — 真正把 Material 3 拆掉
+
+用户：「看看 UI 里面还有哪些是没有替换成 Miuix、还没有真正把 M3 给去掉的」。
+
+扫出来的实际情况：
+- **M3 组件**：0 个。Button/Card/TextField/Switch/Dialog/TopAppBar 全是 `ui/mx` 里的 Miuix 封装，早就替换干净了。
+- **真正残留的是三样**：①`MaterialTheme.typography.*` 295 处（字号体系）②`val colors = MaterialTheme.colorScheme` 17 个文件（配色来源）③material3 依赖本身。
+
+改法：
+- 新建 `object AppType`（Theme.kt 内），9 个层级 TextStyle 自持，295 处 `MaterialTheme.typography.X` → `AppType.X`。
+- 新建 `@Immutable data class AppColors`（22 个角色），替代 M3 的 ColorScheme。
+- 17 个文件的 `MaterialTheme.colorScheme` → `MiuixTheme.colorScheme`。三个 Miuix 没有的角色做语义映射：
+  `onSurfaceVariant → onSurfaceSecondary`、`outlineVariant → dividerLine`、`tertiary → tertiaryContainer`。
+- **统一色板**：以前 `MiuixTheme` 用默认色、自己写的 UI 用 M3 色，页面上两套配色并存（mx 组件一个蓝、手写文字另一个蓝）。
+  现在同一组色值同时喂给 `miuixDarkColorScheme/lightColorScheme` 和 `AppColors`，全 app 一份配色。
+- 删掉 `implementation("androidx.compose.material3:material3")` 依赖，编译通过。
+- `mx/MiuixCompat.kt` 的 `androidx.compose.material3.LocalContentColor` 一并去掉，只留 Miuix 的。
+- **包体积 2,857,850 → 2,005,259 B（R8 前）→ 交付包 2,525,763 B，少了 ~330KB。**
+
+没换的：图标仍是 `androidx.compose.material.icons`（Rounded）。那是 Material 2 的图标库，不是 M3；
+Miuix 自带的 ~160 个图标对不上我们用的 Terminal / BugReport / Timeline / Memory / Save 等，
+混两套图标风格只会更乱，所以留着。

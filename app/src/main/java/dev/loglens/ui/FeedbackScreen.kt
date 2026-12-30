@@ -21,8 +21,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import top.yukonga.miuix.kmp.theme.MiuixTheme
+import dev.loglens.ui.theme.AppType
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
@@ -66,7 +67,7 @@ fun FeedbackScreen(
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
-    val colors = MaterialTheme.colorScheme
+    val colors = MiuixTheme.colorScheme
     val palette = LocalLogPalette.current
 
     var tick by remember { mutableIntStateOf(0) }
@@ -82,13 +83,13 @@ fun FeedbackScreen(
                     Column {
                         Text(
                             "问题反馈",
-                            style = MaterialTheme.typography.titleLarge,
+                            style = AppType.titleLarge,
                             color = colors.onSurface
                         )
                         Text(
                             "带上运行日志，出问题才好查",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = colors.onSurfaceVariant
+                            style = AppType.labelSmall,
+                            color = colors.onSurfaceSecondary
                         )
                     }
                 },
@@ -127,15 +128,15 @@ fun FeedbackScreen(
                     Text(
                         "这里记的是 LogLens 自己的动作：启动、授权、采集启停、Shizuku 断连、落盘失败、" +
                             "通道被系统限制、自身崩溃。不抄被采集应用的日志内容，不联网，只落在本机。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.onSurfaceVariant,
+                        style = AppType.bodySmall,
+                        color = colors.onSurfaceSecondary,
                         lineHeight = 18.sp
                     )
                     Text(
                         "遇到采集拉不起来、悬浮窗不出现、崩溃这几个问题，把下面这段和「发生了什么」一起贴到 " +
                             "GitHub Issues 就行。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.onSurfaceVariant,
+                        style = AppType.bodySmall,
+                        color = colors.onSurfaceSecondary,
                         lineHeight = 18.sp
                     )
                 }
@@ -152,9 +153,9 @@ fun FeedbackScreen(
                 ) {
                     Text(
                         header,
-                        style = MaterialTheme.typography.bodySmall,
+                        style = AppType.bodySmall,
                         fontFamily = FontFamily.Monospace,
-                        color = colors.onSurfaceVariant,
+                        color = colors.onSurfaceSecondary,
                         lineHeight = 18.sp
                     )
                 }
@@ -243,16 +244,16 @@ fun FeedbackScreen(
                 Column(modifier = Modifier.padding(14.dp)) {
                     Text(
                         "最近 24 行（完整日志用上面的「复制诊断」或「分享日志」）",
-                        style = MaterialTheme.typography.labelSmall,
+                        style = AppType.labelSmall,
                         color = palette.info,
                         modifier = Modifier.padding(bottom = 6.dp)
                     )
                     Text(
                         tailText.ifBlank { "(暂无记录：LogLens 还没有跑过什么关键动作)" },
                         modifier = Modifier.heightIn(max = 520.dp),
-                        style = MaterialTheme.typography.labelSmall,
+                        style = AppType.labelSmall,
                         fontFamily = FontFamily.Monospace,
-                        color = colors.onSurfaceVariant,
+                        color = colors.onSurfaceSecondary,
                         lineHeight = 16.sp
                     )
                 }
@@ -260,8 +261,8 @@ fun FeedbackScreen(
 
             Text(
                 "文件：files/self_log/loglens.log（最多 2 份 × 512 KB，自动滚动）",
-                style = MaterialTheme.typography.labelSmall,
-                color = colors.onSurfaceVariant,
+                style = AppType.labelSmall,
+                color = colors.onSurfaceSecondary,
                 modifier = Modifier.padding(bottom = 18.dp)
             )
         }

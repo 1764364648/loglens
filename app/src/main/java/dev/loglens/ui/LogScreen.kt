@@ -56,8 +56,8 @@ import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.VerticalAlignBottom
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import top.yukonga.miuix.kmp.theme.MiuixTheme
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -311,7 +311,7 @@ fun LogScreen(
         d
     }
 
-    val colors = MaterialTheme.colorScheme
+    val colors = MiuixTheme.colorScheme
     val palette = LocalLogPalette.current
 
     val maxRows = prefs.maxRows

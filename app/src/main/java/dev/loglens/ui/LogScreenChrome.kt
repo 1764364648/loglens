@@ -57,8 +57,9 @@ import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.VerticalAlignBottom
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import top.yukonga.miuix.kmp.theme.MiuixTheme
+import dev.loglens.ui.theme.AppType
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -152,7 +153,7 @@ internal fun LogTopBar(
     targetPkg: String,
     onBack: () -> Unit
 ) {
-    val colors = MaterialTheme.colorScheme
+    val colors = MiuixTheme.colorScheme
     val palette = LocalLogPalette.current
 
     TopAppBar(
@@ -160,17 +161,17 @@ internal fun LogTopBar(
             Column {
                 Text(
                     targetLabel.ifBlank { "实时日志" },
-                    style = MaterialTheme.typography.titleMedium,
+                    style = AppType.titleMedium,
                     color = colors.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
                     targetPkg,
-                    style = MaterialTheme.typography.labelSmall.copy(
+                    style = AppType.labelSmall.copy(
                         fontFamily = FontFamily.Monospace
                     ),
-                    color = colors.onSurfaceVariant,
+                    color = colors.onSurfaceSecondary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -191,7 +192,7 @@ internal fun LogTopBar(
             if (captureMode.isNotBlank()) {
                 StatusChip(
                     label = if (isDirectMode(captureMode)) "直读" else "logcat",
-                    color = if (isDirectMode(captureMode)) palette.info else colors.onSurfaceVariant
+                    color = if (isDirectMode(captureMode)) palette.info else colors.onSurfaceSecondary
                 )
                 Spacer(Modifier.width(8.dp))
             }
@@ -204,7 +205,7 @@ internal fun LogTopBar(
                 color = when {
                     ui.paused || sessionPaused -> palette.warn
                     capturing -> palette.info
-                    else -> colors.onSurfaceVariant
+                    else -> colors.onSurfaceSecondary
                 }
             )
             Spacer(Modifier.width(16.dp))
@@ -226,7 +227,7 @@ internal fun LogBottomBar(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val colors = MaterialTheme.colorScheme
+    val colors = MiuixTheme.colorScheme
     val aiCfg = remember(context) { AiConfig(context) }
 
     if (ui.selectMode) {
@@ -470,7 +471,7 @@ internal fun LogNotices(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val colors = MaterialTheme.colorScheme
+    val colors = MiuixTheme.colorScheme
     val palette = LocalLogPalette.current
 
     // 崩溃事件由工具自己切，用户不必知道哪几行是崩溃。
@@ -509,12 +510,12 @@ internal fun LogNotices(
                         } else {
                             "检测到崩溃 · ${latest.title}"
                         },
-                        style = MaterialTheme.typography.labelMedium
+                        style = AppType.labelMedium
                     )
                     Text(
                         "${latest.bodyLines} 行本体 + ${latest.headIdx - latest.from} 行前置上下文" +
                             if (latest.repeats > 1) " · 同签名共 ${latest.repeats} 次" else "",
-                        style = MaterialTheme.typography.labelSmall
+                        style = AppType.labelSmall
                     )
                 }
                 TextButton(
@@ -542,7 +543,7 @@ internal fun LogNotices(
         ) {
             Text(
                 hint,
-                style = MaterialTheme.typography.labelMedium,
+                style = AppType.labelMedium,
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
             )
         }
@@ -563,7 +564,7 @@ internal fun LogNotices(
                 } else {
                     "已暂停采集 · 日志流已停，点「继续」恢复抓取"
                 },
-                style = MaterialTheme.typography.labelMedium,
+                style = AppType.labelMedium,
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
             )
         }
@@ -701,7 +702,7 @@ private fun openPackage(context: android.content.Context, pkg: String): Boolean 
 internal fun PermissionBanner() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val colors = MaterialTheme.colorScheme
+    val colors = MiuixTheme.colorScheme
 
     var health by remember { mutableStateOf(ShellRunner.Health.UNKNOWN) }
     var granting by remember { mutableStateOf(false) }
@@ -736,15 +737,15 @@ internal fun PermissionBanner() {
                 Column(Modifier.weight(1f)) {
                     Text(
                         ShellRunner.healthTitle(health),
-                        style = MaterialTheme.typography.labelMedium,
+                        style = AppType.labelMedium,
                         fontWeight = FontWeight.SemiBold
                     )
                     Text(
                         ShellRunner.healthDetail(health),
-                        style = MaterialTheme.typography.labelSmall
+                        style = AppType.labelSmall
                     )
                     if (lastResult.isNotBlank()) {
-                        Text(lastResult, style = MaterialTheme.typography.labelSmall)
+                        Text(lastResult, style = AppType.labelSmall)
                     }
                 }
                 TextButton(
@@ -799,15 +800,15 @@ internal fun PermissionBanner() {
         AlertDialog(
             onDismissRequest = { guideOpen = false },
             containerColor = colors.surfaceVariant,
-            title = { Text(g.kind.title, style = MaterialTheme.typography.titleSmall) },
+            title = { Text(g.kind.title, style = AppType.titleSmall) },
             text = {
                 Column {
-                    Text(g.body, style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
+                    Text(g.body, style = AppType.labelSmall, color = colors.onSurfaceSecondary)
                     if (guideText.isNotBlank()) {
                         Spacer(Modifier.height(8.dp))
                         Text(
                             guideText,
-                            style = MaterialTheme.typography.labelSmall,
+                            style = AppType.labelSmall,
                             fontFamily = FontFamily.Monospace
                         )
                     }

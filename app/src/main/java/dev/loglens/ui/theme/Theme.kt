@@ -1,10 +1,6 @@
 package dev.loglens.ui.theme
 
 import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Typography
-import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.navigationevent.compose.LocalNavigationEventDispatcherOwner
@@ -25,7 +21,37 @@ import top.yukonga.miuix.kmp.theme.lightColorScheme as miuixLightColorScheme
  * 不直接写死色值，深浅色各给一套，系统切主题时整页一起变。
  */
 
-private val DarkScheme = darkColorScheme(
+/**
+ * 配色角色。字段是界面真正会读的那些，命名沿用 Material 的语义（primary / surfaceVariant…），
+ * 因为界面代码只认角色名、不认色值；但容器是自己的，不再依赖 material3 的 ColorScheme。
+ */
+@Immutable
+data class AppColors(
+    val primary: Color,
+    val onPrimary: Color,
+    val primaryContainer: Color,
+    val onPrimaryContainer: Color,
+    val secondary: Color,
+    val onSecondary: Color,
+    val secondaryContainer: Color,
+    val onSecondaryContainer: Color,
+    val tertiaryContainer: Color,
+    val onTertiaryContainer: Color,
+    val error: Color,
+    val onError: Color,
+    val errorContainer: Color,
+    val onErrorContainer: Color,
+    val background: Color,
+    val onBackground: Color,
+    val surface: Color,
+    val onSurface: Color,
+    val surfaceVariant: Color,
+    val onSurfaceVariant: Color,
+    val outline: Color,
+    val outlineVariant: Color
+)
+
+private val DarkScheme = AppColors(
     primary = Color(0xFF9DC0FF),
     onPrimary = Color(0xFF00305F),
     primaryContainer = Color(0xFF10487F),
@@ -34,8 +60,6 @@ private val DarkScheme = darkColorScheme(
     onSecondary = Color(0xFF00363D),
     secondaryContainer = Color(0xFF004F58),
     onSecondaryContainer = Color(0xFFA8EFF8),
-    tertiary = Color(0xFFC9B6FF),
-    onTertiary = Color(0xFF32245C),
     tertiaryContainer = Color(0xFF493B74),
     onTertiaryContainer = Color(0xFFE9DDFF),
     error = Color(0xFFFFB4AB),
@@ -50,12 +74,9 @@ private val DarkScheme = darkColorScheme(
     onSurfaceVariant = Color(0xFFAAB4C3),
     outline = Color(0xFF5A6573),
     outlineVariant = Color(0xFF2A323D),
-    inverseSurface = Color(0xFFE4E7EE),
-    inverseOnSurface = Color(0xFF2A3038),
-    inversePrimary = Color(0xFF2A5D95)
 )
 
-private val LightScheme = lightColorScheme(
+private val LightScheme = AppColors(
     primary = Color(0xFF1B5E9B),
     onPrimary = Color(0xFFFFFFFF),
     primaryContainer = Color(0xFFD4E3FF),
@@ -64,8 +85,6 @@ private val LightScheme = lightColorScheme(
     onSecondary = Color(0xFFFFFFFF),
     secondaryContainer = Color(0xFFA8EFF8),
     onSecondaryContainer = Color(0xFF001F24),
-    tertiary = Color(0xFF5B4B8A),
-    onTertiary = Color(0xFFFFFFFF),
     tertiaryContainer = Color(0xFFE9DDFF),
     onTertiaryContainer = Color(0xFF170A3D),
     error = Color(0xFFBA1A1A),
@@ -80,76 +99,77 @@ private val LightScheme = lightColorScheme(
     onSurfaceVariant = Color(0xFF44474E),
     outline = Color(0xFF74777F),
     outlineVariant = Color(0xFFC4C6CF),
-    inverseSurface = Color(0xFF2E3135),
-    inverseOnSurface = Color(0xFFEFF1F6),
-    inversePrimary = Color(0xFF9DC0FF)
 )
 
-private val AppTypography = Typography(
-    headlineSmall = TextStyle(
+/**
+ * 字号体系。以前挂在 Material 的 Typography 上，现在自己拿着——
+ * 这些值就是设计本身（14sp/20sp 行高之类），不需要第三方主题包一层。
+ */
+object AppType {
+    val headlineSmall = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.SemiBold,
         fontSize = 24.sp,
         lineHeight = 30.sp,
         letterSpacing = (-0.3).sp
-    ),
-    titleLarge = TextStyle(
+    )
+    val titleLarge = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.SemiBold,
         fontSize = 20.sp,
         lineHeight = 26.sp,
         letterSpacing = (-0.2).sp
-    ),
-    titleMedium = TextStyle(
+    )
+    val titleMedium = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.Medium,
         fontSize = 15.sp,
         lineHeight = 21.sp,
         letterSpacing = 0.sp
-    ),
-    titleSmall = TextStyle(
+    )
+    val titleSmall = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.Medium,
         fontSize = 13.sp,
         lineHeight = 18.sp,
         letterSpacing = 0.sp
-    ),
-    bodyMedium = TextStyle(
+    )
+    val bodyMedium = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.Normal,
         fontSize = 14.sp,
         lineHeight = 20.sp,
         letterSpacing = 0.sp
-    ),
-    bodySmall = TextStyle(
+    )
+    val bodySmall = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.Normal,
         fontSize = 12.sp,
         lineHeight = 17.sp,
         letterSpacing = 0.sp
-    ),
-    labelLarge = TextStyle(
+    )
+    val labelLarge = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.Medium,
         fontSize = 13.sp,
         lineHeight = 18.sp,
         letterSpacing = 0.2.sp
-    ),
-    labelMedium = TextStyle(
+    )
+    val labelMedium = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.Medium,
         fontSize = 11.sp,
         lineHeight = 15.sp,
         letterSpacing = 0.3.sp
-    ),
-    labelSmall = TextStyle(
+    )
+    val labelSmall = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.Medium,
         fontSize = 10.sp,
         lineHeight = 14.sp,
         letterSpacing = 0.4.sp
     )
-)
+}
 
 /**
  * 日志级别的颜色。等级色是信息本身的一部分，不跟随 Material 主题走，
@@ -206,14 +226,76 @@ fun LogLensTheme(
         LocalLogPalette provides if (darkTheme) DarkLogPalette else LightLogPalette,
         LocalNavigationEventDispatcherOwner provides navigationEventOwner
     ) {
-        MiuixTheme(
-            colors = if (darkTheme) miuixDarkColorScheme() else miuixLightColorScheme()
-        ) {
-            MaterialTheme(
-                colorScheme = if (darkTheme) DarkScheme else LightScheme,
-                typography = AppTypography,
-                content = content
+        // Miuix 组件（Card / Button / Tab / Dialog / Switch…）读的是 MiuixTheme.colorScheme，
+        // 不是 Material 那套。如果这里给默认色板，页面上就会出现两套配色：
+        // 自己写的 Text、背景走 Material 的深蓝，mx 组件走 Miuix 自带的默认蓝，摆在一起明显不是一家。
+        // 所以把同一组色值同时喂给两边，全app只有一份配色。
+        val base = if (darkTheme) DarkScheme else LightScheme
+        val miuixColors = if (darkTheme) {
+            miuixDarkColorScheme(
+                primary = base.primary,
+                onPrimary = base.onPrimary,
+                primaryVariant = base.primaryContainer,
+                onPrimaryVariant = base.onPrimaryContainer,
+                primaryContainer = base.primaryContainer,
+                onPrimaryContainer = base.onPrimaryContainer,
+                secondary = base.secondary,
+                onSecondary = base.onSecondary,
+                secondaryVariant = base.secondaryContainer,
+                onSecondaryVariant = base.onSecondaryContainer,
+                secondaryContainer = base.secondaryContainer,
+                onSecondaryContainer = base.onSecondaryContainer,
+                tertiaryContainer = base.tertiaryContainer,
+                onTertiaryContainer = base.onTertiaryContainer,
+                error = base.error,
+                onError = base.onError,
+                errorContainer = base.errorContainer,
+                onErrorContainer = base.onErrorContainer,
+                background = base.background,
+                onBackground = base.onBackground,
+                surface = base.surface,
+                onSurface = base.onSurface,
+                surfaceVariant = base.surfaceVariant,
+                onSurfaceSecondary = base.onSurfaceVariant,
+                onSurfaceVariantSummary = base.onSurfaceVariant,
+                onSurfaceVariantActions = base.onSurfaceVariant,
+                outline = base.outline,
+                dividerLine = base.outlineVariant
             )
+        } else {
+            miuixLightColorScheme(
+                primary = base.primary,
+                onPrimary = base.onPrimary,
+                primaryVariant = base.primaryContainer,
+                onPrimaryVariant = base.onPrimaryContainer,
+                primaryContainer = base.primaryContainer,
+                onPrimaryContainer = base.onPrimaryContainer,
+                secondary = base.secondary,
+                onSecondary = base.onSecondary,
+                secondaryVariant = base.secondaryContainer,
+                onSecondaryVariant = base.onSecondaryContainer,
+                secondaryContainer = base.secondaryContainer,
+                onSecondaryContainer = base.onSecondaryContainer,
+                tertiaryContainer = base.tertiaryContainer,
+                onTertiaryContainer = base.onTertiaryContainer,
+                error = base.error,
+                onError = base.onError,
+                errorContainer = base.errorContainer,
+                onErrorContainer = base.onErrorContainer,
+                background = base.background,
+                onBackground = base.onBackground,
+                surface = base.surface,
+                onSurface = base.onSurface,
+                surfaceVariant = base.surfaceVariant,
+                onSurfaceSecondary = base.onSurfaceVariant,
+                onSurfaceVariantSummary = base.onSurfaceVariant,
+                onSurfaceVariantActions = base.onSurfaceVariant,
+                outline = base.outline,
+                dividerLine = base.outlineVariant
+            )
+        }
+        MiuixTheme(colors = miuixColors) {
+            content()
         }
     }
 }

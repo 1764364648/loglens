@@ -32,8 +32,9 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Terminal
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import top.yukonga.miuix.kmp.theme.MiuixTheme
+import dev.loglens.ui.theme.AppType
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -103,7 +104,7 @@ fun HomeScreen(
     onSwitchForeground: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
-    val colors = MaterialTheme.colorScheme
+    val colors = MiuixTheme.colorScheme
     val palette = LocalLogPalette.current
 
     var alive by remember { mutableStateOf(ShizukuHelper.isBinderAlive()) }
@@ -247,7 +248,7 @@ fun HomeScreen(
                 title = {
                     Text(
                         "日志捕获",
-                        style = MaterialTheme.typography.titleLarge,
+                        style = AppType.titleLarge,
                         color = colors.onSurface
                     )
                 },
@@ -261,7 +262,7 @@ fun HomeScreen(
                         color = when {
                             capturing -> palette.info
                             preparing -> palette.warn
-                            else -> colors.onSurfaceVariant
+                            else -> colors.onSurfaceSecondary
                         }
                     )
                     Spacer(Modifier.width(8.dp))
@@ -361,7 +362,7 @@ private fun HomeContent(
     onClearCrash: () -> Unit
 ) {
     val context = LocalContext.current
-    val colors = MaterialTheme.colorScheme
+    val colors = MiuixTheme.colorScheme
     val palette = LocalLogPalette.current
 
     Column(
@@ -402,7 +403,7 @@ private fun HomeContent(
                                 ShellRunner.Backend.SELF_GRANT -> "自授权"
                                 ShellRunner.Backend.NONE -> "未就绪"
                             },
-                            style = MaterialTheme.typography.titleMedium,
+                            style = AppType.titleMedium,
                             color = colors.onSurface
                         )
                         Spacer(Modifier.height(2.dp))
@@ -418,8 +419,8 @@ private fun HomeContent(
                                     else -> "已连上，还没拿到 shell 身份"
                                 }
                             },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.onSurfaceVariant
+                            style = AppType.bodySmall,
+                            color = colors.onSurfaceSecondary
                         )
                     }
                     Spacer(Modifier.width(8.dp))
@@ -439,7 +440,7 @@ private fun HomeContent(
 
                 // 自授权单独说一句。两条通道的关系不讲清，用户就会觉得「授权了却没生效」：
                 // Shizuku 在跑时优先用 shell 身份，因为 Android 13 起自授权每会话仍要过一次系统弹窗。
-                HorizontalDivider(color = colors.outlineVariant)
+                HorizontalDivider(color = colors.dividerLine)
                 Text(
                     text = when {
                         backend == ShellRunner.Backend.SELF_GRANT ->
@@ -452,7 +453,7 @@ private fun HomeContent(
                     },
                     fontSize = 11.sp,
                     lineHeight = 16.sp,
-                    color = if (selfGranted) colors.onSurfaceVariant else palette.warn
+                    color = if (selfGranted) colors.onSurfaceSecondary else palette.warn
                 )
 
                 // 只有「拒绝且不再询问」这一种情况需要额外解释，其余靠底部主按钮就够
@@ -485,36 +486,36 @@ private fun HomeContent(
                 if (selected != null) {
                     AppIcon(selected.packageName, size = 44, corner = 12)
                 } else {
-                    IconBadge(Icons.Rounded.BugReport, colors.onSurfaceVariant)
+                    IconBadge(Icons.Rounded.BugReport, colors.onSurfaceSecondary)
                 }
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
                     Text(
                         text = selected?.label ?: "选择应用",
-                        style = MaterialTheme.typography.titleMedium,
+                        style = AppType.titleMedium,
                         color = colors.onSurface
                     )
                     Spacer(Modifier.height(2.dp))
                     if (selected == null) {
                         Text(
                             text = if (ready) "按 uid 过滤，覆盖该应用的全部进程" else "先完成授权再选",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.onSurfaceVariant,
+                            style = AppType.bodySmall,
+                            color = colors.onSurfaceSecondary,
                             maxLines = 1
                         )
                     } else {
                         Text(
                             text = selected.packageName,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.onSurfaceVariant,
+                            style = AppType.bodySmall,
+                            color = colors.onSurfaceSecondary,
                             fontFamily = FontFamily.Monospace,
                             maxLines = 1
                         )
                         Spacer(Modifier.height(1.dp))
                         Text(
                             text = "uid ${selected.uid} · 按 uid 过滤全部进程",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = colors.onSurfaceVariant,
+                            style = AppType.labelSmall,
+                            color = colors.onSurfaceSecondary,
                             maxLines = 1
                         )
                     }
@@ -523,7 +524,7 @@ private fun HomeContent(
                 Icon(
                     Icons.Rounded.ChevronRight,
                     contentDescription = null,
-                    tint = colors.onSurfaceVariant,
+                    tint = colors.onSurfaceSecondary,
                     modifier = Modifier.size(20.dp)
                 )
             }
@@ -551,11 +552,11 @@ private fun HomeContent(
             ) {
                 Text(
                     text = "开启「使用情况访问」后，能一键切到你正在用的应用",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = colors.onSurfaceVariant,
+                    style = AppType.labelSmall,
+                    color = colors.onSurfaceSecondary,
                     modifier = Modifier.weight(1f)
                 )
-                Text("去开启", style = MaterialTheme.typography.labelSmall, color = palette.info)
+                Text("去开启", style = AppType.labelSmall, color = palette.info)
             }
         } else {
             val fg = fgPkg?.takeIf { it.isNotBlank() && it != selected?.packageName }
@@ -575,14 +576,14 @@ private fun HomeContent(
                         Column(Modifier.weight(1f)) {
                             Text(
                                 text = "你正在用 ${fg.label}",
-                                style = MaterialTheme.typography.labelLarge,
+                                style = AppType.labelLarge,
                                 color = colors.onSurface,
                                 maxLines = 1
                             )
                             Text(
                                 text = fg.packageName,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = colors.onSurfaceVariant,
+                                style = AppType.labelSmall,
+                                color = colors.onSurfaceSecondary,
                                 fontFamily = FontFamily.Monospace,
                                 maxLines = 1
                             )
@@ -612,7 +613,7 @@ private fun HomeContent(
                         fontSize = 12.sp,
                         lineHeight = 17.sp
                     )
-                    HorizontalDivider(color = colors.outlineVariant)
+                    HorizontalDivider(color = colors.dividerLine)
                 } else {
                     SettingRow(
                         title = "日志落盘",
@@ -620,21 +621,21 @@ private fun HomeContent(
                         checked = saveToFile,
                         onCheckedChange = onSaveToFileChange
                     )
-                    HorizontalDivider(color = colors.outlineVariant)
+                    HorizontalDivider(color = colors.dividerLine)
                     SettingRow(
                         title = "崩溃行高亮",
                         subtitle = "FATAL、ANR、信号崩溃标红",
                         checked = highlightCrash,
                         onCheckedChange = onHighlightCrashChange
                     )
-                    HorizontalDivider(color = colors.outlineVariant)
+                    HorizontalDivider(color = colors.dividerLine)
                     SettingRow(
                         title = "全量模式",
                         subtitle = "整机镜像，用来区分系统层还是应用层问题",
                         checked = globalMode,
                         onCheckedChange = onGlobalModeChange
                     )
-                    HorizontalDivider(color = colors.outlineVariant)
+                    HorizontalDivider(color = colors.dividerLine)
                 }
                 Row(
                     modifier = Modifier
@@ -646,21 +647,21 @@ private fun HomeContent(
                 ) {
                     Text(
                         "更多设置",
-                        style = MaterialTheme.typography.bodyMedium,
+                        style = AppType.bodyMedium,
                         color = colors.onSurface
                     )
                     Spacer(Modifier.width(8.dp))
                     Text(
                         "日志显示 · 落盘轮转 · 关于",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.onSurfaceVariant,
+                        style = AppType.bodySmall,
+                        color = colors.onSurfaceSecondary,
                         modifier = Modifier.weight(1f),
                         maxLines = 1
                     )
                     Icon(
                         Icons.Rounded.ChevronRight,
                         contentDescription = null,
-                        tint = colors.onSurfaceVariant,
+                        tint = colors.onSurfaceSecondary,
                         modifier = Modifier.size(18.dp)
                     )
                 }
@@ -684,14 +685,14 @@ private fun HomeContent(
                 Column(Modifier.weight(1f)) {
                     Text(
                         "工具箱",
-                        style = MaterialTheme.typography.titleMedium,
+                        style = AppType.titleMedium,
                         color = colors.onSurface
                     )
                     Spacer(Modifier.height(2.dp))
                     Text(
                         "深度诊断（应用档案 / 137 时间轴 / binder 聚类）、取证包",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.onSurfaceVariant,
+                        style = AppType.bodySmall,
+                        color = colors.onSurfaceSecondary,
                         maxLines = 2
                     )
                 }
@@ -699,7 +700,7 @@ private fun HomeContent(
                 Icon(
                     Icons.Rounded.ChevronRight,
                     contentDescription = null,
-                    tint = colors.onSurfaceVariant,
+                    tint = colors.onSurfaceSecondary,
                     modifier = Modifier.size(20.dp)
                 )
             }
@@ -716,7 +717,7 @@ private fun HomeContent(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
                             "上次闪退堆栈",
-                            style = MaterialTheme.typography.titleSmall,
+                            style = AppType.titleSmall,
                             color = colors.onErrorContainer,
                             modifier = Modifier.weight(1f)
                         )
@@ -725,16 +726,16 @@ private fun HomeContent(
                             cm?.setPrimaryClip(ClipData.newPlainText("crash", lastCrash))
                             Toast.makeText(context, "已复制", Toast.LENGTH_SHORT).show()
                         }) {
-                            Text("复制", style = MaterialTheme.typography.labelMedium)
+                            Text("复制", style = AppType.labelMedium)
                         }
                         TextButton(onClick = onClearCrash) {
-                            Text("清除", style = MaterialTheme.typography.labelMedium)
+                            Text("清除", style = AppType.labelMedium)
                         }
                     }
                     Spacer(Modifier.height(6.dp))
                     Text(
                         text = lastCrash,
-                        style = MaterialTheme.typography.labelSmall,
+                        style = AppType.labelSmall,
                         fontFamily = FontFamily.Monospace,
                         color = colors.onErrorContainer,
                         maxLines = 8
@@ -753,13 +754,13 @@ private fun HomeContent(
                 Column(Modifier.padding(16.dp)) {
                     Text(
                         "启动失败",
-                        style = MaterialTheme.typography.titleSmall,
+                        style = AppType.titleSmall,
                         color = colors.onErrorContainer
                     )
                     Spacer(Modifier.height(6.dp))
                     Text(
                         state.message,
-                        style = MaterialTheme.typography.bodySmall,
+                        style = AppType.bodySmall,
                         color = colors.onErrorContainer
                     )
                 }
@@ -768,8 +769,8 @@ private fun HomeContent(
 
         Text(
             text = "Shizuku 重启后要重新激活 · 采集期间通知会常驻",
-            style = MaterialTheme.typography.labelSmall,
-            color = colors.onSurfaceVariant,
+            style = AppType.labelSmall,
+            color = colors.onSurfaceSecondary,
             textAlign = TextAlign.Center,
             modifier = Modifier
                 .fillMaxWidth()
@@ -800,7 +801,7 @@ private fun HomeActionBar(
     onStop: () -> Unit,
     onOpenLogs: () -> Unit,
 ) {
-    val colors = MaterialTheme.colorScheme
+    val colors = MiuixTheme.colorScheme
     val palette = LocalLogPalette.current
 
     Surface(color = colors.background) {
@@ -900,8 +901,8 @@ private fun HomeActionBar(
                     if (selected == null) {
                         Text(
                             "先选一个目标应用",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.onSurfaceVariant,
+                            style = AppType.bodySmall,
+                            color = colors.onSurfaceSecondary,
                             textAlign = TextAlign.Center,
                             modifier = Modifier
                                 .fillMaxWidth()

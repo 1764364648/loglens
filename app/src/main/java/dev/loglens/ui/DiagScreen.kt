@@ -33,7 +33,6 @@ import dev.loglens.ui.mx.ExperimentalMaterial3Api
 import dev.loglens.ui.mx.HorizontalDivider
 import dev.loglens.ui.mx.Icon
 import dev.loglens.ui.mx.IconButton
-import androidx.compose.material3.MaterialTheme
 import dev.loglens.ui.mx.Scaffold
 import dev.loglens.ui.mx.Surface
 import dev.loglens.ui.mx.Text
@@ -41,6 +40,8 @@ import dev.loglens.ui.mx.TextButton
 import dev.loglens.ui.mx.TopAppBar
 import dev.loglens.ui.mx.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import top.yukonga.miuix.kmp.theme.MiuixTheme
+import dev.loglens.ui.theme.AppType
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -232,7 +233,7 @@ fun DiagScreen(
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
-    val colors = MaterialTheme.colorScheme
+    val colors = MiuixTheme.colorScheme
     val palette = LocalLogPalette.current
 
     var bundle by remember { mutableStateOf<DiagBundle?>(null) }
@@ -279,9 +280,9 @@ fun DiagScreen(
             ) {
                 Text(
                     text = body,
-                    style = MaterialTheme.typography.labelSmall,
+                    style = AppType.labelSmall,
                     fontFamily = FontFamily.Monospace,
-                    color = colors.onSurfaceVariant
+                    color = colors.onSurfaceSecondary
                 )
             }
             Spacer(Modifier.height(14.dp))
@@ -302,11 +303,11 @@ fun DiagScreen(
             TopAppBar(
                 title = {
                     Column {
-                        Text("深度诊断", style = MaterialTheme.typography.titleLarge, color = colors.onSurface)
+                        Text("深度诊断", style = AppType.titleLarge, color = colors.onSurface)
                         Text(
                             text = "$label · $pkg",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = colors.onSurfaceVariant,
+                            style = AppType.labelSmall,
+                            color = colors.onSurfaceSecondary,
                             fontFamily = FontFamily.Monospace,
                             maxLines = 1
                         )
@@ -642,15 +643,15 @@ fun DiagScreen(
                                     Spacer(Modifier.width(10.dp))
                                     Text(
                                         d.title,
-                                        style = MaterialTheme.typography.titleSmall,
+                                        style = AppType.titleSmall,
                                         color = colors.onSurface,
                                         modifier = Modifier.weight(1f),
                                         maxLines = 1
                                     )
                                     Text(
                                         "${d.rows.count { !it.isDir }} 文件",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = colors.onSurfaceVariant
+                                        style = AppType.labelSmall,
+                                        color = colors.onSurfaceSecondary
                                     )
                                 }
                                 Spacer(Modifier.height(8.dp))
@@ -674,9 +675,9 @@ fun DiagScreen(
                                     }
                                     Text(
                                         emptyText,
-                                        style = MaterialTheme.typography.labelSmall,
+                                        style = AppType.labelSmall,
                                         fontFamily = FontFamily.Monospace,
-                                        color = colors.onSurfaceVariant
+                                        color = colors.onSurfaceSecondary
                                     )
                                 } else {
                                     d.rows.take(12).forEach { r ->
@@ -704,21 +705,21 @@ fun DiagScreen(
                                         ) {
                                             Text(
                                                 text = if (r.isDir) "[目录] ${r.name}" else r.name,
-                                                style = MaterialTheme.typography.labelMedium,
+                                                style = AppType.labelMedium,
                                                 fontFamily = FontFamily.Monospace,
-                                                color = if (r.isDir) colors.onSurfaceVariant else colors.onSurface,
+                                                color = if (r.isDir) colors.onSurfaceSecondary else colors.onSurface,
                                                 modifier = Modifier.weight(1f),
                                                 maxLines = 1
                                             )
                                             if (r.size >= 0) {
                                                 Text(
                                                     humanSize(r.size),
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = colors.onSurfaceVariant
+                                                    style = AppType.labelSmall,
+                                                    color = colors.onSurfaceSecondary
                                                 )
                                             }
                                         }
-                                        HorizontalDivider(color = colors.outlineVariant)
+                                        HorizontalDivider(color = colors.dividerLine)
                                     }
                                     if (d.rows.size > 12) {
                                         TextButton(onClick = { preview = Triple(d.title, d.raw, "") }) {
@@ -729,7 +730,7 @@ fun DiagScreen(
                                 if (d.base.startsWith("/data/data/") && d.rows.isEmpty() && runAsBlocked(d)) {
                                     Text(
                                         "内部目录需要目标应用 debuggable（run-as 才能进）。",
-                                        style = MaterialTheme.typography.labelSmall,
+                                        style = AppType.labelSmall,
                                         color = palette.warn
                                     )
                                 }
@@ -759,12 +760,12 @@ fun DiagScreen(
                             globalMode = it
                             prefs.globalMode = it
                         }
-                        HorizontalDivider(color = colors.outlineVariant)
+                        HorizontalDivider(color = colors.dividerLine)
                         Spacer(Modifier.height(8.dp))
                         Text(
                             text = "开启后回首页点「开始捕获」即生效：不做 uid/pid 过滤，也不再单独挂 events 流。",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.onSurfaceVariant
+                            style = AppType.bodySmall,
+                            color = colors.onSurfaceSecondary
                         )
                     }
                 }
@@ -783,7 +784,7 @@ fun DiagScreen(
                             Spacer(Modifier.width(10.dp))
                             Text(
                                 "Shizuku 拿不到的两类东西",
-                                style = MaterialTheme.typography.titleSmall,
+                                style = AppType.titleSmall,
                                 color = colors.onSurface
                             )
                         }
@@ -791,8 +792,8 @@ fun DiagScreen(
                         Text(
                             text = "1）server 进程的标准输出。app_process 启动时没重定向 stdout，只有运行期 logcat 能看到它自己打的日志。\n\n" +
                                 "2）需要 root 的内核节点：binder 内核级统计细节、tombstone 全量内容（这里只能读到 crash 缓冲里的头部）。",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.onSurfaceVariant
+                            style = AppType.bodySmall,
+                            color = colors.onSurfaceSecondary
                         )
                         Spacer(Modifier.height(10.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -828,7 +829,7 @@ private fun DiagCard(
     accent: Color,
     actions: @Composable (() -> Unit)? = null
 ) {
-    val colors = MaterialTheme.colorScheme
+    val colors = MiuixTheme.colorScheme
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(16.dp),
@@ -844,7 +845,7 @@ private fun DiagCard(
                 Spacer(Modifier.width(8.dp))
                 Text(
                     title,
-                    style = MaterialTheme.typography.titleSmall,
+                    style = AppType.titleSmall,
                     color = colors.onSurface,
                     modifier = Modifier.weight(1f)
                 )
@@ -853,9 +854,9 @@ private fun DiagCard(
             Spacer(Modifier.height(8.dp))
             Text(
                 text = body,
-                style = MaterialTheme.typography.labelMedium,
+                style = AppType.labelMedium,
                 fontFamily = FontFamily.Monospace,
-                color = colors.onSurfaceVariant,
+                color = colors.onSurfaceSecondary,
                 maxLines = 30
             )
             if (actions != null) {

@@ -27,7 +27,6 @@ import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.LocalContentColor
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Alignment
@@ -82,8 +81,6 @@ private fun Shape.toCornerRadius(): Dp = 16.dp
 @Composable
 private fun ProvideContentColor(color: Color, content: @Composable () -> Unit) {
     CompositionLocalProvider(
-        LocalContentColor provides color,
-        MiuixLocalContentColor provides color,
         content = content
     )
 }

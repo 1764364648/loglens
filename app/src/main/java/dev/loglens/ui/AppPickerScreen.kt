@@ -28,7 +28,6 @@ import dev.loglens.ui.mx.CircularProgressIndicator
 import dev.loglens.ui.mx.ExperimentalMaterial3Api
 import dev.loglens.ui.mx.Icon
 import dev.loglens.ui.mx.IconButton
-import androidx.compose.material3.MaterialTheme
 import dev.loglens.ui.mx.OutlinedTextField
 import dev.loglens.ui.mx.Scaffold
 import dev.loglens.ui.mx.Surface
@@ -36,6 +35,8 @@ import dev.loglens.ui.mx.Text
 import dev.loglens.ui.mx.TopAppBar
 import dev.loglens.ui.mx.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import top.yukonga.miuix.kmp.theme.MiuixTheme
+import dev.loglens.ui.theme.AppType
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -59,7 +60,7 @@ fun AppPickerScreen(
     onSelect: (AppRepository.AppItem) -> Unit
 ) {
     val context = LocalContext.current
-    val colors = MaterialTheme.colorScheme
+    val colors = MiuixTheme.colorScheme
 
     var apps by remember { mutableStateOf<List<AppRepository.AppItem>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
@@ -88,7 +89,7 @@ fun AppPickerScreen(
                 title = {
                     Text(
                         "选择应用",
-                        style = MaterialTheme.typography.titleLarge,
+                        style = AppType.titleLarge,
                         color = colors.onSurface
                     )
                 },
@@ -120,7 +121,7 @@ fun AppPickerScreen(
                 singleLine = true,
                 shape = RoundedCornerShape(14.dp),
                 placeholder = {
-                    Text("搜应用名或包名", style = MaterialTheme.typography.bodyMedium)
+                    Text("搜应用名或包名", style = AppType.bodyMedium)
                 },
                 leadingIcon = {
                     Icon(
@@ -140,7 +141,7 @@ fun AppPickerScreen(
                         }
                     }
                 },
-                textStyle = MaterialTheme.typography.bodyMedium
+                textStyle = AppType.bodyMedium
             )
 
             Text(
@@ -149,8 +150,8 @@ fun AppPickerScreen(
                     query.isBlank() -> "共 ${apps.size} 个应用"
                     else -> "匹配 ${filtered.size} 个，共 ${apps.size} 个"
                 },
-                style = MaterialTheme.typography.labelSmall,
-                color = colors.onSurfaceVariant,
+                style = AppType.labelSmall,
+                color = colors.onSurfaceSecondary,
                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp)
             )
 
@@ -172,14 +173,14 @@ fun AppPickerScreen(
                         Icon(
                             Icons.Rounded.SearchOff,
                             contentDescription = null,
-                            tint = colors.onSurfaceVariant,
+                            tint = colors.onSurfaceSecondary,
                             modifier = Modifier.size(28.dp)
                         )
                         Spacer(Modifier.height(8.dp))
                         Text(
                             "没有匹配的应用",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = colors.onSurfaceVariant
+                            style = AppType.bodyMedium,
+                            color = colors.onSurfaceSecondary
                         )
                     }
                 }
@@ -212,7 +213,7 @@ private fun AppRow(
     selected: Boolean,
     onClick: () -> Unit
 ) {
-    val colors = MaterialTheme.colorScheme
+    val colors = MiuixTheme.colorScheme
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -231,7 +232,7 @@ private fun AppRow(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     app.label,
-                    style = MaterialTheme.typography.titleMedium,
+                    style = AppType.titleMedium,
                     color = colors.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -242,11 +243,11 @@ private fun AppRow(
                     Surface(
                         shape = CircleShape,
                         color = colors.surfaceVariant,
-                        contentColor = colors.onSurfaceVariant
+                        contentColor = colors.onSurfaceSecondary
                     ) {
                         Text(
                             "系统",
-                            style = MaterialTheme.typography.labelSmall,
+                            style = AppType.labelSmall,
                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
                         )
                     }
@@ -255,9 +256,9 @@ private fun AppRow(
             Spacer(Modifier.height(2.dp))
             Text(
                 "${app.packageName} · uid ${app.uid}",
-                style = MaterialTheme.typography.labelSmall,
+                style = AppType.labelSmall,
                 fontFamily = FontFamily.Monospace,
-                color = colors.onSurfaceVariant,
+                color = colors.onSurfaceSecondary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )

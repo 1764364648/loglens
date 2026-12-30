@@ -23,9 +23,10 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import dev.loglens.ui.mx.AlertDialog
-import androidx.compose.material3.MaterialTheme
 import dev.loglens.ui.mx.TextButton
 import androidx.compose.runtime.Composable
+import top.yukonga.miuix.kmp.theme.MiuixTheme
+import dev.loglens.ui.theme.AppType
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -77,7 +78,7 @@ fun SettingsScreen(
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
-    val colors = MaterialTheme.colorScheme
+    val colors = MiuixTheme.colorScheme
     val palette = LocalLogPalette.current
 
     var includeEvents by remember { mutableStateOf(prefs.includeEvents) }
@@ -128,7 +129,7 @@ fun SettingsScreen(
                 title = {
                     Text(
                         "设置",
-                        style = MaterialTheme.typography.titleLarge,
+                        style = AppType.titleLarge,
                         color = colors.onSurface
                     )
                 },
@@ -171,7 +172,7 @@ fun SettingsScreen(
                         includeEvents = it
                         prefs.includeEvents = it
                     }
-                    HorizontalDivider(color = colors.outlineVariant)
+                    HorizontalDivider(color = colors.dividerLine)
                     SettingRow(
                         title = "全量模式（不按应用过滤）",
                         subtitle = "main + system + crash + events 整机镜像，量大，别久开",
@@ -180,7 +181,7 @@ fun SettingsScreen(
                         globalMode = it
                         prefs.globalMode = it
                     }
-                    HorizontalDivider(color = colors.outlineVariant)
+                    HorizontalDivider(color = colors.dividerLine)
                     SettingRow(
                         title = "崩溃行高亮",
                         subtitle = "FATAL、ANR、信号崩溃标红",
@@ -189,7 +190,7 @@ fun SettingsScreen(
                         highlightCrash = it
                         prefs.highlightCrash = it
                     }
-                    HorizontalDivider(color = colors.outlineVariant)
+                    HorizontalDivider(color = colors.dividerLine)
                     SettingRow(
                         title = "崩溃前预录（不落盘）",
                         subtitle = "内存里滚动保留最近若干行，崩溃时把上文存成快照",
@@ -249,7 +250,7 @@ fun SettingsScreen(
                         compactRows = it
                         prefs.compactRows = it
                     }
-                    HorizontalDivider(color = colors.outlineVariant)
+                    HorizontalDivider(color = colors.dividerLine)
                     SettingRow(
                         title = "显示时间",
                         subtitle = "每行带时间戳",
@@ -258,7 +259,7 @@ fun SettingsScreen(
                         showTime = it
                         prefs.showTime = it
                     }
-                    HorizontalDivider(color = colors.outlineVariant)
+                    HorizontalDivider(color = colors.dividerLine)
                     SettingRow(
                         title = "显示 PID / TID",
                         subtitle = "排查多进程、多线程问题时有用",
@@ -267,7 +268,7 @@ fun SettingsScreen(
                         showPid = it
                         prefs.showPid = it
                     }
-                    HorizontalDivider(color = colors.outlineVariant)
+                    HorizontalDivider(color = colors.dividerLine)
                     SettingRow(
                         title = "折叠连续堆栈",
                         subtitle = "调用栈行收成一行摘要，点一下再展开",
@@ -276,7 +277,7 @@ fun SettingsScreen(
                         collapseStacks = it
                         prefs.collapseStacks = it
                     }
-                    HorizontalDivider(color = colors.outlineVariant)
+                    HorizontalDivider(color = colors.dividerLine)
                     SettingRow(
                         title = "显示小地图",
                         subtitle = "列表右侧的密度条，快速跳到崩溃区",
@@ -285,7 +286,7 @@ fun SettingsScreen(
                         showMinimap = it
                         prefs.showMinimap = it
                     }
-                    HorizontalDivider(color = colors.outlineVariant)
+                    HorizontalDivider(color = colors.dividerLine)
                     SettingRow(
                         title = "采集时屏幕常亮",
                         subtitle = "盯日志时不会被锁屏打断",
@@ -294,7 +295,7 @@ fun SettingsScreen(
                         keepScreenOn = it
                         prefs.keepScreenOn = it
                     }
-                    HorizontalDivider(color = colors.outlineVariant)
+                    HorizontalDivider(color = colors.dividerLine)
                     StepperRow(
                         title = "字号",
                         subtitle = "9 – 20，等宽显示",
@@ -312,7 +313,7 @@ fun SettingsScreen(
                             }
                         }
                     )
-                    HorizontalDivider(color = colors.outlineVariant)
+                    HorizontalDivider(color = colors.dividerLine)
                     StepperRow(
                         title = "最大行数",
                         subtitle = "超出后丢最旧的",
@@ -351,7 +352,7 @@ fun SettingsScreen(
                         saveToFile = it
                         prefs.saveToFile = it
                     }
-                    HorizontalDivider(color = colors.outlineVariant)
+                    HorizontalDivider(color = colors.dividerLine)
                     SettingRow(
                         title = "熄屏 / 后台只落盘",
                         subtitle = "不往列表里塞，内存和界面都不动；日志照样写进文件，回来在历史文件里看",
@@ -361,7 +362,7 @@ fun SettingsScreen(
                         prefs.powerSaveQuiet = it
                         UiPresence.enabled = it
                     }
-                    HorizontalDivider(color = colors.outlineVariant)
+                    HorizontalDivider(color = colors.dividerLine)
                     SettingRow(
                         title = "崩溃通知",
                         subtitle = "抓到 FATAL / ANR 时推一条通知，不用守着屏幕",
@@ -370,7 +371,7 @@ fun SettingsScreen(
                         crashNotify = it
                         prefs.crashNotify = it
                     }
-                    HorizontalDivider(color = colors.outlineVariant)
+                    HorizontalDivider(color = colors.dividerLine)
                     StepperRow(
                         title = "单文件上限",
                         subtitle = "写满就切下一个文件",
@@ -388,7 +389,7 @@ fun SettingsScreen(
                             }
                         }
                     )
-                    HorizontalDivider(color = colors.outlineVariant)
+                    HorizontalDivider(color = colors.dividerLine)
                     StepperRow(
                         title = "保留份数",
                         subtitle = "超出份数自动删最旧",
@@ -438,7 +439,7 @@ fun SettingsScreen(
                         ) {
                             Text(
                                 "API Key 与模型",
-                                style = MaterialTheme.typography.bodySmall,
+                                style = AppType.bodySmall,
                                 color = colors.onSurface
                             )
                             Spacer(Modifier.height(2.dp))
@@ -448,23 +449,23 @@ fun SettingsScreen(
                                     aiOn -> "已启用 · $aiModel @ $aiHost"
                                     else -> "填好了 $aiModel，开关还没开"
                                 },
-                                style = MaterialTheme.typography.labelSmall,
-                                color = colors.onSurfaceVariant,
+                                style = AppType.labelSmall,
+                                color = colors.onSurfaceSecondary,
                                 lineHeight = 17.sp
                             )
                         }
                         Text(
                             "去设置",
-                            style = MaterialTheme.typography.labelSmall,
+                            style = AppType.labelSmall,
                             color = colors.primary
                         )
                     }
-                    HorizontalDivider(color = colors.outlineVariant)
+                    HorizontalDivider(color = colors.dividerLine)
                     Text(
                         "Key 用 Android Keystore 加密后只存在本机；请求直接发到你填的端点，费用算你自己账号。" +
                             "不开的时候不联网。",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = colors.onSurfaceVariant,
+                        style = AppType.labelSmall,
+                        color = colors.onSurfaceSecondary,
                         lineHeight = 17.sp
                     )
                 }
@@ -512,7 +513,7 @@ fun SettingsScreen(
                             ShellRunner.Backend.SHIZUKU -> "Shizuku"
                             ShellRunner.Backend.NONE -> "未授权"
                         },
-                        style = MaterialTheme.typography.bodyMedium
+                        style = AppType.bodyMedium
                     )
                     Spacer(Modifier.height(4.dp))
                     Text(
@@ -535,8 +536,8 @@ fun SettingsScreen(
                             ShellRunner.Backend.NONE ->
                                 "还没有可用通道。先在首页把 Shizuku 启动并授权，这一页会自动把 READ_LOGS 授到本包，不用你点。"
                         },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.onSurfaceVariant
+                        style = AppType.bodySmall,
+                        color = colors.onSurfaceSecondary
                     )
                     if (backend == ShellRunner.Backend.SHIZUKU || backend == ShellRunner.Backend.NONE ||
                         backend == ShellRunner.Backend.SELF_GRANT
@@ -587,17 +588,17 @@ fun SettingsScreen(
                         if (hint.isNotBlank()) {
                             Text(
                                 text = hint,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = colors.onSurfaceVariant
+                                style = AppType.labelSmall,
+                                color = colors.onSurfaceSecondary
                             )
                         }
                     }
                     lastGrant?.let {
                         Spacer(Modifier.height(2.dp))
-                        Text(it, style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
+                        Text(it, style = AppType.labelSmall, color = colors.onSurfaceSecondary)
                     }
 
-                    HorizontalDivider(color = colors.outlineVariant)
+                    HorizontalDivider(color = colors.dividerLine)
                     Spacer(Modifier.height(8.dp))
 
                     // 这块只对「你自己构建的 release 包」有用，抓别人的 App 完全用不上，
@@ -610,17 +611,17 @@ fun SettingsScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(Modifier.weight(1f)) {
-                            Text("崩溃符号化", style = MaterialTheme.typography.bodyMedium)
+                            Text("崩溃符号化", style = AppType.bodyMedium)
                             Text(
                                 text = remember(symTick) { Symbolizer.status(context) },
-                                style = MaterialTheme.typography.labelSmall,
-                                color = colors.onSurfaceVariant
+                                style = AppType.labelSmall,
+                                color = colors.onSurfaceSecondary
                             )
                         }
                         Text(
                             text = if (symOpen) "收起" else "展开",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = colors.onSurfaceVariant
+                            style = AppType.labelMedium,
+                            color = colors.onSurfaceSecondary
                         )
                     }
                     if (symOpen) {
@@ -629,8 +630,8 @@ fun SettingsScreen(
                         text = "只对你自己构建的 release 包有用。导入构建出的 mapping.txt，混淆堆栈会还原成" +
                             "真实类名/行号；导入未剥离的 .so 或 native-debug-symbols.zip，native 帧能补上函数名。" +
                             "抓别人的 App 时用不上：那些包没有对照表，堆栈本来是什么就是什么。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.onSurfaceVariant
+                        style = AppType.bodySmall,
+                        color = colors.onSurfaceSecondary
                     )
 
                     val pickMapping = rememberLauncherForActivityResult(
@@ -698,7 +699,7 @@ fun SettingsScreen(
                     SectionHeader("关于")
                     AboutRow("版本", versionName)
                     AboutRow("包名", context.packageName, mono = true)
-                    HorizontalDivider(color = colors.outlineVariant)
+                    HorizontalDivider(color = colors.dividerLine)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -707,21 +708,21 @@ fun SettingsScreen(
                     ) {
                         Text(
                             "隐私说明",
-                            style = MaterialTheme.typography.bodySmall,
+                            style = AppType.bodySmall,
                             color = colors.onSurface,
                             modifier = Modifier.weight(1f)
                         )
                         Text(
                             "读了什么、有没有联网 · 查看",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = colors.onSurfaceVariant
+                            style = AppType.labelSmall,
+                            color = colors.onSurfaceSecondary
                         )
                     }
                     Text(
                         "日志读取先借 Shizuku 的 shell 身份（uid 2000），启动时会自动把 READ_LOGS 授到本包；" +
                             "授过之后 Shizuku 被系统杀掉也不用再回来点一次。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.onSurfaceVariant,
+                        style = AppType.bodySmall,
+                        color = colors.onSurfaceSecondary,
                         lineHeight = 18.sp
                     )
                 }
@@ -744,8 +745,8 @@ fun SettingsScreen(
 
             Text(
                 text = "改动立即写入。采集进行中改的项，要停止后重新开始才会带上。",
-                style = MaterialTheme.typography.labelSmall,
-                color = colors.onSurfaceVariant,
+                style = AppType.labelSmall,
+                color = colors.onSurfaceSecondary,
                 textAlign = TextAlign.Center,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -757,20 +758,20 @@ fun SettingsScreen(
 
 @Composable
 private fun AboutRow(label: String, value: String, mono: Boolean = false) {
-    val colors = MaterialTheme.colorScheme
+    val colors = MiuixTheme.colorScheme
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
             label,
-            style = MaterialTheme.typography.bodySmall,
-            color = colors.onSurfaceVariant
+            style = AppType.bodySmall,
+            color = colors.onSurfaceSecondary
         )
         Spacer(Modifier.width(12.dp))
         Text(
             value,
-            style = MaterialTheme.typography.bodySmall,
+            style = AppType.bodySmall,
             color = colors.onSurface,
             fontFamily = if (mono) FontFamily.Monospace else null,
             modifier = Modifier.weight(1f),
@@ -788,7 +789,7 @@ private fun StepperRow(
     onMinus: () -> Unit,
     onPlus: () -> Unit
 ) {
-    val colors = MaterialTheme.colorScheme
+    val colors = MiuixTheme.colorScheme
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -802,20 +803,20 @@ private fun StepperRow(
         ) {
             Text(
                 title,
-                style = MaterialTheme.typography.bodyMedium,
+                style = AppType.bodyMedium,
                 color = colors.onSurface
             )
             Spacer(Modifier.height(2.dp))
             Text(
                 subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.onSurfaceVariant
+                style = AppType.bodySmall,
+                color = colors.onSurfaceSecondary
             )
         }
         StepButton("−", onMinus)
         Text(
             value,
-            style = MaterialTheme.typography.bodyMedium,
+            style = AppType.bodyMedium,
             color = colors.onSurface,
             modifier = Modifier.widthIn(min = 62.dp),
             textAlign = TextAlign.Center
@@ -826,7 +827,7 @@ private fun StepperRow(
 
 @Composable
 private fun StepButton(label: String, onClick: () -> Unit) {
-    val colors = MaterialTheme.colorScheme
+    val colors = MiuixTheme.colorScheme
     Box(
         modifier = Modifier
             .width(46.dp)
@@ -837,7 +838,7 @@ private fun StepButton(label: String, onClick: () -> Unit) {
     ) {
         Text(
             label,
-            style = MaterialTheme.typography.titleMedium,
+            style = AppType.titleMedium,
             color = colors.primary
         )
     }
@@ -849,11 +850,11 @@ private fun StepButton(label: String, onClick: () -> Unit) {
  */
 @Composable
 private fun PrivacyDialog(onDismiss: () -> Unit) {
-    val colors = MaterialTheme.colorScheme
+    val colors = MiuixTheme.colorScheme
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = colors.surfaceVariant,
-        title = { Text("隐私说明", style = MaterialTheme.typography.titleSmall) },
+        title = { Text("隐私说明", style = AppType.titleSmall) },
         text = {
             Column(
                 modifier = Modifier
@@ -864,12 +865,12 @@ private fun PrivacyDialog(onDismiss: () -> Unit) {
                 Text(
                     "LogLens 没有统计 SDK，不自动上传任何数据，日志默认只留在你这台手机上。" +
                         "唯一的联网动作是：你自己在设置里配好 AI 端点后，主动点「发送」的那一次。",
-                    style = MaterialTheme.typography.bodySmall,
+                    style = AppType.bodySmall,
                     color = colors.onSurface,
                     lineHeight = 19.sp
                 )
 
-                Text("读取了什么", style = MaterialTheme.typography.labelMedium, color = colors.onSurface)
+                Text("读取了什么", style = AppType.labelMedium, color = colors.onSurface)
                 PrivacyLine(
                     "应用列表（QUERY_ALL_PACKAGES）",
                     "只用来让你挑要抓日志的目标应用、把网络连接归到对应应用。只在内存里使用，不保存、不上传。"
@@ -895,26 +896,26 @@ private fun PrivacyDialog(onDismiss: () -> Unit) {
                     "只在你填好 AI 端点、并在日志页主动点「发送」时使用。发出去的是预览里那几段片段，Key 加密存在本机，不经任何中转服务器。"
                 )
 
-                Text("不读取什么", style = MaterialTheme.typography.labelMedium, color = colors.onSurface)
+                Text("不读取什么", style = AppType.labelMedium, color = colors.onSurface)
                 Text(
                     "通讯录、短信、通话记录、相册、位置、账号信息一律不碰；也不采集设备标识符（IMEI / ANDROID ID / 序列号）。没有埋点，没有广告，没有崩溃上报。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.onSurfaceVariant,
+                    style = AppType.bodySmall,
+                    color = colors.onSurfaceSecondary,
                     lineHeight = 19.sp
                 )
 
-                Text("导出与删除", style = MaterialTheme.typography.labelMedium, color = colors.onSurface)
+                Text("导出与删除", style = AppType.labelMedium, color = colors.onSurface)
                 Text(
                     "导出、存图、复制到 Download 全部由你手动触发，文件只落在本机。卸载 App 会删除应用私有目录里的全部落盘日志；Android/data 下的残留可以在系统文件管理里手动删。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.onSurfaceVariant,
+                    style = AppType.bodySmall,
+                    color = colors.onSurfaceSecondary,
                     lineHeight = 19.sp
                 )
             }
         },
         confirmButton = {
             TextButton(onClick = onDismiss) {
-                Text("知道了", style = MaterialTheme.typography.labelMedium)
+                Text("知道了", style = AppType.labelMedium)
             }
         }
     )
@@ -922,17 +923,17 @@ private fun PrivacyDialog(onDismiss: () -> Unit) {
 
 @Composable
 private fun PrivacyLine(title: String, body: String) {
-    val colors = MaterialTheme.colorScheme
+    val colors = MiuixTheme.colorScheme
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Text(
             "· $title",
-            style = MaterialTheme.typography.bodySmall,
+            style = AppType.bodySmall,
             color = colors.onSurface
         )
         Text(
             body,
-            style = MaterialTheme.typography.labelSmall,
-            color = colors.onSurfaceVariant,
+            style = AppType.labelSmall,
+            color = colors.onSurfaceSecondary,
             lineHeight = 17.sp
         )
     }

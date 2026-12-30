@@ -58,8 +58,9 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.VerticalAlignBottom
 import dev.loglens.ui.mx.AlertDialog
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import top.yukonga.miuix.kmp.theme.MiuixTheme
+import dev.loglens.ui.theme.AppType
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -153,7 +154,7 @@ internal fun LogToolsArea(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val colors = MaterialTheme.colorScheme
+    val colors = MiuixTheme.colorScheme
     val palette = LocalLogPalette.current
     val showCounts = prefs.showLevelCounts
 
@@ -404,25 +405,25 @@ internal fun ExportDialog(
     onExport: () -> Unit,
     onShare: () -> Unit
 ) {
-    val colors = MaterialTheme.colorScheme
+    val colors = MiuixTheme.colorScheme
 
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = colors.surfaceVariant,
         title = {
-            Text("导出日志", style = MaterialTheme.typography.titleSmall)
+            Text("导出日志", style = AppType.titleSmall)
         },
         text = {
             Column {
                 Text(
                     "选一种格式，txt 最通用，csv 能直接进表格，json 方便脚本处理，zip 附带设备信息与崩溃摘要。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.onSurfaceVariant
+                    style = AppType.bodySmall,
+                    color = colors.onSurfaceSecondary
                 )
                 Text(
                     "导出范围跟当前视图一致：有筛选就只导筛出来的那些。",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = colors.onSurfaceVariant
+                    style = AppType.labelSmall,
+                    color = colors.onSurfaceSecondary
                 )
                 Spacer(Modifier.height(10.dp))
                 Row(
@@ -436,17 +437,17 @@ internal fun ExportDialog(
                             selected = f == format,
                             onClick = { onFormat(f) },
                             label = {
-                                Text(f.label, style = MaterialTheme.typography.labelMedium)
+                                Text(f.label, style = AppType.labelMedium)
                             },
                             colors = FilterChipDefaults.filterChipColors(
-                                labelColor = colors.onSurfaceVariant,
+                                labelColor = colors.onSurfaceSecondary,
                                 selectedContainerColor = colors.primary.copy(alpha = 0.16f),
                                 selectedLabelColor = colors.primary
                             ),
                             border = FilterChipDefaults.filterChipBorder(
                                 enabled = true,
                                 selected = f == format,
-                                borderColor = colors.outlineVariant,
+                                borderColor = colors.dividerLine,
                                 selectedBorderColor = colors.primary.copy(alpha = 0.5f)
                             )
                         )
@@ -455,8 +456,8 @@ internal fun ExportDialog(
                 Spacer(Modifier.height(8.dp))
                 Text(
                     format.note,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = colors.onSurfaceVariant
+                    style = AppType.labelSmall,
+                    color = colors.onSurfaceSecondary
                 )
             }
         },
@@ -465,7 +466,7 @@ internal fun ExportDialog(
                 onClick = onExport,
                 colors = ButtonDefaults.textButtonColors(contentColor = colors.primary)
             ) {
-                Text("导出到文件", style = MaterialTheme.typography.labelLarge)
+                Text("导出到文件", style = AppType.labelLarge)
             }
         },
         dismissButton = {
@@ -474,13 +475,13 @@ internal fun ExportDialog(
                     onClick = onShare,
                     colors = ButtonDefaults.textButtonColors(contentColor = colors.secondary)
                 ) {
-                    Text("直接分享", style = MaterialTheme.typography.labelLarge)
+                    Text("直接分享", style = AppType.labelLarge)
                 }
                 TextButton(
                     onClick = onDismiss,
-                    colors = ButtonDefaults.textButtonColors(contentColor = colors.onSurfaceVariant)
+                    colors = ButtonDefaults.textButtonColors(contentColor = colors.onSurfaceSecondary)
                 ) {
-                    Text("取消", style = MaterialTheme.typography.labelLarge)
+                    Text("取消", style = AppType.labelLarge)
                 }
             }
         }

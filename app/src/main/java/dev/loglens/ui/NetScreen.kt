@@ -21,8 +21,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import top.yukonga.miuix.kmp.theme.MiuixTheme
+import dev.loglens.ui.theme.AppType
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -176,7 +177,7 @@ fun NetScreen(
     // 语言取自 Compose 的配置快照（LocalConfiguration）而不是 Locale.getDefault()：
     // 后者在 Composable 里读是「不可观测」的，切换语言不会触发重组（lint NonObservableLocale）。
     val locale = LocalConfiguration.current.locales[0]
-    val colors = MaterialTheme.colorScheme
+    val colors = MiuixTheme.colorScheme
     val palette = LocalLogPalette.current
 
     var global by remember { mutableStateOf(selected == null) }
@@ -305,14 +306,14 @@ fun NetScreen(
             TopAppBar(
                 title = {
                     Column {
-                        Text("网络快照", style = MaterialTheme.typography.titleLarge, color = colors.onSurface)
+                        Text("网络快照", style = AppType.titleLarge, color = colors.onSurface)
                         Text(
                             text = buildString {
                                 append(if (global) "整机连接表 · 按应用归堆" else "只看 " + (selected?.label ?: "目标应用"))
                                 if (recording) append(" · 录制中")
                             },
-                            style = MaterialTheme.typography.labelSmall,
-                            color = colors.onSurfaceVariant,
+                            style = AppType.labelSmall,
+                            color = colors.onSurfaceSecondary,
                             maxLines = 1
                         )
                     }
@@ -378,8 +379,8 @@ fun NetScreen(
                     } else {
                         "未采样"
                     },
-                    style = MaterialTheme.typography.labelSmall,
-                    color = colors.onSurfaceVariant
+                    style = AppType.labelSmall,
+                    color = colors.onSurfaceSecondary
                 )
             }
 
@@ -450,8 +451,8 @@ fun NetScreen(
                             append(" 条 SYN_SENT 卡住超过 3 秒")
                         }
                     },
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (stuck > 0) palette.error else colors.onSurfaceVariant,
+                    style = AppType.labelSmall,
+                    color = if (stuck > 0) palette.error else colors.onSurfaceSecondary,
                     maxLines = 2,
                     lineHeight = 16.sp
                 )
@@ -466,7 +467,7 @@ fun NetScreen(
                 ) {
                     Text(
                         text = msg,
-                        style = MaterialTheme.typography.bodySmall,
+                        style = AppType.bodySmall,
                         color = palette.error,
                         modifier = Modifier.padding(14.dp)
                     )
@@ -525,8 +526,8 @@ fun NetScreen(
                             text = "数据来自内核的 /proc/net/{tcp,tcp6,udp,udp6}，端口和 uid 都是原文。" +
                                 "它能证明「谁在连哪、通没通、活了多久」，看不到请求正文——TLS/QUIC 加密之后，" +
                                 "正文不在任何日志里。SYN_SENT 超过 3 秒按握手失败处理。",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = colors.onSurfaceVariant,
+                            style = AppType.labelSmall,
+                            color = colors.onSurfaceSecondary,
                             lineHeight = 16.sp,
                             modifier = Modifier.padding(top = 14.dp, bottom = 24.dp)
                         )
@@ -540,9 +541,9 @@ fun NetScreen(
 @Composable
 private fun StatCell(label: String, value: String, color: Color, modifier: Modifier = Modifier) {
     Column(modifier = modifier, horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(value, style = MaterialTheme.typography.titleMedium, color = color)
+        Text(value, style = AppType.titleMedium, color = color)
         Spacer(Modifier.height(2.dp))
-        Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(label, style = AppType.labelSmall, color = MiuixTheme.colorScheme.onSurfaceSecondary)
     }
 }
 
@@ -556,8 +557,8 @@ private fun EmptyHint(text: String) {
     ) {
         Text(
             text = text,
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = AppType.bodySmall,
+            color = MiuixTheme.colorScheme.onSurfaceSecondary,
             lineHeight = 18.sp
         )
     }
@@ -570,7 +571,7 @@ private fun GroupHeader(
     count: Int,
     dead: Int
 ) {
-    val colors = MaterialTheme.colorScheme
+    val colors = MiuixTheme.colorScheme
     val context = LocalContext.current
     // 标签可能来自 shell 侧的 pm 表，也可能是空的；再用本机 PackageManager 兜一次底
     val resolved = remember(uid, pkgs, label) {
@@ -617,11 +618,11 @@ private fun GroupHeader(
                     pushStyle(SpanStyle(color = colors.onSurface, fontWeight = FontWeight.Medium))
                     append(resolved.second)
                     pop()
-                    pushStyle(SpanStyle(color = colors.onSurfaceVariant))
+                    pushStyle(SpanStyle(color = colors.onSurfaceSecondary))
                     append(meta)
                     pop()
                 },
-                style = MaterialTheme.typography.bodySmall,
+                style = AppType.bodySmall,
                 maxLines = 2,
                 lineHeight = 19.sp
             )
@@ -629,8 +630,8 @@ private fun GroupHeader(
                 Text(
                     text = "共用同一 uid：" + resolved.first.take(3).joinToString("、") +
                         if (resolved.first.size > 3) " 等 " + resolved.first.size + " 个" else "",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = colors.onSurfaceVariant,
+                    style = AppType.labelSmall,
+                    color = colors.onSurfaceSecondary,
                     maxLines = 2,
                     lineHeight = 15.sp
                 )
@@ -641,11 +642,11 @@ private fun GroupHeader(
 
 @Composable
 private fun ConnRow(t: Track, now: Long, palette: LogPalette) {
-    val colors = MaterialTheme.colorScheme
+    val colors = MiuixTheme.colorScheme
     val c = t.conn
     val stuck = t.live && c.state == "SYN_SENT" && now - t.firstSeen >= STUCK_HANDSHAKE_MS
     val tint = when {
-        !t.live -> colors.onSurfaceVariant
+        !t.live -> colors.onSurfaceSecondary
         stuck -> palette.error
         else -> stateColor(c.state, palette)
     }
@@ -667,7 +668,7 @@ private fun ConnRow(t: Track, now: Long, palette: LogPalette) {
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = if (c.isListen || peerless) c.local else c.remote,
-                style = MaterialTheme.typography.bodyMedium,
+                style = AppType.bodyMedium,
                 fontFamily = FontFamily.Monospace,
                 color = colors.onSurface.copy(alpha = dim),
                 maxLines = 1
@@ -678,9 +679,9 @@ private fun ConnRow(t: Track, now: Long, palette: LogPalette) {
                     peerless -> c.proto + " · 本地端口 " + portOf(c.local) + " · 无对端"
                     else -> c.proto + " · 本地端口 " + portOf(c.local)
                 },
-                style = MaterialTheme.typography.labelSmall,
+                style = AppType.labelSmall,
                 fontFamily = FontFamily.Monospace,
-                color = colors.onSurfaceVariant.copy(alpha = dim),
+                color = colors.onSurfaceSecondary.copy(alpha = dim),
                 maxLines = 1
             )
             if (stuck || !t.live || t.samples > 1) {
@@ -693,15 +694,15 @@ private fun ConnRow(t: Track, now: Long, palette: LogPalette) {
                             else -> append("存活 ").append(fmtSpan(now - t.firstSeen))
                         }
                     },
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (stuck) palette.error.copy(alpha = 0.9f) else colors.onSurfaceVariant.copy(alpha = dim),
+                    style = AppType.labelSmall,
+                    color = if (stuck) palette.error.copy(alpha = 0.9f) else colors.onSurfaceSecondary.copy(alpha = dim),
                     maxLines = 1
                 )
             }
         }
         Spacer(Modifier.width(8.dp))
         when {
-            !t.live -> StatusChip("已断开", colors.onSurfaceVariant)
+            !t.live -> StatusChip("已断开", colors.onSurfaceSecondary)
             stuck -> StatusChip("握手卡住", palette.error)
             else -> StatusChip(c.state, stateColor(c.state, palette))
         }

@@ -58,8 +58,9 @@ import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.VerticalAlignBottom
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import top.yukonga.miuix.kmp.theme.MiuixTheme
+import dev.loglens.ui.theme.AppType
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -146,7 +147,7 @@ internal fun ColumnScope.LogListArea(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val colors = MaterialTheme.colorScheme
+    val colors = MiuixTheme.colorScheme
     val palette = LocalLogPalette.current
 
     val highlightCrash = prefs.highlightCrash
@@ -284,7 +285,7 @@ internal fun ChannelBlockedCard(
     onOpenDialer: () -> Unit,
     onRaiseLevel: () -> Unit
 ) {
-    val colors = MaterialTheme.colorScheme
+    val colors = MiuixTheme.colorScheme
     val palette = LocalLogPalette.current
 
     Card(
@@ -299,25 +300,25 @@ internal fun ChannelBlockedCard(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     "日志通道被系统限制",
-                    style = MaterialTheme.typography.titleSmall,
+                    style = AppType.titleSmall,
                     color = palette.warn,
                     modifier = Modifier.weight(1f)
                 )
                 TextButton(
                     onClick = onDismiss,
                     colors = ButtonDefaults.textButtonColors(
-                        contentColor = colors.onSurfaceVariant
+                        contentColor = colors.onSurfaceSecondary
                     )
                 ) {
-                    Text("收起", style = MaterialTheme.typography.labelMedium)
+                    Text("收起", style = AppType.labelMedium)
                 }
             }
             Text(
                 "荣耀和华为 ROM 默认关掉「AP 日志」，这时候 logcat 只会吐极少量的系统日志。" +
                     "拨号输 ${DeviceLogGuard.ENGINEER_CODE}，进后台设置，找到 LOG 设置或 AP LOG 设置，" +
                     "把 AP 日志打开。开完这个 App 会自己接上，不用重启。",
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.onSurfaceVariant
+                style = AppType.bodySmall,
+                color = colors.onSurfaceSecondary
             )
             Spacer(Modifier.height(4.dp))
             Row {
@@ -325,13 +326,13 @@ internal fun ChannelBlockedCard(
                     onClick = onOpenDialer,
                     colors = ButtonDefaults.textButtonColors(contentColor = colors.primary)
                 ) {
-                    Text("打开拨号盘", style = MaterialTheme.typography.labelMedium)
+                    Text("打开拨号盘", style = AppType.labelMedium)
                 }
                 TextButton(
                     onClick = onRaiseLevel,
                     colors = ButtonDefaults.textButtonColors(contentColor = colors.secondary)
                 ) {
-                    Text("提升日志等级", style = MaterialTheme.typography.labelMedium)
+                    Text("提升日志等级", style = AppType.labelMedium)
                 }
             }
         }
@@ -348,7 +349,7 @@ internal fun EmptyLogs(
     crashTotal: Int = 0,
     onOpenArchive: (() -> Unit)? = null
 ) {
-    val colors = MaterialTheme.colorScheme
+    val colors = MiuixTheme.colorScheme
     val palette = LocalLogPalette.current
 
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -359,7 +360,7 @@ internal fun EmptyLogs(
             Icon(
                 Icons.Rounded.Terminal,
                 contentDescription = null,
-                tint = if (blocked) palette.warn else colors.onSurfaceVariant,
+                tint = if (blocked) palette.warn else colors.onSurfaceSecondary,
                 modifier = Modifier.size(28.dp)
             )
             Spacer(Modifier.height(10.dp))
@@ -373,14 +374,14 @@ internal fun EmptyLogs(
                     !hasAny -> "还没等到日志，去目标应用里点一下就有"
                     else -> "当前筛选条件下没有匹配的日志"
                 },
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.onSurfaceVariant,
+                style = AppType.bodySmall,
+                color = colors.onSurfaceSecondary,
                 textAlign = TextAlign.Center
             )
             if (crashOnly && crashTotal > 0 && onOpenArchive != null) {
                 Spacer(Modifier.height(6.dp))
                 TextButton(onClick = onOpenArchive) {
-                    Text("打开崩溃存档", style = MaterialTheme.typography.labelLarge, color = palette.info)
+                    Text("打开崩溃存档", style = AppType.labelLarge, color = palette.info)
                 }
             }
         }
@@ -400,12 +401,12 @@ internal fun LogActionBar(
     onShare: () -> Unit,
     onFollowToggle: () -> Unit
 ) {
-    val colors = MaterialTheme.colorScheme
+    val colors = MiuixTheme.colorScheme
     val palette = LocalLogPalette.current
 
     BottomAppBar(
         containerColor = colors.surfaceVariant,
-        contentColor = colors.onSurfaceVariant
+        contentColor = colors.onSurfaceSecondary
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -428,7 +429,7 @@ internal fun LogActionBar(
                 icon = Icons.Rounded.AutoAwesome,
                 // 常驻入口：以前只有点「多选」才冒出 AI，浏览态下等于没这个功能
                 label = "AI",
-                tint = if (aiReady) colors.primary else colors.onSurfaceVariant,
+                tint = if (aiReady) colors.primary else colors.onSurfaceSecondary,
                 onClick = onAi
             )
             BarAction(
@@ -446,7 +447,7 @@ internal fun LogActionBar(
             BarAction(
                 icon = Icons.Rounded.VerticalAlignBottom,
                 label = if (autoScroll) "跟随中" else "已脱离",
-                tint = if (autoScroll) palette.info else colors.onSurfaceVariant,
+                tint = if (autoScroll) palette.info else colors.onSurfaceSecondary,
                 onClick = onFollowToggle
             )
         }
@@ -460,7 +461,7 @@ internal fun BarAction(
     tint: Color,
     onClick: () -> Unit
 ) {
-    val colors = MaterialTheme.colorScheme
+    val colors = MiuixTheme.colorScheme
     Column(
         modifier = Modifier
             .clip(RoundedCornerShape(10.dp))
@@ -473,8 +474,8 @@ internal fun BarAction(
         Spacer(Modifier.height(2.dp))
         Text(
             label,
-            style = MaterialTheme.typography.labelSmall,
-            color = colors.onSurfaceVariant
+            style = AppType.labelSmall,
+            color = colors.onSurfaceSecondary
         )
     }
 }
@@ -500,7 +501,7 @@ internal fun LogRow(
     onCopy: () -> Unit,
     onBookmark: () -> Unit
 ) {
-    val colors = MaterialTheme.colorScheme
+    val colors = MiuixTheme.colorScheme
     val palette = LocalLogPalette.current
     val color = levelColor(entry.level, palette)
     val crash = highlightCrash && entry.isCrash
@@ -524,12 +525,12 @@ internal fun LogRow(
     if (entry.isContinuation) {
         Text(
             text = messageText,
-            style = MaterialTheme.typography.labelSmall.copy(
+            style = AppType.labelSmall.copy(
                 fontFamily = FontFamily.Monospace,
                 fontSize = fontSize.sp,
                 lineHeight = (fontSize + 4.5f).sp
             ),
-            color = colors.onSurfaceVariant,
+            color = colors.onSurfaceSecondary,
             modifier = Modifier
                 .fillMaxWidth()
                 .background(background)
@@ -575,17 +576,17 @@ internal fun LogRow(
                     if (showTime) {
                         Text(
                             entry.time.takeLast(17),
-                            style = MaterialTheme.typography.labelSmall.copy(
+                            style = AppType.labelSmall.copy(
                                 fontFamily = FontFamily.Monospace,
                                 fontSize = (fontSize - 1.5f).sp
                             ),
-                            color = colors.onSurfaceVariant
+                            color = colors.onSurfaceSecondary
                         )
                         Spacer(Modifier.width(6.dp))
                     }
                     Text(
                         entry.level.letter,
-                        style = MaterialTheme.typography.labelSmall.copy(
+                        style = AppType.labelSmall.copy(
                             fontFamily = FontFamily.Monospace,
                             fontWeight = FontWeight.Bold,
                             fontSize = (fontSize - 1).sp
@@ -595,7 +596,7 @@ internal fun LogRow(
                     Spacer(Modifier.width(6.dp))
                     Text(
                         tagText,
-                        style = MaterialTheme.typography.labelSmall.copy(
+                        style = AppType.labelSmall.copy(
                             fontFamily = FontFamily.Monospace,
                             fontSize = (fontSize - 1).sp
                         ),
@@ -608,11 +609,11 @@ internal fun LogRow(
                         Spacer(Modifier.width(6.dp))
                         Text(
                             "${entry.pid}/${entry.tid}",
-                            style = MaterialTheme.typography.labelSmall.copy(
+                            style = AppType.labelSmall.copy(
                                 fontFamily = FontFamily.Monospace,
                                 fontSize = (fontSize - 2).sp
                             ),
-                            color = colors.onSurfaceVariant
+                            color = colors.onSurfaceSecondary
                         )
                     }
                     if (bookmarked) {
@@ -633,7 +634,7 @@ internal fun LogRow(
                         ) {
                             Text(
                                 "崩溃",
-                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.sp),
+                                style = AppType.labelSmall.copy(fontSize = 8.sp),
                                 modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
                             )
                         }
@@ -644,7 +645,7 @@ internal fun LogRow(
 
             Text(
                 text = messageText,
-                style = MaterialTheme.typography.labelSmall.copy(
+                style = AppType.labelSmall.copy(
                     fontFamily = FontFamily.Monospace,
                     fontSize = fontSize.sp,
                     lineHeight = (fontSize + 4.5f).sp

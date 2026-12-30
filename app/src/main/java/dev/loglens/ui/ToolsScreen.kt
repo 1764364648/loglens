@@ -16,8 +16,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import top.yukonga.miuix.kmp.theme.MiuixTheme
+import dev.loglens.ui.theme.AppType
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -56,7 +57,7 @@ fun ToolsScreen(
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
-    val colors = MaterialTheme.colorScheme
+    val colors = MiuixTheme.colorScheme
     val palette = LocalLogPalette.current
 
     val target = selected?.label ?: prefs.lastLabel
@@ -69,13 +70,13 @@ fun ToolsScreen(
                     Column {
                         Text(
                             "工具箱",
-                            style = MaterialTheme.typography.titleLarge,
+                            style = AppType.titleLarge,
                             color = colors.onSurface
                         )
                         Text(
                             text = if (target.isNotBlank()) "当前目标：$target" else "还没选目标应用",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = colors.onSurfaceVariant,
+                            style = AppType.labelSmall,
+                            color = colors.onSurfaceSecondary,
                             maxLines = 1
                         )
                     }
@@ -116,8 +117,8 @@ fun ToolsScreen(
                     Text(
                         "抓的是「这个应用为什么慢/为什么崩」：应用档案、137 时间轴、binder 调用聚类、" +
                             "进程与线程快照，一次采样出一份结论。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.onSurfaceVariant,
+                        style = AppType.bodySmall,
+                        color = colors.onSurfaceSecondary,
                         lineHeight = 18.sp
                     )
                     Button(
@@ -151,8 +152,8 @@ fun ToolsScreen(
                     Text(
                         "把一个服务自己写的日志文件 + 指定 tag 的 logcat 尾部，收成一份带结论的证据包。" +
                             "默认适配屏幕采集服务，路径和 tag 都能改；不确定文件在哪，进去列一下目录就能选。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.onSurfaceVariant,
+                        style = AppType.bodySmall,
+                        color = colors.onSurfaceSecondary,
                         lineHeight = 18.sp
                     )
                     Row(
@@ -161,16 +162,16 @@ fun ToolsScreen(
                     ) {
                         Text(
                             text = prefs.forensicLogPath.ifBlank { "未设置落盘路径" },
-                            style = MaterialTheme.typography.labelSmall,
+                            style = AppType.labelSmall,
                             fontFamily = FontFamily.Monospace,
-                            color = colors.onSurfaceVariant,
+                            color = colors.onSurfaceSecondary,
                             maxLines = 1,
                             modifier = Modifier.weight(1f)
                         )
                         Spacer(Modifier.width(8.dp))
                         Text(
                             "进去改",
-                            style = MaterialTheme.typography.labelSmall,
+                            style = AppType.labelSmall,
                             color = palette.info
                         )
                     }
@@ -199,8 +200,8 @@ fun ToolsScreen(
                     Text(
                         "把内核的连接表按应用摊开：谁在连谁的哪个端口、通没通、状态是什么。" +
                             "默认只看首页选中的目标应用，可切「全局」看整机。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.onSurfaceVariant,
+                        style = AppType.bodySmall,
+                        color = colors.onSurfaceSecondary,
                         lineHeight = 18.sp
                     )
                     OutlinedButton(
@@ -228,8 +229,8 @@ fun ToolsScreen(
                     Text(
                         "日志只能证明「报了错」，证明不了「谁在耗电」。这里把目标的唤醒锁、alarm、" +
                             "内存分段、电池温度和 Doze 状态一次抓出来——全走 dumpsys，不需要 root。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.onSurfaceVariant,
+                        style = AppType.bodySmall,
+                        color = colors.onSurfaceSecondary,
                         lineHeight = 18.sp
                     )
                     OutlinedButton(
@@ -257,8 +258,8 @@ fun ToolsScreen(
                     Text(
                         "LogLens 自己出问题时（采集拉不起来、悬浮窗不出现、直接崩了），这里摊开它自己的运行日志：" +
                             "启动、授权、启停、Shizuku 断连、落盘失败、崩溃现场。一键复制或分享，贴到 issue 就行。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.onSurfaceVariant,
+                        style = AppType.bodySmall,
+                        color = colors.onSurfaceSecondary,
                         lineHeight = 18.sp
                     )
                     OutlinedButton(
@@ -275,8 +276,8 @@ fun ToolsScreen(
 
             Text(
                 text = "前四个工具都会自动带上首页选中的目标应用；换应用回首页重选即可。",
-                style = MaterialTheme.typography.labelSmall,
-                color = colors.onSurfaceVariant,
+                style = AppType.labelSmall,
+                color = colors.onSurfaceSecondary,
                 modifier = Modifier.padding(top = 4.dp, bottom = 16.dp)
             )
         }

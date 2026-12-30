@@ -31,7 +31,6 @@ import dev.loglens.ui.mx.HorizontalDivider
 import dev.loglens.ui.mx.Icon
 import dev.loglens.ui.mx.IconButton
 import dev.loglens.ui.mx.AlertDialog
-import androidx.compose.material3.MaterialTheme
 import dev.loglens.ui.mx.OutlinedTextField
 import dev.loglens.ui.mx.Scaffold
 import dev.loglens.ui.mx.Switch
@@ -40,6 +39,8 @@ import dev.loglens.ui.mx.TextButton
 import dev.loglens.ui.mx.TopAppBar
 import dev.loglens.ui.mx.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import top.yukonga.miuix.kmp.theme.MiuixTheme
+import dev.loglens.ui.theme.AppType
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -69,7 +70,7 @@ fun ForensicsScreen(
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
-    val colors = MaterialTheme.colorScheme
+    val colors = MiuixTheme.colorScheme
     val scope = rememberCoroutineScope()
 
     var logPath by remember {
@@ -124,7 +125,7 @@ fun ForensicsScreen(
         containerColor = colors.background,
         topBar = {
             TopAppBar(
-                title = { Text("取证包", style = MaterialTheme.typography.titleMedium) },
+                title = { Text("取证包", style = AppType.titleMedium) },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回")
@@ -161,21 +162,21 @@ fun ForensicsScreen(
                     Column(Modifier.padding(16.dp)) {
                         Text(
                             label.ifBlank { "未选择应用" },
-                            style = MaterialTheme.typography.titleSmall,
+                            style = AppType.titleSmall,
                             color = colors.onSurface
                         )
                         Text(
                             pkg.ifBlank { "包名为空，请先回首页选应用" },
-                            style = MaterialTheme.typography.bodySmall,
+                            style = AppType.bodySmall,
                             fontFamily = FontFamily.Monospace,
-                            color = colors.onSurfaceVariant
+                            color = colors.onSurfaceSecondary
                         )
                         Spacer(Modifier.height(8.dp))
                         Text(
                             "把「设备上某个服务自己写的日志文件」和「指定 tag 的 logcat 尾部」收成一份带结论的包，可直接分享。" +
                                 "默认适配「屏幕采集 / 虚拟显示」这类服务（无 binder 客户端后自退、宿主随后被 137）：路径与 tag 都能改成你自己的。",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.onSurfaceVariant
+                            style = AppType.bodySmall,
+                            color = colors.onSurfaceSecondary
                         )
                     }
                 }
@@ -189,14 +190,14 @@ fun ForensicsScreen(
                     colors = CardDefaults.cardColors(containerColor = colors.surface)
                 ) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text("取证参数", style = MaterialTheme.typography.titleSmall)
+                        Text("取证参数", style = AppType.titleSmall)
                         OutlinedTextField(
                             value = logPath,
                             onValueChange = { logPath = it },
                             label = { Text("服务日志文件路径") },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth(),
-                            textStyle = MaterialTheme.typography.bodySmall.copy(
+                            textStyle = AppType.bodySmall.copy(
                                 fontFamily = FontFamily.Monospace
                             )
                         )
@@ -209,24 +210,24 @@ fun ForensicsScreen(
                             },
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text("不确定路径？列出该目录下的文件", style = MaterialTheme.typography.labelMedium)
+                            Text("不确定路径？列出该目录下的文件", style = AppType.labelMedium)
                         }
                         OutlinedTextField(
                             value = tagsText,
                             onValueChange = { tagsText = it },
                             label = { Text("logcat tag（逗号分隔）") },
                             modifier = Modifier.fillMaxWidth(),
-                            textStyle = MaterialTheme.typography.bodySmall.copy(
+                            textStyle = AppType.bodySmall.copy(
                                 fontFamily = FontFamily.Monospace
                             )
                         )
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {
-                                Text("同时整份复制到 /sdcard/Download", style = MaterialTheme.typography.bodyMedium)
+                                Text("同时整份复制到 /sdcard/Download", style = AppType.bodyMedium)
                                 Text(
                                     "文件管理器可直接拿到原文件；大文件会慢一点",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = colors.onSurfaceVariant
+                                    style = AppType.bodySmall,
+                                    color = colors.onSurfaceSecondary
                                 )
                             }
                             Switch(
@@ -272,7 +273,7 @@ fun ForensicsScreen(
                     val fg = when (r.level) {
                         2 -> colors.onErrorContainer
                         1 -> colors.onSecondaryContainer
-                        else -> colors.onSurfaceVariant
+                        else -> colors.onSurfaceSecondary
                     }
                     Card(
                         modifier = Modifier.fillMaxWidth(),
@@ -286,11 +287,11 @@ fun ForensicsScreen(
                                     1 -> "结论：待核"
                                     else -> "结论：本次未命中"
                                 },
-                                style = MaterialTheme.typography.titleSmall,
+                                style = AppType.titleSmall,
                                 color = fg
                             )
                             Spacer(Modifier.height(6.dp))
-                            Text(r.verdict, style = MaterialTheme.typography.bodySmall, color = fg)
+                            Text(r.verdict, style = AppType.bodySmall, color = fg)
                             if (r.hits.isNotEmpty()) {
                                 Spacer(Modifier.height(10.dp))
                                 HorizontalDivider(color = fg.copy(alpha = 0.2f))
@@ -298,7 +299,7 @@ fun ForensicsScreen(
                                 r.hits.forEach { h ->
                                     Text(
                                         "· ${h.keyword} × ${h.count}",
-                                        style = MaterialTheme.typography.bodySmall,
+                                        style = AppType.bodySmall,
                                         fontFamily = FontFamily.Monospace,
                                         color = fg
                                     )
@@ -323,7 +324,7 @@ fun ForensicsScreen(
                 item {
                     Text(
                         "取证步骤",
-                        style = MaterialTheme.typography.titleSmall,
+                        style = AppType.titleSmall,
                         modifier = Modifier.padding(start = 4.dp)
                     )
                 }
@@ -351,7 +352,7 @@ fun ForensicsScreen(
                                 Spacer(Modifier.size(8.dp))
                                 Text(
                                     s.title,
-                                    style = MaterialTheme.typography.bodyMedium,
+                                    style = AppType.bodyMedium,
                                     modifier = Modifier.weight(1f)
                                 )
                                 TextButton(onClick = { expanded = if (open) -1 else index }) {
@@ -360,23 +361,23 @@ fun ForensicsScreen(
                             }
                             Text(
                                 "$ ${s.cmd}",
-                                style = MaterialTheme.typography.bodySmall,
+                                style = AppType.bodySmall,
                                 fontFamily = FontFamily.Monospace,
-                                color = colors.onSurfaceVariant
+                                color = colors.onSurfaceSecondary
                             )
                             if (s.out.isNotBlank()) {
                                 Spacer(Modifier.height(6.dp))
                                 val body = if (open) s.out else s.out.lineSequence().take(6).joinToString("\n")
                                 Text(
                                     body,
-                                    style = MaterialTheme.typography.bodySmall,
+                                    style = AppType.bodySmall,
                                     fontFamily = FontFamily.Monospace,
                                     color = colors.onSurface
                                 )
                                 if (!open && s.out.lineSequence().count() > 6) {
                                     Text(
                                         "…共 ${s.out.lineSequence().count()} 行，点展开看全部",
-                                        style = MaterialTheme.typography.labelSmall,
+                                        style = AppType.labelSmall,
                                         color = colors.primary
                                     )
                                 }
@@ -392,7 +393,7 @@ fun ForensicsScreen(
                     item {
                         Text(
                             "已生成文件（点击分享）",
-                            style = MaterialTheme.typography.titleSmall,
+                            style = AppType.titleSmall,
                             modifier = Modifier.padding(start = 4.dp)
                         )
                     }
@@ -411,13 +412,13 @@ fun ForensicsScreen(
                                 Column(Modifier.weight(1f)) {
                                     Text(
                                         f.name,
-                                        style = MaterialTheme.typography.bodyMedium,
+                                        style = AppType.bodyMedium,
                                         fontFamily = FontFamily.Monospace
                                     )
                                     Text(
                                         Forensics.human(r.fileSizes.getOrElse(index) { 0L }),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = colors.onSurfaceVariant
+                                        style = AppType.labelSmall,
+                                        color = colors.onSurfaceSecondary
                                     )
                                 }
                                 TextButton(onClick = { Exporter.share(context, f, f.name) }) {
@@ -440,7 +441,7 @@ fun ForensicsScreen(
                         Icon(
                             Icons.Rounded.Info,
                             contentDescription = null,
-                            tint = colors.onSurfaceVariant,
+                            tint = colors.onSurfaceSecondary,
                             modifier = Modifier.size(18.dp)
                         )
                         Spacer(Modifier.size(8.dp))
@@ -448,8 +449,8 @@ fun ForensicsScreen(
                             "产物写在 Android/data/dev.loglens/files/forensics/ 下，走 FileProvider 分享，" +
                                 "不需要存储权限。服务日志尾部只带 2 万行，整份原件走 ⑤ 的 /sdcard/Download 复制。" +
                                 "日志路径不可读时看 ④b 的 run-as 兜底结果。",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.onSurfaceVariant
+                            style = AppType.bodySmall,
+                            color = colors.onSurfaceSecondary
                         )
                     }
                 }
@@ -472,11 +473,11 @@ private fun ForensicsPickDialog(
     onPick: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
-    val colors = MaterialTheme.colorScheme
+    val colors = MiuixTheme.colorScheme
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = colors.surfaceVariant,
-        title = { Text("选择服务日志文件", style = MaterialTheme.typography.titleSmall) },
+        title = { Text("选择服务日志文件", style = AppType.titleSmall) },
         text = {
             Column(
                 modifier = Modifier
@@ -486,8 +487,8 @@ private fun ForensicsPickDialog(
                 if (files.isEmpty()) {
                     Text(
                         "这个目录下没读到文件。可能是 Shizuku 没授权、目录为空，或者服务根本没往这里写日志——那就手动填绝对路径。",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = colors.onSurfaceVariant
+                        style = AppType.labelSmall,
+                        color = colors.onSurfaceSecondary
                     )
                 } else {
                     files.forEach { (path, size) ->
@@ -501,23 +502,23 @@ private fun ForensicsPickDialog(
                             Column(Modifier.weight(1f)) {
                                 Text(
                                     path,
-                                    style = MaterialTheme.typography.bodySmall,
+                                    style = AppType.bodySmall,
                                     fontFamily = FontFamily.Monospace,
                                     color = colors.onSurface
                                 )
                                 Text(
                                     Forensics.human(size),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = colors.onSurfaceVariant
+                                    style = AppType.labelSmall,
+                                    color = colors.onSurfaceSecondary
                                 )
                             }
                             Text(
                                 "选它",
-                                style = MaterialTheme.typography.labelSmall,
+                                style = AppType.labelSmall,
                                 color = colors.primary
                             )
                         }
-                        HorizontalDivider(color = colors.outlineVariant)
+                        HorizontalDivider(color = colors.dividerLine)
                     }
                 }
             }

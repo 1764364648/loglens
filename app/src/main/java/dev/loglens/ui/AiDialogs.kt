@@ -27,8 +27,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import top.yukonga.miuix.kmp.theme.MiuixTheme
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -87,7 +87,7 @@ fun AiSettingsDialog(
     onDismiss: () -> Unit,
     onReady: () -> Unit
 ) {
-    val colors = MaterialTheme.colorScheme
+    val colors = MiuixTheme.colorScheme
     var base by remember { mutableStateOf(cfg.baseUrl) }
     var model by remember { mutableStateOf(cfg.model) }
     var key by remember { mutableStateOf("") }
@@ -155,7 +155,7 @@ fun AiSettingsDialog(
                     "开启后，只有你点「发送」的那一段日志会离开本机。",
                 fontSize = 12.sp,
                 lineHeight = 17.sp,
-                color = colors.onSurfaceVariant
+                color = colors.onSurfaceSecondary
             )
             // 按家选，而不是让人背 URL：每家前缀缓存的命中字段和最小 token 都不一样，
             // 选错家会让结果行上那句缓存说明指向错误的规则。
@@ -199,7 +199,7 @@ fun AiSettingsDialog(
             Text(
                 "上面点一家会自动填好；自填的地址要写到 /v1 这一层，不含 /chat/completions",
                 fontSize = 11.sp,
-                color = colors.onSurfaceVariant
+                color = colors.onSurfaceSecondary
             )
             OutlinedTextField(
                 value = key,
@@ -218,10 +218,10 @@ fun AiSettingsDialog(
                 "Key 用系统 Keystore 加密后只存本机，不会进日志，也不会进导出文件。",
                 fontSize = 11.sp,
                 lineHeight = 16.sp,
-                color = colors.onSurfaceVariant
+                color = colors.onSurfaceSecondary
             )
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("模型", fontSize = 12.sp, color = colors.onSurfaceVariant)
+                Text("模型", fontSize = 12.sp, color = colors.onSurfaceSecondary)
                 Spacer(Modifier.weight(1f))
                 TextButton(onClick = fetch, enabled = !fetching) {
                     Text(
@@ -288,7 +288,7 @@ fun AiSettingsDialog(
                     fetchMsg,
                     fontSize = 11.sp,
                     lineHeight = 16.sp,
-                    color = colors.onSurfaceVariant
+                    color = colors.onSurfaceSecondary
                 )
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -301,7 +301,7 @@ fun AiSettingsDialog(
                     "只有你点「发送」时才会联网。",
                 fontSize = 11.sp,
                 lineHeight = 16.sp,
-                color = colors.onSurfaceVariant
+                color = colors.onSurfaceSecondary
             )
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Switch(checked = autoSend, onCheckedChange = { autoSend = it })
@@ -313,7 +313,7 @@ fun AiSettingsDialog(
                 else "点 AI 入口后只把要发的内容摆出来，你按「发送」才真的外发。",
                 fontSize = 11.sp,
                 lineHeight = 16.sp,
-                color = colors.onSurfaceVariant
+                color = colors.onSurfaceSecondary
             )
             if (cfg.hasKey()) {
                 TextButton(onClick = {
@@ -369,7 +369,7 @@ fun AiAnalyzeDialog(
     onDismiss: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
-    val colors = MaterialTheme.colorScheme
+    val colors = MiuixTheme.colorScheme
     val appContext = LocalContext.current
     var redactOn by remember { mutableStateOf(true) }
     var dedupe by remember { mutableStateOf(true) }
@@ -568,7 +568,7 @@ fun AiAnalyzeDialog(
                     Text(
                         "结论引用了这些行 · 点一下跳到原日志",
                         fontSize = 11.sp,
-                        color = colors.onSurfaceVariant
+                        color = colors.onSurfaceSecondary
                     )
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -628,7 +628,7 @@ fun AiAnalyzeDialog(
                             "接着分析同一段日志，重开一轮更省。",
                         fontSize = 11.sp,
                         lineHeight = 16.sp,
-                        color = colors.onSurfaceVariant
+                        color = colors.onSurfaceSecondary
                     )
                     Spacer(Modifier.height(6.dp))
                     OutlinedButton(
@@ -657,7 +657,7 @@ fun AiAnalyzeDialog(
                         "（共 ${auto.total} 条，取最近 ${auto.ids.size} 条）",
                     fontSize = 11.sp,
                     lineHeight = 16.sp,
-                    color = colors.onSurfaceVariant
+                    color = colors.onSurfaceSecondary
                 )
             }
             // 补没补上都要说清楚：补到就说补了几行、最早到哪；补不到就直说没有，
@@ -683,14 +683,14 @@ fun AiAnalyzeDialog(
                         " · 前置上下文 ${ep.headIdx - ep.from} 行" +
                         if (ep.repeats > 1) " · 同签名共 ${ep.repeats} 次" else "",
                     fontSize = 11.sp,
-                    color = colors.onSurfaceVariant
+                    color = colors.onSurfaceSecondary
                 )
             } else if (episodes.size > 1) {
                 Text(
                     "共 ${episodes.size} 种不同崩溃，按发生时间排列；同签名只保留最新一次" +
                         "（最近：${episodes.last().title}）",
                     fontSize = 11.sp,
-                    color = colors.onSurfaceVariant
+                    color = colors.onSurfaceSecondary
                 )
             }
             if (segment.collapsedLines > 0) {
@@ -736,7 +736,7 @@ fun AiAnalyzeDialog(
                     if (elapsed > 0) append(" · 用时 ${elapsed}s")
                 },
                 fontSize = 11.sp,
-                color = colors.onSurfaceVariant
+                color = colors.onSurfaceSecondary
             )
             }
 
@@ -786,7 +786,7 @@ fun AiAnalyzeDialog(
                         "已停止等待。请求可能已经在服务端跑完，结果会被丢弃。",
                         fontSize = 11.sp,
                         lineHeight = 16.sp,
-                        color = colors.onSurfaceVariant,
+                        color = colors.onSurfaceSecondary,
                         modifier = Modifier.weight(1f)
                     )
                     TextButton(onClick = { stopped = false; send() }) { Text("重发") }
@@ -796,7 +796,7 @@ fun AiAnalyzeDialog(
                 Text("没成功：$it", fontSize = 12.sp, lineHeight = 17.sp, color = colors.error)
                 val hint = errorHint(it)
                 if (hint.isNotEmpty()) {
-                    Text(hint, fontSize = 11.sp, lineHeight = 16.sp, color = colors.onSurfaceVariant)
+                    Text(hint, fontSize = 11.sp, lineHeight = 16.sp, color = colors.onSurfaceSecondary)
                 }
             }
         }
