@@ -48,8 +48,16 @@ class LogApp : Application() {
         Thread {
             runCatching {
                 // 有 root 时不需要这层（root 通道本身更强）；授过一次就不再重复，避免每次启动都跑一遍提权
+                //
+                // 这里原来还有一条 `|| ShellRunner.hasSelfReadLogs()`，是个纯亏的分支：
+                // hasSelfReadLogs 会真跑一次 logcat 探针，而 Android 13+ 上「本进程第一次读 logd」
+                // 必然弹一次「允许访问所有设备日志」。也就是说——App 进程每次重启，启动阶段就先把
+                // 这次弹窗用掉。用户看到的现象是「我就点了个暂停 / 只是把 MCP 关了，怎么又要授权」，
+                // 其实跟暂停没关系：MCP 一停、没有前台服务吊着，进程就被回收，下次一交互就是新进程。
+                // 而且这条分支在没有 root、没有 Shizuku 的机器上什么也做不了（selfGrantReadLogs 里
+                // 只有 root / Shizuku 才能执行 pm grant），只剩探针这一个副作用。
                 if (!ShellRunner.rootAvailable() && !ShellRunner.selfGrantEver() &&
-                    (ShellRunner.shizukuReady() || ShellRunner.hasSelfReadLogs())
+                    ShellRunner.shizukuReady()
                 ) {
                     val report = ShellRunner.selfGrantReadLogs(packageName)
                     SelfLog.i(

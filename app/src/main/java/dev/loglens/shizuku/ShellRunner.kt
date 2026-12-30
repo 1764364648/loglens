@@ -246,6 +246,10 @@ object ShellRunner {
             // 探针失败 30 秒内不重复跑：一次 logcat 探测要半秒到 6 秒，别在界面上反复触发
             if (System.currentTimeMillis() - selfProbeAt < 30_000L) return false
         }
+        // 留一条痕：这个探针在 Android 13+ 上会触发系统的「允许访问所有设备日志」弹窗。
+        // 以后用户再遇到「莫名其妙又要授权」，对一下自诊断日志里有没有这条，就能分清
+        // 是「探针弹的」还是「真采集弹的」，不用猜。
+        dev.loglens.diag.SelfLog.i("probe", "自授权 logcat 探针（Android 13+ 会过一次系统弹窗）")
         val r = runProcess(listOf("sh", "-c", "logcat -d -b main -t 1"), 6_000)
         val denied = r.stderr.lowercase().let {
             it.contains("denied") || it.contains("not allowed") || it.contains("permission")

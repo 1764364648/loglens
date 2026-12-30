@@ -1,3 +1,12 @@
+## 1.6.40 — 启动不再先花掉那次日志授权弹窗
+
+**现象**：接入 MCP、又不用 MCP 了点暂停，却弹出「允许访问所有设备日志」的一次性授权框，感觉暂停也在要权限。
+
+**根因**：跟暂停没关系。`LogApp.onCreate` 的后台自动授权条件里有一条 `|| ShellRunner.hasSelfReadLogs()`，而 `hasSelfReadLogs()` 会真跑一次 `logcat -d -b main -t 1`。Android 13+ 上「本进程第一次读 logd」必然弹一次系统框——于是 **App 进程每次重启，启动阶段就先把这次弹窗用掉**。MCP 一关，没有前台服务吊着进程，系统很快回收，下次一交互就是新进程，弹窗又来了，看起来就像是某个操作在要权限。而且没有 root / Shizuku 的机器上这条分支什么也做不了（`pm grant` 只能由 root 或 Shizuku 执行），只剩探针这一个副作用。
+
+- 启动自动授权只在 `shizukuReady()` 时才走：真能授才去授，授不了不白跑探针。这台机器没有 Shizuku，所以启动路径不再产生任何日志授权请求。
+- `hasSelfReadLogs()` / `hasSelfDump()` 跑探针前写一条自诊断 `I/probe: 自授权 logcat 探针（Android 13+ 会过一次系统弹窗）`。以后再遇到「莫名其妙又要授权」，对一下自诊断日志有没有这条，就能分清是探针弹的还是真采集弹的，不用猜。
+
 ## 1.6.39 — 时间戳的年份：不是 MCP 的事，是全局的事
 
 1.6.38 改的两处（`CrashEpisode.parseTime` / `QuerySyntax.millisOf`）只是下游**猜**年份时的
