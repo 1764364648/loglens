@@ -134,13 +134,17 @@ fun HomeScreen(
     }
 
     LaunchedEffect(Unit) {
-        // 探测分两档，不能拿 IPC 当心跳刷：
+        // 探测分两类：
         //   binder 生死：事件驱动（上面的 observeBinder），不等轮询
-        //   权限位、通道语义：只在「事件到了」/「回前台」/「30 秒兜底」时重算
-        // 权限位（取消授权）没有事件通知，只能问，所以留一个低频兜底；
-        // 通道语义里的 root 探测已改成先查文件存在性，只有真存在 su 才会起进程。
-        var lastChannelProbeAt = 0L
+        //   通道语义 / 权限位：只在「事件到了」「回前台」「结果变了」时重算，**没有定时器**
+        //
+        // 唯一还在定时问的是权限位（60 秒一次）：你在 Shizuku 里取消授权这件事
+        // 系统没给任何广播或监听，除了问没有别的办法。它是一次本地 binder 调用，不唤醒任何进程。
+        //
+        // root 那边已经没有定时：结论按「本次开机」落盘（Magisk 装/删都要重启），
+        // 同一次开机内问过就不再问；重启后 bootKey 变了才会再探一次。
         var lastChannelKey = -1
+        var lastBackendGranted: Boolean? = null
         var wasOnScreen = true
         var lastPermProbeAt = 0L
         while (true) {
@@ -151,22 +155,24 @@ fun HomeScreen(
             }.getOrDefault(true)
             val onScreen = screenOn && UiPresence.visible()
             // 刚从后台/熄屏回来：用户可能就在外面装了 Shizuku、给了 root 或授了权，强制重算一次
-            if (onScreen && !wasOnScreen) lastChannelProbeAt = 0L
+            if (onScreen && !wasOnScreen) lastBackendGranted = null
             wasOnScreen = onScreen
             if (onScreen) {
                 val now = SystemClock.elapsedRealtime()
                 val revChanged = binderRev != lastChannelKey
-                // binder 事件到了 → 立刻问；否则 30 秒兜底一次权限位（取消授权没有事件）
-                if (revChanged || now - lastPermProbeAt > 30_000L) {
+                // binder 事件到了 → 立刻问；权限位只有 60 秒兜底这一条路
+                if (revChanged || now - lastPermProbeAt > 60_000L) {
                     lastPermProbeAt = now
                     alive = ShizukuHelper.isBinderAlive()
                     granted = alive && ShizukuHelper.isPermissionGranted()
                 }
                 // 用户切出去装完 Shizuku 再回来，这里要能自己认出来
                 if (!alive) installed = ShizukuHelper.isShizukuInstalled(context)
-                if (revChanged || now - lastChannelProbeAt > 60_000L) {
+                // 通道语义只在「binder 事件 / 授权结果变了 / 回前台」时重算。
+                // root 的探测本身现在是「一次开机问一次」，这里再问也几乎不花钱。
+                if (revChanged || granted != lastBackendGranted) {
                     lastChannelKey = binderRev
-                    lastChannelProbeAt = now
+                    lastBackendGranted = granted
                     backend = withContext(Dispatchers.IO) {
                         runCatching { ShellRunner.backend() }.getOrDefault(ShellRunner.Backend.NONE)
                     }

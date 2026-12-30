@@ -57,6 +57,30 @@ object ShellRunner {
     @Volatile
     private var rootBinarySeen: Boolean = false
 
+    /** 内存里这份 rootProbe 是否也落了盘（落了就能跨进程、跨重启复用） */
+    @Volatile
+    private var rootProbePersisted: Boolean = false
+
+    /**
+     * root 结果落盘，并绑「本次开机」。
+     *
+     * 依据是 Magisk 官方安装流程本身：patch image → flash → **重启**，
+     * 模块也是刷入后重启才在 post-fs-data 挂载。也就是说 root 的有无只可能在重启后变，
+     * 同一个开机周期内反复问纯属白耗电。
+     *
+     * 所以这里不再用 60 秒 / 5 分钟这类定时重测，而是「一次开机问一次」：
+     * 重启后 bootKey 变了才会再探。另外留一个显式的「重新检测」入口给用户。
+     */
+    private val probePrefs: android.content.SharedPreferences?
+        get() = appCtx?.getSharedPreferences("loglens_probe", android.content.Context.MODE_PRIVATE)
+
+    private const val KEY_ROOT_OK = "root_ok"
+    private const val KEY_ROOT_BOOT = "root_boot"
+
+    /** 开机时刻的墙钟时间：开机后恒定，重启后变。不需要任何权限。 */
+    private fun bootKey(): Long =
+        System.currentTimeMillis() - android.os.SystemClock.elapsedRealtime()
+
     /** 探测成功时实际能用的那个 su 路径 */
     @Volatile
     private var rootSuPath: String? = null
@@ -86,6 +110,10 @@ object ShellRunner {
         rootProbe = null
         rootProbeAt = 0L
         rootBinarySeen = false
+        rootProbePersisted = false
+        runCatching {
+            probePrefs?.edit()?.remove(KEY_ROOT_BOOT)?.remove(KEY_ROOT_OK)?.apply()
+        }
         rootSuPath = null
         rootFlavorCache = null
         selfProbe = null
@@ -235,10 +263,22 @@ object ShellRunner {
      * 每次探测都带超时：Magisk v30.7 及更早会弹授权框，用户不点就一直等。
      */
     fun rootAvailable(): Boolean {
+        val boot = bootKey()
+        // 本次开机已经问过并且落过盘：直接给答案，零探测。
+        // 没有 root 的机器，整个开机周期就这一次也不会有——不存在「几分钟后接着问」。
+        probePrefs?.let { p ->
+            if (p.getLong(KEY_ROOT_BOOT, Long.MIN_VALUE) == boot) {
+                val ok = p.getBoolean(KEY_ROOT_OK, false)
+                rootProbe = ok
+                return ok
+            }
+        }
         rootProbe?.let {
+            // 「有 su 但没拿到 uid=0」的情况不落盘：面具可能刚弹框还没点，
+            // 这时 60 秒后该再试一次；其余情况上面已经由 bootKey 兜住了。
             val age = System.currentTimeMillis() - rootProbeAt
-            val ttl = if (it) Long.MAX_VALUE else if (rootBinarySeen) 60_000L else 300_000L
-            if (age <= ttl) return it
+            if (!it && rootBinarySeen && age <= 60_000L) return false
+            if (it && rootProbePersisted) return true
         }
 
         // 第一段：只查文件在不在（RootBeer / OWASP MASTG 的标准做法），微秒级，不起进程。
@@ -256,6 +296,7 @@ object ShellRunner {
                 rootProbe = true
                 rootProbeAt = System.currentTimeMillis()
                 rootSuPath = path
+                persistRoot(true, boot)
                 return true
             }
             // 有的 su 会在 stderr 打授权被拒，stdout 空；继续试下一个路径
@@ -263,7 +304,18 @@ object ShellRunner {
         rootProbe = false
         rootProbeAt = System.currentTimeMillis()
         rootSuPath = null
+        // 只有「连 su 二进制都没有」才落盘：那是确定性的，重启前不会变。
+        // 「有 su 但没拿到 uid=0」多半是面具授权框还没点，落盘会把它钉死。
+        if (!rootBinarySeen) persistRoot(false, boot)
         return false
+    }
+
+    /** 把 root 结论绑到本次开机写盘 */
+    private fun persistRoot(ok: Boolean, boot: Long) {
+        rootProbePersisted = true
+        runCatching {
+            probePrefs?.edit()?.putBoolean(KEY_ROOT_OK, ok)?.putLong(KEY_ROOT_BOOT, boot)?.apply()
+        }
     }
 
     /**
