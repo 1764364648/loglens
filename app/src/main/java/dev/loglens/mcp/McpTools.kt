@@ -503,7 +503,12 @@ object McpTools {
             caseSensitive = false
         )
         // snapshot 是新→旧；过滤按时间正序更符合「从头往后看」的直觉
-        val all = AppGraph.logs.snapshot().asReversed()
+        val window = AppGraph.logs.snapshot().asReversed()
+        // 崩溃本体单独留了一份、不在滑动窗口里，原来只搜窗口，于是 is:crash 在
+        // 「内存里 7 组崩溃、161 行保留区」的情况下照样回「没有命中」——这是假否定，
+        // 而且是最坏的一种：它会让调用方以为「根本没崩」。候选集并上保留区。
+        val kept = AppGraph.logs.crashKept()
+        val all = (kept + window).distinctBy { it.id }.sortedBy { it.id }
         if (all.isEmpty()) return "内存窗口是空的：还没开始采集，或者刚清空过缓冲。先调 loglens_status。"
 
         val hits = ArrayList<LogEntry>()
@@ -511,15 +516,16 @@ object McpTools {
             if (prog.eval(e, env)) hits.add(e)
         }
         if (hits.isEmpty()) {
-            return "窗口内 ${all.size} 行里没有命中 `$raw`。\n" +
-                "如果是刚崩溃完找不到，试试去掉限定词只留 `is:crash`，或先调 list_crashes 看崩溃段保留区。"
+            return "窗口 ${window.size} 行 + 崩溃保留区 ${kept.size} 行里没有命中 `$raw`。\n" +
+                "崩溃相关的可以直接用 `is:crash`，或先调 list_crashes 看有哪些崩溃组。"
         }
 
         val page = hits.drop(offset).take(limit)
         if (page.isEmpty()) return "命中 ${hits.size} 行，但 offset=$offset 已经越过末尾。"
 
         val sb = StringBuilder(1024)
-        sb.append("窗口内 ").append(all.size).append(" 行，命中 ").append(hits.size).append(" 行")
+        sb.append("窗口 ").append(window.size).append(" 行 + 崩溃保留区 ").append(kept.size)
+            .append(" 行，命中 ").append(hits.size).append(" 行")
         sb.append("；本次返回第 ").append(offset + 1).append("–").append(offset + page.size).append(" 条")
         if (offset + page.size < hits.size) {
             sb.append("（未完，用 offset=").append(offset + page.size).append(" 继续）")
@@ -546,8 +552,16 @@ object McpTools {
     // ── get_context ──────────────────────────────────────────
 
     private fun getContext(a: JSONObject): String {
-        val id = a.optLong("id", 0L)
-        if (id <= 0L) return "id 必须是 search_logs / get_crash 返回里某行的 id（Lnn 里的 nn）。"
+        // search_logs / get_crash 打印出来的是「L1418901」，而这里原样 optLong 只会得到 0，
+        // 于是调用方把工具自己生成的 id 复制回来却被告知「id 必须是 Lnn 里的 nn」——
+        // 实测就是这么撞上的：格式不是用户写错，是我们自己的输出口径和输入口径不一致。
+        val rawId = a.optString("id", "").trim()
+        val id = rawId.removePrefix("L").removePrefix("l").removePrefix("#")
+            .toLongOrNull() ?: 0L
+        if (id <= 0L) {
+            return "id 解析不出行号：收到 `$rawId`。可用 search_logs / get_crash 输出里行首的 " +
+                "Lnn（原样带 L 复制也行），或纯数字。"
+        }
         val before = a.optInt("before", 30).coerceIn(0, 200)
         val after = a.optInt("after", 30).coerceIn(0, 200)
         val redactOn = a.optBoolean("redact", true)
@@ -559,12 +573,32 @@ object McpTools {
             // 调用方会以为是自己 id 写错了。给出当前窗口的 id 区间和行数，让它能立刻自检。
             val oldest = all.firstOrNull()?.id ?: 0L
             val newest = all.lastOrNull()?.id ?: 0L
+            val kept = AppGraph.logs.crashKept()
+            val kIdx = kept.indexOfFirst { it.id == id }
+            if (kIdx >= 0) {
+                // 崩溃本体单独留了一份，不在滑动窗口里；能在这里找到就别再报「没有」。
+                val from = (kIdx - before).coerceAtLeast(0)
+                val to = (kIdx + after).coerceAtMost(kept.lastIndex)
+                val sb2 = StringBuilder(512)
+                sb2.append("这一行不在滑动窗口里，但在崩溃保留区（第 ")
+                    .append(kIdx + 1).append('/').append(kept.size).append(" 行）。\n")
+                sb2.append("下面是 ").append(kept[from].time).append(" → ").append(kept[to].time)
+                    .append(" 的 ").append(to - from + 1).append(" 行，命中行前标 `>>`：\n")
+                for (i in from..to) {
+                    val e = kept[i]
+                    var line = if (redactOn) Redact.redact(format(e)) else format(e)
+                    if (line.length > MAX_LINE_CHARS) line = line.take(MAX_LINE_CHARS) + " …[截断]"
+                    sb2.append(if (i == kIdx) ">> L" else "   L").append(e.id).append(" | ")
+                        .append(line).append('\n')
+                }
+                return sb2.toString()
+            }
             val where = when {
                 id < oldest -> "它比窗口最老的一行（L$oldest）还早，已经被挤出去了"
                 id > newest -> "它比窗口最新的一行（L$newest）还新，可能是不属于这个服务的 id"
                 else -> "当前窗口是 L$oldest ~ L$newest，没有这个 id"
             }
-            return "窗口里没有 id=$id 这一行：$where。\n" +
+            return "窗口和崩溃保留区里都没有 id=$id 这一行：$where。\n" +
                 "窗口只保留最近 ${all.size} 行、且整机模式下滚动很快——想要前因就趁早查，\n" +
                 "或者直接用 list_crashes / get_crash，崩溃本体单独留了一份，不会被挤掉。"
         }
@@ -854,8 +888,10 @@ object McpTools {
                 sb.append("      ").append(e.reason.take(200)).append('\n')
             }
         }
-        sb.append("\n137（exit=137）通常是系统 OOM/后台策略杀进程，不是应用自己崩的——" +
-            "这种情况别往「代码 bug」上归因，先看内存和后台限制。")
+        if (exits.any { it.is137 }) {
+            sb.append("\n137（exit=137）通常是系统 OOM/后台策略杀进程，不是应用自己崩的——" +
+                "这种情况别往「代码 bug」上归因，先看内存和后台限制。")
+        }
         sb.toString()
     }
 
