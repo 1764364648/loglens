@@ -630,6 +630,8 @@ fun CrashStatsDialog(
     onClear: () -> Unit,
     onJump: (CrashAggregate) -> Unit,
     onOpenArchive: () -> Unit = {},
+    /** 从对方 APK 就地读这段方法体；为 null 时不显示入口 */
+    onExplain: ((CrashAggregate) -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
@@ -724,6 +726,15 @@ fun CrashStatsDialog(
                                     ),
                                     color = palette.error
                                 )
+                                if (onExplain != null) {
+                                    TextButton(onClick = { onExplain.invoke(agg) }) {
+                                        Text(
+                                            "读",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = palette.info
+                                        )
+                                    }
+                                }
                                 IconButton(onClick = { onJump(agg) }) {
                                     Icon(
                                         Icons.Rounded.Search,

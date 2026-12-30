@@ -146,6 +146,8 @@ internal fun LogDialogs(
     val crashDir = remember(context) { java.io.File(context.filesDir, CrashArchive.DIR_NAME) }
 
     var explainEntry by remember { mutableStateOf<LogEntry?>(null) }
+    /** 非空表示正在看「这段代码在做什么」 */
+    var dexTrace by remember { mutableStateOf<String?>(null) }
 
     ui.actionEntry?.let { entry ->
         EntryActionsDialog(
@@ -327,6 +329,15 @@ internal fun LogDialogs(
             weekCount = ui.crashCounts.second,
             totalCount = ui.crashCounts.third,
             archiveCount = archiveCount,
+            onExplain = { agg ->
+                ui.crashOpen = false
+                // sample 只是首行被截断的 600 字，读不出帧；要把可见列表里这一整段堆栈捞出来
+                val at = visible.indexOfFirst {
+                    agg.sample.isNotBlank() && it.message.take(agg.sample.length) == agg.sample
+                }
+                dexTrace = if (at < 0) agg.sample
+                else visible.subList(at, minOf(visible.size, at + 80)).joinToString("\n") { it.message }
+            },
             onOpenArchive = {
                 ui.crashOpen = false
                 ui.archiveOpen = true
@@ -358,6 +369,15 @@ internal fun LogDialogs(
                 }
             },
             onDismiss = { ui.crashOpen = false }
+        )
+    }
+
+    dexTrace?.let { trace ->
+        DexInsightDialog(
+            context = context,
+            packageName = targetPkg,
+            trace = trace,
+            onDismiss = { dexTrace = null }
         )
     }
 

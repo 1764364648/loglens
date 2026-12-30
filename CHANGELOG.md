@@ -1,5 +1,33 @@
 # 更新记录
 
+## 1.6.0 · 2026-12-30
+
+### 别人的 App 怎么读：不用导入，直接读它的 dex
+
+结论先说：**别人的 App 没有 mapping.txt，永远拿不到，也不存在「通用对照表」**——
+混淆名是每版构建随机分配的，`a.b.c` 在两家 App 里指的不是同一个类；
+官方文档、腾讯云符号化文档都写明每版必须各自的表，有人扫过 7045 个 App 的 15183 个包体，一个都没找到。
+R8 还顺手把 dex 里的 `SourceFile` 换成了 `r8-map-id-<构建hash>`（本项目的 release dex 实测就是），连文件名都不给。
+
+所以换一条路走：**不还原名字，直接读那一段代码在干什么。**
+
+- 崩溃归集面板每行多了个「读」：点它，LogLens 用 shell 通道 `pm path` 拿到对方安装包，
+  复制到本应用外部目录（解析完立即删），逐个读 `classes*.dex`，把崩溃帧对应的方法体读出来。
+- 展示的是两样「没有混淆、必须留着」的东西：
+  - **它调用了哪些框架/库方法**：`String.length`、`Resources.getColor`、`JSONObject.get`……
+    配上 `Caused by: NullPointerException` 就能判断是空串、资源缺失还是 JSON 越界；
+  - **它引用了哪些字符串常量**：价格字段名、URL、错误模板。
+- 类名/方法名仍是混淆的，这点改变不了——本来就没有对照表。
+- 读不到时如实说原因：没有 shell 通道 / dex 被加固加密 / 帧不在安装包里（热修、插件化）。
+
+### 实测
+
+- 用本项目自己的 release dex 验证：`Symbolizer` 的混淆类 `t4.y1` 里，
+  `g` 方法读出来是 `Context.getAssets`、`AssetManager.open`、`BufferedReader` + 字符串 `mapping.txt`，
+  `b` 方法读出来是 `File.exists`、`File.getName`、`ArrayList.addAll`——和源码逐条对得上。
+- `DexProbeTest` 用真 dex（javac + d8 现编）跑，5 个用例：命中调用、命中字符串、类不存在返回 null、
+  截断/垃圾输入不崩、一句话概括。
+
 ## 1.5.3 · 2026-12-30
 
 ### 自授权改成自动，不再要用户点
