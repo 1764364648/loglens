@@ -868,11 +868,23 @@ object McpTools {
                 "可能原因：① 这次采集没带 events 缓冲（start_capture 的 buffers 里没有 events）；" +
                 "② 事件发生在采集开始之前；③ 这台机器的 events 缓冲已经被别的进程冲掉了。"
         }
-        val newest = marks.takeLast(limit)
+        // 只按时间取最近 N 条会让关键事件被噪声挤掉：实测 300 条 events 里
+        // 启动/终止/异常只有 5 条，其余全是 input_focus（同一秒能刷七八条），
+        // 于是「什么时候启动、什么时候被杀」这两件最该看的事反而不在结果里。
+        // 先保生命周期事件（level > 0），剩下额度再给最近的普通事件，最后按时间排回去。
+        val core = marks.filter { it.level > 0 }
+        val rest = marks.filter { it.level == 0 }
+        val keepCore = if (core.size <= limit) core else core.takeLast(limit)
+        val budget = limit - keepCore.size
+        val keepRest = if (budget > 0) rest.takeLast(budget) else emptyList()
+        val newest = (keepCore + keepRest).sortedBy { it.at ?: 0L }
         val sb = StringBuilder(512)
-        sb.append(pkg).append(" 的时间轴：共 ").append(marks.size).append(" 条事件")
-        if (newest.size < marks.size) sb.append("，只列最近 ").append(newest.size)
-        sb.append("\n图例：↑启动  ↓终止  ⚠异常退出\n")
+        sb.append(pkg).append(" 的时间轴：共 ").append(marks.size).append(" 条事件，")
+            .append("其中生命周期事件（启动/终止/异常）").append(core.size).append(" 条")
+        if (core.size > keepCore.size) sb.append("，只列最近 ").append(keepCore.size)
+        if (keepRest.isNotEmpty()) sb.append("；另附最近 ").append(keepRest.size).append(" 条其他事件")
+        sb.append('\n')
+        sb.append("图例：↑启动  ↓终止  ⚠异常退出  ·其他\n")
         sb.append("─".repeat(40)).append('\n')
         newest.forEach { m ->
             val icon = when (m.level) {
@@ -883,6 +895,10 @@ object McpTools {
             }
             sb.append(icon).append(' ').append(DiagRepo.fmt(m.at))
                 .append("  ").append(m.tag).append("  ").append(m.text.take(200)).append('\n')
+        }
+        if (core.isEmpty()) {
+            sb.append("\n这台机器的 events 里没有启动/终止记录——不代表应用没启停过，")
+                .append("可能是 events 缓冲里只留下了 activity 生命周期之类的条目。")
         }
         sb.toString()
     }
