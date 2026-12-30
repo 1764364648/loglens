@@ -143,8 +143,9 @@ object McpTools {
                 "崩溃后系统侧的收尸与 ANR 记录，已按 `Lnn |` 编号并标 `>>` 在崩溃头那一行。" +
                 "参数二选一：signature 精确指定签名，或 index 用 list_crashes 里的序号。",
             schema = schema(
-                "signature" to str("崩溃签名，例如 java.lang.IllegalStateException；与 index 二选一"),
-                "index" to int("list_crashes 返回的序号，0 表示最近那次", 0, 49, 0)
+                "signature" to str("崩溃签名，例如 java.lang.IllegalStateException；与 index/time 三选一"),
+                "time" to str("崩溃发生时间，直接抄 list_crashes 里那行的时间戳，可以只给到秒（如 12-30 15:10:33）"),
+                "index" to int("list_crashes 返回的序号，0 表示最近那次；注意序号会随新崩溃滚入而变化，跨调用优先用 time", 0, 49, 0)
             )
         ),
         ToolDef(
@@ -357,12 +358,21 @@ object McpTools {
             else -> o.put("phase", "idle")
         }
         o.put("total_lines_read", st.total)
-        o.put("session_crashes", st.crashes)
-        o.put("memory_window_lines", snap.size)
+        // `session_crashes` 原来是 CrashStats 的**行级**计数（崩溃头行数），跟 crash_episodes
+        // 的**组级**口径对不上：实测同一份缓冲里 session_crashes=12、crash_episodes=6，
+        // 调用方看到两个数只会认为其中一个是假的。改成同口径——只算本次采集启动后的组数，
+        // 采集之前就读进缓冲的历史崩溃不算「本次会话崩溃」。
+        val startedAt = (state as? CaptureController.State.Capturing)?.startedAt ?: 0L
+        val live = if (startedAt <= 0) 0 else episodes.count { ep ->
+            (CrashEpisodes.parseTime(ep.time) ?: 0L) >= startedAt
+        }
+        o.put("session_crashes", live)
         o.put("crash_rows_kept", crashKept.size)
         o.put("analysis_pool_lines", pool.size)
         o.put("crash_episodes", episodes.size)
+        o.put("crash_episodes_note", "含采集启动前就读进缓冲的历史崩溃；session_crashes 只算本次采集之后")
         o.put("distinct_crash_signatures", sigs)
+        o.put("memory_window_lines", snap.size)
         if (snap.isNotEmpty()) {
             o.put("window_oldest_time", snap.last().time)
             o.put("window_newest_time", snap.first().time)
@@ -409,7 +419,8 @@ object McpTools {
                 .append("  ·  ").append(ep.kind).append("  ·  本体 ").append(ep.bodyLines).append(" 行\n")
             sb.append("    ").append(ep.title.take(300)).append('\n')
         }
-        sb.append("\n用 get_crash({index:N}) 或 get_crash({signature:\"...\"}) 取完整堆栈与前因。")
+        sb.append("\n用 get_crash({time:\"<那行的时间戳>\"}) 取完整堆栈与前因——按时间定位最稳；" +
+            "也可以用 index:N 或 signature:\"...\"，但序号会随新崩溃滚入而变。")
         return sb.toString()
     }
 
@@ -420,23 +431,39 @@ object McpTools {
         if (episodes.isEmpty()) return "内存里没有崩溃段，先看 loglens_status 确认是否在采集。"
 
         val sigArg = a.optString("signature", "").trim().takeIf { it.isNotEmpty() }
+        val timeArg = a.optString("time", "").trim().takeIf { it.isNotEmpty() }
         val picked: CrashEpisode? = if (sigArg != null) {
             val norm = if (sigArg.startsWith("c|")) sigArg else "c|$sigArg"
             episodes.firstOrNull { it.sig == norm }
                 ?: episodes.firstOrNull { it.sig.removePrefix("c|").equals(sigArg, ignoreCase = true) }
+        } else if (timeArg != null) {
+            // 序号会变：实测 list_crashes 说 [0] 是 pid 28040，紧接着 get_crash({index:0})
+            // 拿到的却是 pid 14216——两次调用之间崩溃保留区滚进了新行。给一个按时间锁定的入口。
+            episodes.firstOrNull { it.time.startsWith(timeArg) }
+                ?: episodes.firstOrNull { it.time.contains(timeArg) }
         } else {
             val idx = a.optInt("index", 0).coerceIn(0, episodes.lastIndex)
             episodes.getOrNull(idx)
         }
         if (picked == null) {
             val avail = episodes.map { it.sig.removePrefix("c|") }.distinct().take(15)
-            return "找不到签名 `$sigArg`。内存里现有的签名：\n" + avail.joinToString("\n") { " - $it" }
+            val what = if (sigArg != null) "签名 `$sigArg`" else "时间 `$timeArg`"
+            return "找不到$what 对应的崩溃。内存里现有的签名：\n" +
+                avail.joinToString("\n") { " - $it" } +
+                "\n现有崩溃的时间：\n" + episodes.take(15).joinToString("\n") { " - ${it.time}  ${it.sig.removePrefix("c|")}" }
         }
 
-        // 用未被筛选过的完整证据池补前因：只扫崩溃行的话，崩溃前那几条 W/I 早就被筛没了
-        val pool = AppGraph.logs.analysisPool().ifEmpty { AppGraph.logs.crashKept() }
+        // 坐标系必须对齐：`CrashEpisode` 里的 from / to / headIdx 全是 **crashKept 的下标**。
+        // 之前把 lines 直接传成 analysisPool（793 行的另一套下标），episodes 的分支又因为
+        // `pool === lines` 判成「同一份」，跳过按 id 重定位，于是拿崩溃下标去切证据池——
+        // 切到的是 12-29 那一片旧 r8 堆栈，崩溃头也在区间外，`>>` 一行都不出现。
+        // 实测「12-30 15:10 的 SIGABRT」下面挂着「12-29 10:00:58 的 at c1.i.m」就是这个。
+        // 正确做法：lines 用崩溃列表（坐标系一致），证据池只当 contextPool 补前因。
+        val kept = AppGraph.logs.crashKept()
+        if (kept.isEmpty()) return "内存里没有崩溃段，先看 loglens_status 确认是否在采集。"
+        val pool = AppGraph.logs.analysisPool().ifEmpty { kept }
         val seg = LogSegment.buildEpisodes(
-            lines = pool,
+            lines = kept,
             eps = listOf(picked),
             redactOn = true,
             dedupe = true,

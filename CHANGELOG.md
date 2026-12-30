@@ -1,3 +1,28 @@
+## 1.6.33 — 坐标系错位：崩溃下标被套到了另一份池子上
+
+1.6.32 改的「池子方向」没碰到真问题。`get_crash` 里 `lines` 传的是 `analysisPool()`
+（793 行），而 `eps` 来自 `CrashEpisodes.scan(crashKept())`（154 行）——`CrashEpisode`
+的 `from / to / headIdx` 全是 **crashKept 的下标**。因为 `pool === lines` 被判成「同一份」，
+按 id 重定位整段被跳过，于是拿崩溃下标直接去切证据池：切到的是 12-29 那一片旧 r8 堆栈，
+崩溃头落在区间外，`>>` 一个都不出现。所谓「前因跨天」从头到尾都是这个错位。
+
+三处修：
+
+1. `get_crash` 的 `lines` 改用 `crashKept()`（与 eps 同坐标系），`analysisPool()` 只当
+   `contextPool` 补前因。
+2. `>>` 改成按崩溃头 id 比对，不再只看 `LogEntry.isCrash`——崩溃头（`Abort message`、
+   tombstone 的 `*** ***`）未必带这个位，之前等于整段没有入口标记。
+3. 取本体也卡时间窗（`BODY_GAP_MS = 2s`）：稀疏池里崩溃头后面紧接的可能已是下一场崩溃，
+   光按行数往后延会把两场缝在一起。
+
+顺带两个口径/易用性修复：
+
+- `session_crashes` 原来是行级计数，和 `crash_episodes` 的组级口径打架（实测 12 vs 6，
+  调用方只会认为其中一个是假的）。改成只算本次采集启动后的组数，另附
+  `crash_episodes_note` 说明两组数各含什么。
+- `get_crash` 新增 `time` 参数。序号靠不住：实测 `list_crashes` 说 `[0]` 是 pid 28040，
+  紧接着 `get_crash({index:0})` 拿到 pid 14216——两次调用之间缓冲区滚进了新行。
+
 ## 1.6.32 — 前因错配的真正原因是池子方向反了，不是时间窗
 
 1.6.31 把时间戳解析修好了，`list_crashes` 立刻见效：16 组降到 6 组，native 崩溃从 1 行

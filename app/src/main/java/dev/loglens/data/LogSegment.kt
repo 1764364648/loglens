@@ -156,7 +156,7 @@ object LogSegment {
         if (lines.isEmpty()) return PreparedSegment(emptyList(), "", 0, redactOn, emptyList())
         val w = widen(lines, ep, contextPool)
         if (w.from > w.to) return PreparedSegment(emptyList(), "", 0, redactOn, emptyList())
-        return render(w.src.subList(w.from, w.to + 1), redactOn, dedupe)
+        return render(w.src.subList(w.from, w.to + 1), redactOn, dedupe, headId = w.src.getOrNull(w.headIdx)?.id)
     }
 
     /**
@@ -175,6 +175,9 @@ object LogSegment {
 
     /** 前因最多回溯多久：分析池是筛选后的稀疏池，不设时间窗会倒回很远的旧日志 */
     private const val CONTEXT_WINDOW_MS = 60_000L
+
+    /** 取本体时向后最多跨多久：稀疏池里崩溃头后面紧接的可能已是下一场崩溃 */
+    private const val BODY_GAP_MS = 2_000L
 
     private fun widen(lines: List<LogEntry>, ep: CrashEpisode, pool: List<LogEntry>?): Widen {
         val same = pool == null || pool === lines
@@ -202,7 +205,18 @@ object LogSegment {
                     from--
                     back++
                 }
-                val to = (idx + tail).coerceAtMost(p.lastIndex)
+                // 往后取本体也要卡时间窗：证据池是稀疏池，崩溃头后面紧跟的可能就是
+                // 下一场崩溃的堆栈，光按行数往后延 tail 行会把两场崩溃缝在一起。
+                // 不按 pid 卡——tombstone 的 `pid:` / `Build fingerprint` 行 pid 对不上，
+                // 卡 pid 反而会把同一块重新撕开。
+                var to = idx
+                var fwd = 0
+                while (to < p.lastIndex && fwd < tail) {
+                    val nextMs = CrashEpisodes.parseTime(p[to + 1].time)
+                    if (headMs > 0 && nextMs > 0 && nextMs - headMs > BODY_GAP_MS) break
+                    to++
+                    fwd++
+                }
                 if (from <= to) return Widen(p, from, to, idx)
             }
         }
@@ -264,7 +278,7 @@ object LogSegment {
                     " · 本体 ${ep.bodyLines} 行 · 同签名共 ${ep.repeats} 次\u27eb"
             )
             if (w.from > w.to) return@forEachIndexed
-            val seg = render(w.src.subList(w.from, w.to + 1), redactOn, dedupe, no)
+            val seg = render(w.src.subList(w.from, w.to + 1), redactOn, dedupe, no, w.src.getOrNull(w.headIdx)?.id)
             ids.addAll(seg.ids)
             out.addAll(seg.lines)
             no += seg.lines.size
@@ -284,7 +298,15 @@ object LogSegment {
         slice: List<LogEntry>,
         redactOn: Boolean,
         dedupe: Boolean,
-        baseNo: Int = 1
+        baseNo: Int = 1,
+        /**
+         * 崩溃头那行的 id，命中就标 `>>`。
+         *
+         * 光靠 [LogEntry.isCrash] 不够：崩溃头（`Abort message`、tombstone 的 `*** ***`）
+         * 未必带 isCrash 位，实测整段出来一个 `>>` 都没有，AI 只能自己在几十行里猜入口。
+         * 按 id 比对还顺带免疫折叠——折叠会把区间下标重排，id 不会。
+         */
+        headId: Long? = null
     ): PreparedSegment {
         val chunks = if (dedupe) {
             collapse(slice)
@@ -298,11 +320,12 @@ object LogSegment {
         var heads = 0
 
         fun emit(idx: Int, id: Long, body: String, head: Boolean = false) {
+            val mark = head || (headId != null && id == headId)
             ids.add(id)
-            if (head) heads++
+            if (mark) heads++
             out.add(
                 "L${baseNo + idx - 1} | " +
-                    (if (head) ">> " else "") +
+                    (if (mark) ">> " else "") +
                     (if (redactOn) redact(body) else body)
             )
         }
