@@ -308,7 +308,12 @@ object ShellRunner {
 
         // 第二段：真起 su 验一次 uid=0。这一步才会被面具弹授权框，才是慢的那一步。
         for (path in candidates) {
-            val r = runSu(path, "id", 8_000)
+            // 先用自适应语法确认到底哪条能拿到 uid=0，再拿它跑 id
+            val style = detectSuStyle(path)
+            val r = if (style != 0) runSu(path, "id", 8_000) else {
+                // 三种语法都不通，多半是没授权；仍按第一种试一次，好把授权框弹出来
+                runProcess(suArgv(path, "id", 1), 8_000)
+            }
             if (r.code == 0 && r.stdout.contains("uid=0")) {
                 rootProbe = true
                 rootProbeAt = System.currentTimeMillis()
@@ -557,8 +562,58 @@ object ShellRunner {
      * 所以这里**不自己拼引号**（拼了反而会被 su 二次解析吃掉）。各实现都支持这种写法：
      * Magisk `su -c id`、KernelSU / APatch 同形。
      */
-    private fun runSu(suPath: String, command: String, timeoutMs: Long): Result =
-        runProcess(listOf(suPath, "-c", command), timeoutMs)
+    /**
+     * 各家 su 的调用语法不一样，之前一律按面具的 `su -c CMD` 走，实测在 toybox su 上直接失败：
+     *
+     *   /system/xbin/su -c 'id -u'
+     *   -> su: invalid uid/gid '-c'
+     *   -> 输出 2000（还是 app 自己）
+     *
+     * toybox 的 su 把 `-c` 当成了 UID 位置参数。结果是：root 探测永远失败
+     *（rootAvailable()=false），App 于是退到 liblog 直读；而子进程路径用同一个错语法，
+     *  `logcat -b main,system,crash -v threadtime` 根本没跑起来，窗口里只剩 App 自己的几行
+     *  ——这就是 list_crashes / get_context 连挂多轮的现场。
+     *
+     * 这里不再赌某一种写法：依次试 3 种，谁真能拿到 uid=0 就用谁，进程内缓存。
+     *   1) su -c CMD            （Magisk / SuperSU / KernelSU）
+     *   2) su 0 sh -c CMD       （toybox：su UID [CMD...]）
+     *   3) su root sh -c CMD
+     */
+    private fun suArgv(suPath: String, command: String, style: Int): List<String> = when (style) {
+        2 -> listOf(suPath, "0", "sh", "-c", command)
+        3 -> listOf(suPath, "root", "sh", "-c", command)
+        else -> listOf(suPath, "-c", command)
+    }
+
+    /** 探测到的 su 语法：0 未测，1 `-c`，2 `0 sh -c`，3 `root sh -c` */
+    private var suStyle = 0
+
+    private fun detectSuStyle(suPath: String): Int {
+        if (suStyle != 0) return suStyle
+        for (style in intArrayOf(1, 2, 3)) {
+            val r = runProcess(suArgv(suPath, "id -u", style), 6_000)
+            if (r.code == 0 && r.stdout.trim() == "0") {
+                suStyle = style
+                break
+            }
+        }
+        return suStyle
+    }
+
+    private fun runSu(suPath: String, command: String, timeoutMs: Long): Result {
+        val style = detectSuStyle(suPath)
+        val first = runProcess(suArgv(suPath, command, if (style == 0) 1 else style), timeoutMs)
+        if (first.code == 0 || style != 0) return first
+        // 探测没成功（可能是授权框刚弹还没点）：再把剩下两种试一遍
+        for (s in intArrayOf(1, 2, 3)) {
+            val r = runProcess(suArgv(suPath, command, s), timeoutMs)
+            if (r.code == 0) {
+                suStyle = s
+                return r
+            }
+        }
+        return first
+    }
 
     /** 拉进程 + 双线程读流 + 超时兜底。所有通道共用这一段，避免三份不一致的读流代码 */
     private fun runProcess(argv: List<String>, timeoutMs: Long): Result {
@@ -670,8 +725,23 @@ object ShellRunner {
         // 除了本应用自己的日志什么都看不到。这里把 argv 原样拼成一行送给 su -c。
         if (rootAvailable()) {
             val line = args.joinToString(" ") { quote(it) }
-            runCatching { ProcessBuilder(rootSuPath ?: "su", "-c", line).start() }
-                .getOrNull()?.let { return it }
+            val su = rootSuPath ?: "su"
+            val style = detectSuStyle(su)
+            if (style != 0) {
+                runCatching { ProcessBuilder(suArgv(su, line, style)).start() }
+                    .getOrNull()?.let { return it }
+            }
+            // 语法还没探出来：三种依次起，谁先起来用谁
+            for (s in intArrayOf(1, 2, 3)) {
+                val p = runCatching { ProcessBuilder(suArgv(su, line, s)).start() }.getOrNull() ?: continue
+                // 起得来不代表跑得通（invalid uid/gid 那句是立刻退出的），给它一点时间看一眼
+                Thread.sleep(120)
+                if (p.isAlive) {
+                    suStyle = s
+                    return p
+                }
+                runCatching { p.destroy() }
+            }
         }
         if (permissionGranted(PERM_READ_LOGS)) {
             runCatching { ProcessBuilder(*args).start() }.getOrNull()?.let { return it }
