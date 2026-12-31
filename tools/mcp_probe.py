@@ -60,6 +60,10 @@ CASES = [
     # 空 query 会被工具正确拒掉（"query 不能为空"），所以用一个必然有结果的宽条件：
     # level:f 只按 FATAL 级别筛，注入的 5 行全是 F，一条都筛不出来就说明行真没进窗口。
     ("search_logs", {"limit": 5, "query": "level:f"}),
+    # 注入的五行全是 F，窗口里一条 F 都没有。得先分清是「F 这一级收不到」还是
+    # 「窗口里根本没有 E/F 级」：模拟器上 E 级的 avc: denied 是满屏刷的，
+    # level:e 一条都筛不出来，就说明级别这一层整体没落进窗口，跟注入无关。
+    ("search_logs", {"limit": 5, "query": "level:e"}),
     ("get_context", {"id": "__from_search__", "before": 1, "after": 1}),
     ("list_crashes", {"limit": 5}),
     ("get_crash", {"index": 0}),
