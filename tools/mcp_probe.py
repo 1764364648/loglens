@@ -236,9 +236,13 @@ def main():
                 # 只有这一条能说清。上一轮 search_logs 报「内存窗口是空的」，
                 # 而 logd 里 App 的 logdr 明明连上了（UID=10094 PID=1692），
                 # 到底是引擎没起来还是起来了没收到行，必须看 status 才不靠猜。
-                st = c.rpc("tools/call", {"name": "loglens_status", "arguments": {}})
-                print("\n[diag] start_capture 之后的 loglens_status：")
-                print(text_of((st or {}).get("result") or {})[:900])
+                st_code, st_body = c.rpc("tools/call", {"name": "loglens_status", "arguments": {}})
+                try:
+                    parsed = json.loads(st_body)
+                except Exception:
+                    parsed = {}
+                print("\n[diag] start_capture 之后的 loglens_status（HTTP %s）：" % st_code)
+                print(text_of((parsed or {}).get("result") or {})[:900])
                 print("")
 
     bad = [r for r in rows if not r[2]]
