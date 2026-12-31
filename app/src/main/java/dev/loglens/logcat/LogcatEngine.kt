@@ -558,7 +558,19 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
             // 于是 search_logs / list_crashes / get_context 全查不到东西 —— 看起来像采集坏了。
             // native 直读那条路的 mask 本来就只开 main/system/crash（不含 events），
             // 这里跟它对齐。
-            add(if (globalMode) "main,system,crash" else LogBuffer.mainSources(buffers))
+            // 每个 buffer 单独一个 -b，不要写成 `-b main,system,crash`。
+            // 逗号串起来是 AOSP 版 logcat 的语法；toybox 版（ATD / 部分 ROM）不认，
+            // 会把它当成一个名叫 "main,system,crash" 的缓冲，直接报错退出。
+            // 现场证据：同一台机器上 events 流用的是单个 -b events，它读到了 54 条
+            // 系统事件（含 am_proc_start）；而主线用逗号串接，readNative/readStdout
+            // 一个字节都拿不到，窗口只剩下 App 自己的几行。
+            // probe 侧独立复核也一致：`logcat -b main -d -t 1` 能出 2 行。
+            val bufNames = (if (globalMode) "main,system,crash" else LogBuffer.mainSources(buffers))
+                .split(",").map { it.trim() }.filter { it.isNotEmpty() }
+            for (b in bufNames) {
+                add("-b")
+                add(b)
+            }
             if (useBin) {
                 // 二进制输出：logcat 不再拼 "12-29 19:40:01.123 1234 5678 I Tag: msg" 这行文本
                 add("-B")
