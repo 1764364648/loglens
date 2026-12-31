@@ -18,6 +18,18 @@ object AppGraph {
     lateinit var procs: ProcNames
         private set
 
+    /**
+     * 日志通路被系统限制时的那句结论（荣耀/华为 AP 日志关闭等）。
+     *
+     * 采集引擎自己知道这件事（`LogcatEngine.apBlocked` + 具体 hint），
+     * 但 MCP 的 `loglens_status` 拿不到引擎实例，于是实测出现最坏的一种状态：
+     * 系统正在丢弃所有日志、窗口里只有本应用自己写的 10 行诊断，
+     * status 却照报 `capturing=true` +「采集还在补启动前的历史，这不是数据丢了」。
+     * 把这个结论放到全局，让所有读状态的地方都能如实说。
+     */
+    @Volatile
+    var logChannelBlockHint: String? = null
+
     /** 幂等安装；重复调用（例如测试之间）直接换成新的实例 */
     fun install(
         logs: LogRepository = LogRepository(),

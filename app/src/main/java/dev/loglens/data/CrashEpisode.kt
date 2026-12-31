@@ -115,11 +115,17 @@ object CrashEpisodes {
                 if (near) start-- else break
             }
 
-            val body = lines.subList(i, end + 1)
+            // 本体尾部常挂一行「空消息的续行」（`·/AndroidRuntime: ` 这种）：
+            // 实测 list_crashes 报「本体 28 行」，点进去第 28 行是空的，
+            // 读起来像多收了一条不属于崩溃的内容。裁剪时至少保留崩溃头这一行。
+            // 注意 i = end + 1 仍按原 end 前进，否则会把裁掉的空行再扫一遍、切出重复组。
+            var trimmedEnd = end
+            while (trimmedEnd > i && lines[trimmedEnd].message.isBlank()) trimmedEnd--
+            val body = lines.subList(i, trimmedEnd + 1)
             raw.add(
                 CrashEpisode(
                     from = start,
-                    to = end,
+                    to = trimmedEnd,
                     headIdx = i,
                     sig = signatureOf(body),
                     kind = kindOf(body),

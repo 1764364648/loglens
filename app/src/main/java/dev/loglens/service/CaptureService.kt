@@ -58,7 +58,19 @@ class CaptureService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> {
-                CaptureController.stop()
+                // 只停「这条命令发出的那一刻」那个会话。
+                // 实测踩过：control_capture({action:"stop"}) 先同步调 CaptureController.stop()，
+                // 再发一条 ACTION_STOP 给本服务；调用方紧接着 start_capture，新会话已经起来了，
+                // 这条迟到的 ACTION_STOP 才被主线程处理，把刚起的新会话又停掉——
+                // 现象是 start_capture 回「已发起」，10 秒后 status 还是 idle、总行数 2。
+                // 带了 sid 就只在 sid 仍是当前会话时才停；通知上的「停止」不带 sid，照常停当前。
+                val sid = intent.getLongExtra(EXTRA_SID, -1L)
+                val cur = CaptureController.sessionId()
+                if (sid < 0L || sid == cur) {
+                    CaptureController.stop()
+                } else {
+                    SelfLog.w("capture", "忽略迟到的 ACTION_STOP：sid=$sid 当前=$cur（新会话已起，不停）")
+                }
                 shutdown()
                 return START_NOT_STICKY
             }
@@ -142,6 +154,11 @@ class CaptureService : Service() {
         if (!foregroundStarted) return
         val nm = getSystemService(NotificationManager::class.java) ?: return
         if (state is CaptureController.State.Idle) {
+            // 暂停中的暂停态会话，state 可能被引擎的 onExit 抢成 Idle（主动暂停时 onExit 应当
+            // return，但竞态挡不住全部路径）。这时候撤通知 = 前台服务失去前台身份 =
+            // 进程降级成缓存进程被冻结/回收。实测控制台 pause 之后 8765 端口直接不通、
+            // 必须手动打开 App 才能恢复，就是这一路撞的。所以暂停期间一律不许撤。
+            if (CaptureController.isPaused()) return
             // 会话结束：撤掉，而不是再推一条「等待开始」把胶囊重新点亮
             lastPostKey = null
             runCatching { nm.cancel(NOTI_ID) }
@@ -151,9 +168,11 @@ class CaptureService : Service() {
         val notif = buildNotification(state, paused)
         if (key != lastPostKey) {
             lastPostKey = key
-            // 暂停 / 继续 / 新会话属于「形态变化」：先撤再发，让系统当成一次全新的上岛请求。
-            // 各家 ROM 对原地更新基本不理——文案不换、秒表照走、恢复后也不重新弹胶囊。
-            runCatching { nm.cancel(NOTI_ID) }
+            // 暂停 / 继续 / 新会话属于「形态变化」。原来先 cancel 再 startForeground，
+            // 中间那一瞬服务已经不在前台名单里；只要 startForeground 在这一瞬抛一次
+            // （Android 12+ 后台起前台本就受限），服务就永久掉出前台，进程随即被回收。
+            // 改成：先原地更新，再补一次 startForeground 重新声明——任何一步失败都不至于掉前台。
+            runCatching { nm.notify(NOTI_ID, notif) }
             runCatching { startForegroundCompat(notif) }
         } else {
             // 同一种形态里的数值刷新（条数、崩溃数）：原地更新就够，别每 2 秒闪一下
@@ -450,6 +469,8 @@ class CaptureService : Service() {
         const val ACTION_START = "dev.loglens.START"
         const val ACTION_STOP = "dev.loglens.STOP"
         const val ACTION_PAUSE_TOGGLE = "dev.loglens.PAUSE_TOGGLE"
+        /** 停止命令绑定到哪个会话代号；不带（-1）表示「停当前」 */
+        const val EXTRA_SID = "dev.loglens.EXTRA_SID"
         private const val CHANNEL_ID = "capture"
         private const val NOTI_ID = 1001
         /** 失败说明用的普通通知：不带前台身份，用户随时可以划掉 */
@@ -496,7 +517,10 @@ class CaptureService : Service() {
         }
 
         fun stop(context: Context) {
-            context.startService(Intent(context, CaptureService::class.java).setAction(ACTION_STOP))
+            val intent = Intent(context, CaptureService::class.java)
+                .setAction(ACTION_STOP)
+                .putExtra(EXTRA_SID, CaptureController.sessionId())
+            context.startService(intent)
         }
 
         /** UI 侧停止后立刻补一枪撤通知：服务那边只要有一环没走到，通知就变「残岛」 */

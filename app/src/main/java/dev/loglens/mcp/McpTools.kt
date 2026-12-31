@@ -338,7 +338,13 @@ object McpTools {
         val state = CaptureController.state.value
 
         val o = JSONObject()
-        o.put("capturing", state is CaptureController.State.Capturing)
+        // 暂停时 state 仍是 Capturing，于是 capturing=true 和 phase="paused"、paused=true
+        // 同时出现在一份 status 里——实测调用方读到「正在采集」就不会去看 paused 了。
+        // capturing 的语义定死为「现在正在往窗口里收新行」，引擎是否活着另给 engine_running。
+        val engineRunning = state is CaptureController.State.Capturing ||
+            state is CaptureController.State.Preparing
+        o.put("capturing", state is CaptureController.State.Capturing && !CaptureController.isPaused())
+        o.put("engine_running", engineRunning)
         when (state) {
             is CaptureController.State.Capturing -> {
                 // 原来只有非采集态才写 phase，采集态只写 capturing=true。
@@ -362,6 +368,38 @@ object McpTools {
             else -> o.put("phase", "idle")
         }
         o.put("total_lines_read", st.total)
+        // 目标与模式必须无条件给：原来只在 Capturing 分支里写 target_package / mode，
+        // 实测 preparing 与 idle 时整段消失，调用方没法核对「到底在采谁、是不是整机」。
+        // 会话参数还在（暂停/准备中）就照实报，连 paused 一起给。
+        CaptureController.currentArgs()?.let { args ->
+            o.put("target_package", args.app.packageName)
+            o.put("target_label", args.app.label)
+            o.put("target_uid", args.app.uid)
+            o.put("mode", if (args.globalMode) "global" else "package")
+            o.put("mode_note", if (args.globalMode) "整机：不按 uid 过滤，连系统层一起抓"
+            else "单应用：只留 uid ${args.app.uid} 的行")
+            o.put("buffers", LogBuffer.encode(args.buffers))
+            o.put("save_to_file", args.saveToFile)
+            o.put("paused", CaptureController.isPaused())
+        } ?: o.put("target_note", "当前没有会话（已停止或从未开始）")
+        // preparing 超过 8 秒就说明「引擎拉起来了但一行都没来」——单应用目标这段时间不打日志时
+        // 就是这个样子，实测卡了 33 秒还报 preparing + capturing=false，读起来像采集失败。
+        // 引擎进程活着就不该谎报「还在准备」。
+        if (state is CaptureController.State.Preparing) {
+            CaptureController.currentArgs()?.let {
+                // 原来是 phase="capturing" + capturing=true 把 preparing 掩盖掉，
+                // 但那一刻窗口里可能一行都还没有，报「正在采集」与事实不符。
+                // 现在 capturing 的语义是「确实有新行进来」，preparing 就如实报 preparing，
+                // 用 engine_running=true 表达「引擎活着」，用 phase_note 说清为什么还没行。
+                o.put("phase", "preparing")
+                o.put("capturing", false)
+                o.put(
+                    "phase_note",
+                    "引擎已拉起（engine_running=true），但目标这段时间没有新日志（单应用目标常这样）。" +
+                        "不是采集失败；memory_window_lines 不涨就是目标没打日志。"
+                )
+            }
+        }
         // `session_crashes` 原来是 CrashStats 的**行级**计数（崩溃头行数），跟 crash_episodes
         // 的**组级**口径对不上：实测同一份缓冲里 session_crashes=12、crash_episodes=6，
         // 调用方看到两个数只会认为其中一个是假的。改成同口径——只算本次采集启动后的组数，
@@ -406,6 +444,26 @@ object McpTools {
                 "窗口是空的：要么还没开始采集，要么刚被新会话替换/清空过。此时没有任何行可供 search_logs / get_context 查询。"
             )
         }
+        // 通道被封的结论必须出现在 status 里。
+        // 实测现场：MagicOS 的「AP 日志」开关被关掉，logcat 只吐本应用自己写的 10 行诊断，
+        // 而 status 照报 capturing=true +「采集还在补启动前的历史，这不是数据丢了」——
+        // 三句话全是错的，调用方会一直等一个永远不来的数据。
+        val blockHint = AppGraph.logChannelBlockHint
+        o.put("log_channel_blocked", blockHint != null)
+        blockHint?.let { hint ->
+            o.put("log_channel_blocked", true)
+            o.put("log_channel_note", hint)
+            o.put(
+                "log_channel_effect",
+                "系统正在丢弃或加密日志输出：窗口里几乎只有本应用自己写的诊断行。" +
+                    "此时 search_logs / list_crashes / timeline 的 0 命中，都不代表目标没打日志、没崩溃。"
+            )
+            // 覆盖掉「还在补历史」那句：那里默认通道是通的，这里通道本身不通。
+            o.put(
+                "window_note",
+                "窗口几乎没有新行进来（当前 ${snap.size} 行），不是采集卡住、也不是在补历史，是没有日志被下发。"
+            )
+        }
         o.put("redact_default", true)
         return o.toString(2)
     }
@@ -416,13 +474,22 @@ object McpTools {
         CrashEpisodes.scan(AppGraph.logs.crashKept()).sortedByDescending { it.from }
 
     private fun listCrashes(a: JSONObject): String {
-        val limit = (a.optInt("limit", 20)).coerceIn(1, 50)
+        val rawLimit = a.optInt("limit", 20)
+        val limit = rawLimit.coerceIn(1, 50)
+        // limit=0 原来静默给 1 组：调用方传 0 想「不列详情」，拿到 1 组还以为筛过。
+        val limitNote = if (rawLimit != limit) {
+            "注意：limit=$rawLimit 超出 1..50，已按 $limit 处理。\n"
+        } else ""
         val sinceRaw = a.optString("since", "").trim()
         val sinceMs = if (sinceRaw.isEmpty()) null else parseAge(sinceRaw)
         if (sinceRaw.isNotEmpty() && sinceMs == null) {
             // 静默忽略一个没解析出来的参数，等于把「最近 10 分钟」当成「全部」——
             // 调用方会以为筛过了。宁可回一句格式错。
-            return "since 解析不出来：收到 `$sinceRaw`。写成 30s / 10m / 2h / 1d 这种带单位的。"
+            // 这里还要说清 since 是**相对时长**：实测传 "2099-01-01 00:00:00" 这种
+            // 绝对时间点会被拒，而提示只说「写成 30s/10m」，没交代它压根不收时间点。
+            return "since 解析不出来：收到 `$sinceRaw`。\n" + limitNote +
+                "since 的意思是「最近多久以内」，只收 30s / 10m / 2h / 1d 这种带单位的相对时长，" +
+                "不收绝对时间点。要按某个时刻筛，先 list_crashes 看时间，再用 get_crash({time:\"…\"}) 取那一组。"
         }
         val all = episodesNewestFirst()
         val filtered = if (sinceMs == null) all else all.filter { ep ->
@@ -430,37 +497,56 @@ object McpTools {
             System.currentTimeMillis() - t <= sinceMs
         }
         if (filtered.isEmpty()) {
-            return if (all.isEmpty()) {
-                "内存里没有崩溃段。\n" +
+            // limitNote 原来只在有崩溃时输出；实测这个分支（保留区为空）恰恰是最需要说
+            // 「你传的 limit=0 被改成了 1」的地方，否则调用方以为拿到了 0 组是筛出来的。
+            if (all.isEmpty()) {
+                val blockedNote = if (AppGraph.logChannelBlockHint != null) {
+                    "注意：当前日志通道被系统限制（系统正在丢弃日志），" +
+                        "保留区为空也可能只是没有日志进来，不代表目标没崩溃。\n"
+                } else ""
+                return limitNote + blockedNote + "崩溃保留区里没有崩溃段。\n" +
                     "可能原因：① 还没开始采集；② 这个应用这次没崩；③ 崩溃发生在采集之前（历史日志不算会话崩溃）。\n" +
                     "建议：先调 loglens_status 确认 capturing 和 memory_window_lines。"
             } else {
                 // 原来把 sinceMs 原样吐出来，实测显示成 since=600000 ——
                 // 用户输入的是 10m，读到一个毫秒数只会以为哪里算错了。
-                "最近 $sinceRaw 内没有崩溃，但内存里共有 ${all.size} 组。去掉 since 再看，" +
+                return limitNote + "最近 $sinceRaw 内没有崩溃，但崩溃保留区里共有 ${all.size} 组。去掉 since 再看，" +
                     "或调大 since（30s / 10m / 2h / 1d）。"
             }
         }
         val keep = filtered.take(limit)
         val sb = StringBuilder(256)
-        sb.append("内存里共 ").append(all.size).append(" 组崩溃")
+        sb.append(limitNote)
+        // 「内存里」不准确：这里的 all 来自崩溃保留区（crashKept），里面既有本次采集的崩溃，
+        // 也有采集启动前就从 logcat 环形缓冲读进来的历史崩溃，甚至包括磁盘存档回落的那部分。
+        sb.append("崩溃保留区里共 ").append(all.size).append(" 组崩溃")
         if (filtered.size != all.size) sb.append("，其中最近匹配 ").append(filtered.size).append(" 组")
         if (keep.size < filtered.size) sb.append("，下面只列最近 ").append(keep.size).append(" 组")
         sb.append("：\n")
         val keptRows = AppGraph.logs.crashKept()
-        keep.forEachIndexed { i, ep ->
+        keep.forEach { ep ->
+            // 序号必须是 get_crash({index:N}) 认的那个全局序号。
+            // 原来用的是 keep 列表里的下标：带 since 过滤时 [0] 其实是全量第 3 组，
+            // 照着抄进 get_crash 拿到的是另一组——序号错位比不给序号更坏。
+            val i = all.indexOf(ep)
             val sig = ep.sig.removePrefix("c|")
             val proc = procNameOf(ep.pid, keptRows)
             sb.append("\n[").append(i).append("] ").append(sig)
                 .append("  ×").append(ep.repeats)
                 .append("  ·  ").append(ep.time)
-                .append("  ·  ").append(proc ?: "pid ${ep.pid}")
+                // 进程名读不到时要说清是「读不到」而不是留空：自授权通道下
+                // 别的应用的进程表是拿不到的，空着读起来像数据缺失/解析失败。
+                .append("  ·  ")
+                .append(proc ?: "进程名读不到（pid ${ep.pid}，自授权通道看不到别的应用的进程表）")
                 .append(if (proc != null) " (pid ${ep.pid})" else "")
                 .append("  ·  ").append(ep.kind).append("  ·  本体 ").append(ep.bodyLines).append(" 行\n")
             sb.append("    ").append(ep.title.take(300)).append('\n')
         }
-        sb.append("\n用 get_crash({time:\"<那行的时间戳>\"}) 取完整堆栈与前因——按时间定位最稳；" +
-            "也可以用 index:N 或 signature:\"...\"，但序号会随新崩溃滚入而变。")
+        // 示例必须是真的能查到的：原来写死 `12-31 00:02:31`，实测照抄进去回的是
+        // 「找不到时间 … 对应的崩溃」——给一个查不到的示例，比不给示例更坏。
+        sb.append("\n用 get_crash({time:\"").append(keep.first().time)
+            .append("\"}) 取完整堆栈与前因——按时间定位最稳；" +
+                "也可以用 index:N 或 signature:\"...\"，但序号会随新崩溃滚入而变。")
         return sb.toString()
     }
 
@@ -468,10 +554,19 @@ object McpTools {
 
     private fun getCrash(a: JSONObject): String {
         val episodes = episodesNewestFirst()
-        if (episodes.isEmpty()) return "内存里没有崩溃段，先看 loglens_status 确认是否在采集。"
+        if (episodes.isEmpty()) return "崩溃保留区里没有崩溃段，先看 loglens_status 确认是否在采集。"
 
+        // 传了 signature:"" / time:"" 却被当成「没传」、悄悄退回 index=0：
+        // 实测 signature:"" 直接吐出第 0 组崩溃，调用方以为自己筛过签名了。
+        // 空串是「参数给了但没值」，必须报错，不能降级。
+        for (k in listOf("signature", "time", "index")) {
+            if (a.has(k) && a.optString(k).isNullOrBlank()) {
+                throw IllegalArgumentException("$k 传了空值。要么给个真的值，要么整个字段别传（不传就按 index=0 取最近一组）。")
+            }
+        }
         val sigArg = a.optString("signature", "").trim().takeIf { it.isNotEmpty() }
         val timeArg = a.optString("time", "").trim().takeIf { it.isNotEmpty() }
+        val noSelector = sigArg == null && timeArg == null && !a.has("index")
         val picked: CrashEpisode? = if (sigArg != null) {
             val norm = if (sigArg.startsWith("c|")) sigArg else "c|$sigArg"
             episodes.firstOrNull { it.sig == norm }
@@ -488,7 +583,7 @@ object McpTools {
             if (idxRaw !in 0..episodes.lastIndex) {
                 return "index=" + idxRaw + " 越界：现在一共 " + episodes.size +
                     " 组（有效 0.." + episodes.lastIndex + "）。序号还会随新崩溃滚入而变，" +
-                    "按时间取更稳：get_crash({time:\"12-31 00:02:31\"})。"
+                    "按时间取更稳：get_crash({time:\"" + episodes.first().time + "\"})。"
             }
             episodes[idxRaw]
         }
@@ -507,7 +602,7 @@ object McpTools {
         // 实测「12-30 15:10 的 SIGABRT」下面挂着「12-29 10:00:58 的 at c1.i.m」就是这个。
         // 正确做法：lines 用崩溃列表（坐标系一致），证据池只当 contextPool 补前因。
         val kept = AppGraph.logs.crashKept()
-        if (kept.isEmpty()) return "内存里没有崩溃段，先看 loglens_status 确认是否在采集。"
+        if (kept.isEmpty()) return "崩溃保留区里没有崩溃段，先看 loglens_status 确认是否在采集。"
         val pool = AppGraph.logs.analysisPool().ifEmpty { kept }
         val seg = LogSegment.buildEpisodes(
             lines = kept,
@@ -520,6 +615,12 @@ object McpTools {
         if (seg.lines.isEmpty()) return "这段崩溃在内存里已经没有可用行了，可能已被环形缓冲淘汰。"
 
         val sb = StringBuilder(seg.text.length + 256)
+        if (noSelector) {
+            // 一个选择器都没给就默认吐最近一组：说明里得说清这是默认行为，
+            // 否则调用方会以为「我按当前状态精确取到的那一组」。
+            sb.append("（没给 index / signature / time，按默认取最近一组；" +
+                "保留区里共 ${episodes.size} 组，要别的用 list_crashes 挑。）\n")
+        }
         sb.append("崩溃：").append(picked.sig.removePrefix("c|")).append('\n')
         val proc = procNameOf(picked.pid, kept)
         sb.append("时间：").append(picked.time).append("  ·  ")
@@ -528,7 +629,7 @@ object McpTools {
         sb.append("说明：每行前面的 `Lnn` 是全局行 id（和手机列表里同一条一致），")
         sb.append("`>>` 标在崩溃头那一行；已脱敏。\n")
         sb.append("─".repeat(40)).append('\n')
-        sb.append(seg.text)
+        sb.append(dropTrailingBlankBody(seg.text))
         return sb.toString()
     }
 
@@ -542,14 +643,47 @@ object McpTools {
             QuerySyntax.parseOrThrow(raw)
         } catch (e: QuerySyntax.ParseException) {
             return "查询语法解析失败：${e.message}\n" +
-                "支持的写法：tag: / message: / level: / pid: / package: / is:crash / age:10m，" +
+                "支持的写法：tag: / tag~:（正则匹配 tag）/ message: / level: / pid: / package: / " +
+                // is: 的具体取值不再在这里展开：解析器在取值非法时已经逐个给出可选值，
+                // 两处都列一遍是 20 个字乘二。这里只交代它管什么。
+                "is:（崩溃/堆栈类筛选）/ age:（30s/10m/2h/1d）；" +
                 "取反用 - 前缀，与用 & 、或用 | 、可用括号。"
         }
 
         val wantLimit = a.optInt("limit", 50)
         val limit = wantLimit.coerceIn(1, MAX_LINES_PER_CALL)
-        val offset = a.optInt("offset", 0).coerceAtLeast(0)
+        val rawOffset = a.optInt("offset", 0)
+        val offset = rawOffset.coerceAtLeast(0)
         val redactOn = a.optBoolean("redact", true)
+
+        // 参数被夹掉的说明必须在**每条** return 路径上都出现。
+        // 1.6.50 把它们拼在成功分支的 sb 里，于是实测窗口只有 10 行时，
+        // limit=0 / limit=-5 / offset=-2 / redact=false 四次调用全都只回
+        // 「这个条件在当前窗口里一条都不成立」，一句提示都没有——
+        // 参数被悄悄改掉这件事，在 0 命中时反而最需要说。
+        val notes = StringBuilder()
+        if (!redactOn) {
+            notes.append("注意：redact=false，本次输出没有脱敏（原始 URL / 路径 / 长标识会原样带出）。\n")
+        }
+        if (wantLimit < 1) {
+            notes.append("注意：limit=").append(wantLimit)
+                .append(" 不是正数，已按 1 处理（想看更多就传 2..").append(MAX_LINES_PER_CALL).append("）。\n")
+        }
+        if (rawOffset < 0) {
+            notes.append("注意：offset=").append(rawOffset).append(" 是负数，已按 0 处理。\n")
+        }
+        if (wantLimit > MAX_LINES_PER_CALL) {
+            notes.append("注意：你要的 limit=").append(wantLimit).append("，单次最多给 ")
+                .append(MAX_LINES_PER_CALL).append(" 行，已按上限截断。\n")
+        }
+        // 通道被系统限制时，「0 命中」有两个完全不同的含义，必须点明是哪一个。
+        AppGraph.logChannelBlockHint?.let {
+            notes.append(
+                "注意：当前日志通道被系统限制（系统正在丢弃/加密日志输出），" +
+                    "0 命中不代表目标没打日志、没崩溃；结论与开法见 loglens_status 的 log_channel_note。\n"
+            )
+        }
+        val noteText = notes.toString()
 
         val env = QuerySyntax.Env(
             procNames = runCatching { AppGraph.procs.snapshot() }.getOrDefault(emptyMap()),
@@ -563,7 +697,9 @@ object McpTools {
         // 而且是最坏的一种：它会让调用方以为「根本没崩」。候选集并上保留区。
         val kept = AppGraph.logs.crashKept()
         val all = (kept + window).distinctBy { it.id }.sortedBy { it.id }
-        if (all.isEmpty()) return "内存窗口是空的：还没开始采集，或者刚清空过缓冲。先调 loglens_status。"
+        if (all.isEmpty()) {
+            return noteText + "内存窗口是空的：还没开始采集，或者刚清空过缓冲。先调 loglens_status。"
+        }
 
         // 按时间倒序（近 → 远）。
         // 原来是从旧到新遍历、take(limit) 取前 N 条，于是 `level:w limit 4`
@@ -583,19 +719,38 @@ object McpTools {
             // 实测 `age:30s & level:w`、`package:dev.loglens` 这种查询后面也挂这句，
             // 完全不相干。只有**纯关键词**（压根没写过滤条件）时才给这个备选。
             val tail = if (raw.contains(":")) {
-                "这个条件在当前窗口里一条都不成立。窗口只有 " + window.size +
-                    " 行、还一直在滚，换个更宽的条件（去掉 age:/level:/package: 之类）再看。"
+                // 提示里点的过滤项必须来自**这次查询实际用到**的那些。
+                // 原来固定写「去掉 age:/level:/package: 之类」，实测查的是
+                // `is:crash & tag:evt`，一个都对不上——等于给了一条没法执行的建议。
+                val used = Regex("""(?:^|[\s&|(])(-?)([A-Za-z~]+):""")
+                    .findAll(raw)
+                    .map { (it.groupValues[1] + it.groupValues[2] + ":") }
+                    .distinct()
+                    .toList()
+                val hint = if (used.isEmpty()) "换个更宽的条件"
+                else "去掉 ${used.joinToString(" 或 ")} 里的一个再试"
+                // 「窗口只有 10 行」在窗口没填满时是假象：容量是 cap，10 行只是还没攒起来。
+                // 原来一律说「窗口只有 N 行、还一直在滚」，实测刚启动时给出的是
+                // 「窗口只有 10 行、还一直在滚」——10 行不会「一直滚」，它是在等日志进来。
+                val cap = AppGraph.logs.capacity
+                val sizeNote = if (window.size < cap) {
+                    "窗口还没填满（当前 ${window.size} 行 / 容量 $cap 行）：刚启动或日志量很小，再多等几秒"
+                } else {
+                    "窗口已满（$cap 行）且轮转很快：旧行被挤出去了"
+                }
+                "这个条件在当前窗口里一条都不成立。$sizeNote，$hint。"
             } else {
                 "窗口里没有包含 `$raw` 的行。想直接看崩溃可以用 `is:crash`，或调 list_crashes 看有哪些崩溃组。"
             }
-            return "窗口 ${window.size} 行 + 崩溃保留区 ${kept.size} 行里没有命中 `$raw`。\n" + tail
+            return "窗口 ${window.size} 行 + 崩溃保留区 ${kept.size} 行里没有命中 `$raw`。\n" +
+                noteText + tail
         }
 
         val page = hits.drop(offset).take(limit)
         if (page.isEmpty()) {
             // 只说「越界了」不够用：调用方还得自己猜能取到哪。
             // 窗口是流式的，hits.size 每次调用都可能变，所以给出**这一次**的有效范围。
-            return if (hits.isEmpty()) {
+            return noteText + if (hits.isEmpty()) {
                 "命中 0 行，没有可翻的页。"
             } else {
                 "命中 ${hits.size} 行，但 offset=$offset 已经越过末尾。" +
@@ -611,12 +766,7 @@ object McpTools {
             sb.append("（未完，用 offset=").append(offset + page.size).append(" 继续）")
         }
         sb.append("：\n")
-        if (wantLimit > MAX_LINES_PER_CALL) {
-            // 夹上限本身是对的，但不能悄悄夹：调用方传 999 却只拿到 187 行，
-            // 会以为「一共就这么多」。
-            sb.append("注意：你要的 limit=").append(wantLimit).append("，单次最多给 ")
-                .append(MAX_LINES_PER_CALL).append(" 行，已按上限截断。\n")
-        }
+        sb.append(noteText)
         if (offset > 0) {
             // 翻页的隐性坑：窗口每秒都在滚，新行不断从前面挤进来，
             // 同一个 offset 两次调用指到的不是同一批行。实测「命中 N 行」在一次翻页里
@@ -645,7 +795,7 @@ object McpTools {
         sb.append("\n每行开头的 Lnn 是全局行 id，可直接用于 get_context({id:nn})，")
         sb.append("和手机列表里同一条的编号一致。\n")
         if (spanSec != null) {
-            sb.append("注意：这 5000 行窗口只覆盖约 ")
+            sb.append("注意：这 ").append(window.size).append(" 行窗口只覆盖约 ")
                 .append(String.format(java.util.Locale.US, "%.1f", spanSec))
                 .append(" 秒，窗口每秒都在滚——要取上下文就趁现在，")
                 .append("崩溃本体在崩溃保留区里不受影响。")
@@ -663,11 +813,27 @@ object McpTools {
         val id = rawId.removePrefix("L").removePrefix("l").removePrefix("#")
             .toLongOrNull() ?: 0L
         if (id <= 0L) {
-            return "id 解析不出行号：收到 `$rawId`。可用 search_logs / get_crash 输出里行首的 " +
+            // 0 和负数能解析成数字，只是不合法。原来和「解析不出来」用同一句，
+            // 收到 `-7` 会被说成「解析不出行号」，读起来像格式问题，实际是值域问题。
+            return "id 必须是正整数：收到 `$rawId`（解析成 $id）。" +
+                "行 id 从 1 开始，L1 是最早那一行。可用 search_logs / get_crash 输出里行首的 " +
                 "Lnn（原样带 L 复制也行），或纯数字。"
         }
-        val before = a.optInt("before", 30).coerceIn(0, 200)
-        val after = a.optInt("after", 30).coerceIn(0, 200)
+        // 负数是「给了但写错」，静默夹成 0 会让调用方以为「前后各 0 行是我要的」。
+        val rawBefore = a.optInt("before", 30)
+        val rawAfter = a.optInt("after", 30)
+        if (rawBefore < 0 || rawAfter < 0) {
+            throw IllegalArgumentException(
+                "before / after 不能是负数：收到 before=$rawBefore after=$rawAfter。取几行就写几（0~200）。"
+            )
+        }
+        val before = rawBefore.coerceIn(0, 200)
+        val after = rawAfter.coerceIn(0, 200)
+        // 超 200 原来静默夹：传 before=500 只拿到 200 行，调用方会以为「这行前面本来就只有 200 行」。
+        val rangeNote = buildString {
+            if (rawBefore != before) append("注意：before=$rawBefore 超出 0..200，已按 $before 处理。\n")
+            if (rawAfter != after) append("注意：after=$rawAfter 超出 0..200，已按 $after 处理。\n")
+        }
         val redactOn = a.optBoolean("redact", true)
 
         val all = AppGraph.logs.snapshot().asReversed()
@@ -681,14 +847,63 @@ object McpTools {
             val kIdx = kept.indexOfFirst { it.id == id }
             if (kIdx >= 0) {
                 // 崩溃本体单独留了一份，不在滑动窗口里；能在这里找到就别再报「没有」。
-                val from = (kIdx - before).coerceAtLeast(0)
-                val to = (kIdx + after).coerceAtMost(kept.lastIndex)
+                // 取前因必须按「同一 pid + 时间贴近」挑，不能按数组位置切：
+                // 保留区是把多组崩溃首尾相接塞在一起的，位置相邻的两行可能隔着 28 分钟、
+                // 属于完全不同的另一个崩溃。实测 L11873（FGS 崩溃头）的 before=2 拿到的
+                // 是 L11579/L11580——那是 00:52 那次 SIGSEGV 的 DEBUG 行，
+                // 当成「崩溃前因」递出去，等于给了一条会把人带偏的假证据。
+                val anchor = kept[kIdx]
+                // 第一优先：同一次崩溃的**本体**。本体天然首尾相接，而且一条 native 崩溃里
+                // 每行 pid 都不一样（F/libc 是 29717、F/DEBUG 是 31229、at 帧又是别的 tid），
+                // 只按 pid 分账会把本体自己也滤掉——实测 before=15 回「0 行邻居」，
+                // 而它的本体明明有 5 行紧邻着；这属于另一种假否定。
+                val group = runCatching { CrashEpisodes.scan(kept) }
+                    .getOrNull()?.firstOrNull { kIdx >= it.from && kIdx <= it.to }
+                val lo = group?.from ?: kIdx
+                val hi = group?.to ?: kIdx
+                val bodyBefore = (maxOf(lo, kIdx - before) until kIdx).toList()
+                val bodyAfter = (kIdx + 1..minOf(hi, kIdx + after)).toList()
+                // 第二优先：本体不吃满额度时，才用「同 pid + 12 秒内」的邻居补齐，
+                // 而且绝不能越出本体所在的那一组——跨组的行属于另一次崩溃，一律不当前因。
+                val anchorMs = CrashEpisodes.parseTime(anchor.time) ?: 0L
+                val sameProc: (Int) -> Boolean = { i ->
+                    val e = kept[i]
+                    e.id != anchor.id && anchor.pid > 0 && e.pid == anchor.pid &&
+                        (anchorMs <= 0L ||
+                            Math.abs((CrashEpisodes.parseTime(e.time) ?: anchorMs) - anchorMs) <=
+                            12_000L)
+                }
+                val remainBefore = before - bodyBefore.size
+                val remainAfter = after - bodyAfter.size
+                val extraBefore = if (remainBefore > 0) {
+                    (maxOf(0, lo - 200) until lo).filter(sameProc).takeLast(remainBefore)
+                } else emptyList()
+                val extraAfter = if (remainAfter > 0) {
+                    (hi + 1..minOf(kept.lastIndex, hi + 200)).filter(sameProc).take(remainAfter)
+                } else emptyList()
+                val pickedIdx = (extraBefore + bodyBefore + kIdx + bodyAfter + extraAfter).sorted()
+                val from = pickedIdx.first()
+                val to = pickedIdx.last()
+                val dropped = (before + after) - (pickedIdx.size - 1)
                 val sb2 = StringBuilder(512)
+                sb2.append(rangeNote)
                 sb2.append("这一行不在滑动窗口里，但在崩溃保留区（第 ")
                     .append(kIdx + 1).append('/').append(kept.size).append(" 行）。\n")
+                if (group != null) {
+                    sb2.append("分账口径：这次崩溃本体共 ").append(hi - lo + 1)
+                        .append(" 行，先给本体里的相邻行；本体不够才补「同 pid + 12 秒内」的邻居，")
+                        .append("跨到别的崩溃段的行一律不作为前因。\n")
+                }
+                if (dropped > 0) {
+                    sb2.append("注意：本体 + 同进程同时间窗里只凑到 ")
+                        .append(pickedIdx.size - 1).append(" 行邻居，")
+                        .append("不够你要的 ").append(before + after)
+                        .append(" 行——省略的 ").append(dropped)
+                        .append(" 行属于别的进程或别的崩溃段，不当作前因。\n")
+                }
                 sb2.append("下面是 ").append(kept[from].time).append(" → ").append(kept[to].time)
-                    .append(" 的 ").append(to - from + 1).append(" 行，命中行前标 `>>`：\n")
-                for (i in from..to) {
+                    .append(" 的 ").append(pickedIdx.size).append(" 行，命中行前标 `>>`：\n")
+                for (i in pickedIdx) {
                     val e = kept[i]
                     var line = if (redactOn) Redact.redact(format(e)) else format(e)
                     if (line.length > MAX_LINE_CHARS) line = line.take(MAX_LINE_CHARS) + " …[截断]"
@@ -725,6 +940,7 @@ object McpTools {
         val from = (idx - before).coerceAtLeast(0)
         val to = (idx + after).coerceAtMost(all.lastIndex)
         val sb = StringBuilder(512)
+        sb.append(rangeNote)
         sb.append("窗口内第 ").append(idx + 1).append("/").append(all.size).append(" 行，")
             .append("下面是 ").append(all[from].time).append(" → ").append(all[to].time)
             .append(" 的 ").append(to - from + 1).append(" 行，命中行前标 `>>`：\n")
@@ -744,13 +960,24 @@ object McpTools {
         (CaptureController.state.value as? CaptureController.State.Capturing)?.target
 
     /** 诊断类工具的 package 参数：不填就落到当前目标上，别让模型自己瞎猜 */
-    private fun requirePkg(a: JSONObject): String {
+    private fun requirePkg(a: JSONObject): String = requirePkgWithNote(a).first
+
+    /**
+     * 同 [requirePkg]，但把「package 是回落的」这件事一并返回。
+     *
+     * 原来没传 package 时静默换成当前采集目标：实测 app_profile / resource_report
+     * 都这样，调用方读到一段完整的分析，会以为这是自己点名要的那个包。
+     * 回落到当前目标是合理的，但不说明就等于偷换对象。
+     */
+    private fun requirePkgWithNote(a: JSONObject): Pair<String, String> {
         val arg = a.optString("package", "").trim()
-        if (arg.isNotEmpty()) return arg
-        return currentTarget()?.packageName
+        if (arg.isNotEmpty()) return arg to ""
+        val target = currentTarget()?.packageName
             ?: throw IllegalArgumentException(
                 "没给 package，当前也没有在采集的应用。先用 list_apps 查到包名再传进来。"
             )
+        return target to "注意：没传 package，下面说的是**当前采集目标** $target。" +
+            "要看别的应用就显式传 package。\n"
     }
 
     /**
@@ -775,7 +1002,13 @@ object McpTools {
     private fun listApps(a: JSONObject): String {
         val ctx = ctx()
         val query = a.optString("query", "").trim()
-        val limit = a.optInt("limit", 40).coerceIn(1, 200)
+        val rawLimit = a.optInt("limit", 40)
+        val limit = rawLimit.coerceIn(1, 200)
+        // 原来夹到 200 不说，尾巴还固定写「缩小 query 或调大 limit」——
+        // 实测传 limit=9999，读到的建议是「调大 limit」，而它已经是上限了。
+        val limitNote = if (rawLimit != limit) {
+            "注意：limit=$rawLimit 超出 1..200 单次上限，已按 $limit 处理。\n"
+        } else ""
         val withSystem = a.optBoolean("include_system", false)
 
         val all = runBlocking { AppRepository.loadInstalled(ctx) }
@@ -803,6 +1036,7 @@ object McpTools {
         }
         val keep = hits.take(limit)
         val sb = StringBuilder(256)
+        sb.append(limitNote)
         sb.append("匹配 ").append(hits.size).append(" 个，下面列 ").append(keep.size).append(" 个：\n")
         keep.forEach { app ->
             sb.append("  ").append(app.packageName)
@@ -811,7 +1045,13 @@ object McpTools {
             if (app.isSystem) sb.append("  ·  系统")
             sb.append('\n')
         }
-        if (hits.size > keep.size) sb.append("…还有 ").append(hits.size - keep.size).append(" 个没显示，缩小 query 或调大 limit。\n")
+        if (hits.size > keep.size) {
+            sb.append("…还有 ").append(hits.size - keep.size).append(" 个没显示")
+            // limit 已经在上限时不能再建议「调大 limit」——实测传 9999 时
+            // 读到的就是「缩小 query 或调大 limit」，两条建议里有一条根本做不到。
+            if (limit >= 200) sb.append("，单次上限就是 200，用 query 收窄或 include_system 分类查。\n")
+            else sb.append("，缩小 query 或调大 limit（上限 200）。\n")
+        }
         sb.append("\n挑好包名后调 start_capture({package:\"...\"})。")
         return sb.toString()
     }
@@ -826,17 +1066,6 @@ object McpTools {
             ?: throw IllegalArgumentException(
                 "找不到包 `$pkg`。用 list_apps({query:\"...\"}) 查一下真实包名。"
             )
-
-        val running = currentTarget()
-        if (running != null && running.packageName == pkg) {
-            return "已经在采 $pkg（${running.label}），没有重复启动。" +
-                "要重开一次就先 control_capture({action:\"stop\"})。"
-        }
-        if (running != null) {
-            return "现在正在采 ${running.packageName}（${running.label}），一个会话只能采一个应用。\n" +
-                "换目标要先 control_capture({action:\"stop\"})，再 start_capture。\n" +
-                "注意：停掉之后内存窗口会被新会话替换，旧数据没了——需要的话先 list_crashes / search_logs 取走。"
-        }
 
         val prefs = Prefs(ctx)
         // 没显式给的项沿用用户在 App 里设的值，避免「AI 开的采集和他自己开的行为不一样」
@@ -857,6 +1086,23 @@ object McpTools {
         } else {
             LogBuffer.parse(prefs.buffers)
         }
+
+        // 参数校验必须排在「已经在采」之前。
+        // 实测：已在采 dev.loglens 时调 start_capture(buffers:["main","bogus"])，
+        // 直接被「已经在采，没有重复启动」挡回去，bogus 这个错字一次都没被指出来。
+        // 等真的 stop 再 start 才发现要重整参数——先校验，再谈要不要重启。
+        val running = currentTarget()
+        if (running != null && running.packageName == pkg) {
+            return "已经在采 $pkg（${running.label}），没有重复启动。" +
+                "要重开一次就先 control_capture({action:\"stop\"})。"
+        }
+        if (running != null) {
+            return "现在正在采 ${running.packageName}（${running.label}），一个会话只能采一个应用。\n" +
+                "换目标要先 control_capture({action:\"stop\"})，再 start_capture。\n" +
+                "注意：停掉之后内存窗口会被新会话替换，旧数据没了——需要的话先 list_crashes / search_logs 取走。"
+        }
+
+
 
         // 顺序不能反：先把会话状态置成 Preparing，再去拉前台服务。
         // 反过来有一个真实存在的竞态窗口——`startForegroundService` 之后服务在**主线程**排队
@@ -896,7 +1142,17 @@ object McpTools {
                 return sb.toString()
             }
             is CaptureController.State.Capturing -> {
-                sb.append("已在采集：").append(pkg).append("（").append(app.label).append("）\n")
+                // 走到这里一定是**本次**刚起的会话：上面 running != null 的分支已经把
+                // 「本来就在采」拦掉了。原来这里也写「已在采集」，实测读起来像
+                // 「我什么都没做，它本来就在采」——与事实相反的措辞比不写更糟。
+                sb.append("已开始采集：").append(pkg).append("（").append(app.label).append("）\n")
+            }
+            is CaptureController.State.Preparing -> {
+                // 引擎起来了但 2 秒内没进 Capturing：这是「拉起成功、还没出数据」，
+                // 不是「已开始也」不是「还在准备」两个字糊过去。单应用目标这几秒不打日志是常态。
+                sb.append("已开始采集：").append(pkg).append("（").append(app.label)
+                    .append("），引擎已拉起，但头 2 秒还没出日志\n")
+                sb.append("这不是失败：单应用目标不打日志时就是这样。用 loglens_status 看 window_lines 是否在涨。\n")
             }
             else -> {
                 sb.append("已发起采集：").append(pkg).append("（").append(app.label).append("），还在准备中\n")
@@ -979,8 +1235,9 @@ object McpTools {
 
     private fun appProfile(a: JSONObject): String = withDiag {
         val ctx = ctx()
-        val pkg = requirePkg(a)
-        val exitLimit = a.optInt("exit_limit", 15).coerceIn(1, 60)
+        val (pkg, pkgNote) = requirePkgWithNote(a)
+        val rawExitLimit = a.optInt("exit_limit", 15)
+        val exitLimit = rawExitLimit.coerceIn(1, 60)
 
         val info = runCatching { DiagRepo.pkgInfo(ctx, pkg) }.getOrElse {
             return@withDiag "找不到包 `$pkg`：这台机器上没有这个应用（不是权限问题）。\n" +
@@ -990,6 +1247,7 @@ object McpTools {
         val (exits, exitNote) = DiagRepo.exitInfo(pkg)
 
         val sb = StringBuilder(1024)
+        sb.append(pkgNote)
         sb.append("应用：").append(pkg).append("（").append(info.label).append("）\n")
         sb.append("版本：").append(info.versionName).append("（").append(info.versionCode).append("）")
             .append("  ·  targetSdk ").append(info.targetSdk).append('\n')
@@ -1068,13 +1326,30 @@ object McpTools {
     }
 
     private fun timeline(a: JSONObject): String = withDiag {
-        val pkg = requirePkg(a)
-        val limit = a.optInt("limit", 60).coerceIn(1, 300)
+        val (pkg, pkgNote) = requirePkgWithNote(a)
+        val rawLimit = a.optInt("limit", 60)
+        val limit = rawLimit.coerceIn(1, 300)
+        val limitNote = if (rawLimit != limit) {
+            "注意：limit=$rawLimit 超出 1..300，已按 $limit 处理。\n"
+        } else ""
         val marks = DiagRepo.timeline(pkg, limit = 4000)
         if (marks.isEmpty()) {
-            return@withDiag "events 日志里没有 $pkg 的记录。\n" +
-                "可能原因：① 这次采集没带 events 缓冲（start_capture 的 buffers 里没有 events）；" +
-                "② 事件发生在采集开始之前；③ 这台机器的 events 缓冲已经被别的进程冲掉了。"
+            // 先看这次采集到底开没开 events：实测 buffers 是 main,system,crash 时
+            // 这里还列了三条「可能原因」让调用方猜，最该说的一条（根本没开 events）反而混在里面。
+            val bufs = CaptureController.currentArgs()?.buffers
+            val hasEvents = bufs == null || bufs.any { it.id == "events" }
+            if (!hasEvents) {
+                val cur = bufs.joinToString(",") { it.id }
+                return@withDiag "events 日志里没有 $pkg 的记录，因为**这次采集没有开 events 缓冲**" +
+                    "（当前 buffers = $cur）。\n" +
+                    "timeline 看的就是 events 流，不开就一定是空——不是「这个应用没有启停记录」。\n" +
+                    "要查生命周期先 control_capture({action:\"stop\"})，" +
+                    "再 start_capture 时把 events 加进 buffers（例如 buffers:[\"main\",\"system\",\"crash\",\"events\"]）。"
+            }
+            return@withDiag "events 日志里没有 $pkg 的记录（本次 buffers 含 events）。\n" +
+                "可能原因：① 事件发生在本次采集开始之前；② 这台机器的 events 缓冲已经被别的进程冲掉了；" +
+                "③ 这个包这段时间确实没有启停。\n" +
+                "先用 search_logs 查 `tag:am_proc_start & package:$pkg` 交叉核对。"
         }
         // 只按时间取最近 N 条会让关键事件被噪声挤掉：实测 300 条 events 里
         // 启动/终止/异常只有 5 条，其余全是 input_focus（同一秒能刷七八条），
@@ -1087,6 +1362,8 @@ object McpTools {
         val keepRest = if (budget > 0) rest.takeLast(budget) else emptyList()
         val newest = (keepCore + keepRest).sortedBy { it.at ?: 0L }
         val sb = StringBuilder(512)
+        sb.append(limitNote)
+        sb.append(pkgNote)
         sb.append(pkg).append(" 与会话相关的 events 共 ").append(marks.size).append(" 条，")
             .append("其中进程级启停与异常（启动/强制停止/ANR/崩溃）").append(core.size).append(" 条")
         if (core.size > keepCore.size) sb.append("，只列最近 ").append(keepCore.size)
@@ -1115,15 +1392,25 @@ object McpTools {
     }
 
     private fun binderStats(a: JSONObject): String = withDiag {
-        val limit = a.optInt("limit", 20).coerceIn(1, 50)
+        val rawLimit = a.optInt("limit", 20)
+        val limit = rawLimit.coerceIn(1, 50)
+        val limitNote = if (rawLimit != limit) {
+            "注意：limit=$rawLimit 超出 1..50，已按 $limit 处理。\n"
+        } else ""
         val (list, note) = DiagRepo.binderStats()
         if (list.isEmpty()) {
-            return@withDiag "没拿到 binder 数据。" + if (note.isNotBlank()) "\n说明：${note.take(400)}" else
+            // limitNote 也要带：实测这条 return 把「limit=-3 已按 1 处理」整句丢掉了，
+            // 而调用方正是在「没数据」时才最需要知道参数被动过。
+            return@withDiag limitNote + "没拿到 binder 数据。" + if (note.isNotBlank()) "\n说明：${note.take(400)}" else
                 "\n多半是 shell 身份拿不到 dumpsys binder 的权限，或这台机器上没有这个服务。"
         }
         val sb = StringBuilder(512)
+        sb.append(limitNote)
         sb.append("binder 相关日志按 tag 汇总，共 ").append(list.size).append(" 组，")
-            .append("下面是前 ").append(minOf(limit, list.size)).append(" 组：\n")
+            .append("下面是前 ").append(minOf(limit, list.size)).append(" 组")
+        if (list.size > limit) sb.append("（还有 ").append(list.size - limit)
+            .append(" 组没列，调大 limit 看）")
+        sb.append("：\n")
         // 必须说清这是「日志里带 Binder 字样的行数」，不是 dumpsys binder_calls_stats 的真实调用量：
         // 实测排第一的 PgedBinderAdapter ×5 是 SDK 自己的 DEBUG 行，跟 IPC 流量毫无关系。
         sb.append("口径：这里是日志里提到 binder 的行按 tag 计数，不是系统的 binder 调用统计；\n")
@@ -1141,7 +1428,7 @@ object McpTools {
 
     private fun resourceReport(a: JSONObject): String = withDiag {
         val ctx = ctx()
-        val pkg = requirePkg(a)
+        val (pkg, pkgNote) = requirePkgWithNote(a)
         // 原来这里失败就默认 uid=-1 继续跑五段 dumpsys，全部落成「拿不到——通道没权限」，
         // 而真实原因是包名不存在。包不存在就先说包不存在，别往下跑。
         val uid = runCatching { DiagRepo.pkgInfo(ctx, pkg).uid }.getOrElse {
@@ -1150,6 +1437,7 @@ object McpTools {
         }
         val sections = ResourceRepo.snapshot(pkg, uid)
         val sb = StringBuilder(1024)
+        sb.append(pkgNote)
         sb.append("资源分析：").append(pkg)
         if (uid > 0) sb.append("  ·  uid ").append(uid)
         // 别写死「shell 身份」：这台机器只有自授权时，dumpsys 是以 App 身份跑的，
@@ -1163,11 +1451,22 @@ object McpTools {
         sb.append("\n全部来自 dumpsys，本次通道：$channel。每一项只在命中时才下结论，"
             + "拿不到的会直接写「拿不到」，不会当成 0。\n")
         sb.append("─".repeat(40)).append('\n')
+        // 五项全是被同一条通道挡掉时，别每段都复读同一句「拿不到——当前通道没有 dumpsys 权限…」：
+        // 实测 21 行输出里有 10 行是同一句重复，读的人以为写了五件不同的事。
+        // 被挡的原因只在开头说一次，各段只报「未取到」。
+        val allBlocked = sections.isNotEmpty() && sections.all { it.blocked }
+        if (allBlocked) {
+            // 原来这里是「（自授权（App 自己的身份）只能读日志）」，括号套括号读起来别扭。
+            sb.append("下面 ").append(sections.size).append(" 项全部未取到：当前通道 [")
+                .append(channel).append("] 读不了 dumpsys，只能读日志。")
+                .append("要这些数据需要 Shizuku 的 shell 身份或 root。\n")
+        }
         sections.forEach { s ->
             sb.append("\n【").append(s.title).append("】")
-            if (s.blocked) sb.append("未取到（这条通道读不了 dumpsys）\n")
-            else sb.append("命中 ").append(s.found).append(" 条\n")
-            sb.append("结论：").append(s.conclusion).append('\n')
+            if (s.blocked) sb.append("未取到")
+            else sb.append("命中 ").append(s.found).append(" 条")
+            sb.append('\n')
+            if (!allBlocked) sb.append("结论：").append(s.conclusion).append('\n')
             if (s.body.isNotBlank()) {
                 val body = if (s.body.length > 4000) s.body.take(4000) + "\n…[该段已截断]" else s.body
                 sb.append(body.trimEnd()).append('\n')
@@ -1212,6 +1511,26 @@ object McpTools {
             }
         }
         return null
+    }
+
+    /**
+     * 去掉正文尾部「消息部分是空」的续行。
+     *
+     * 实测 get_crash 的最后一行是 `L4429 | 01:20:39.712 ·/AndroidRuntime: `——
+     * 行号、时间、tag 都在，消息为空。这种行对读的人没有信息，却被算进
+     * list_crashes 报的「本体 N 行」里，看起来像多收了不属于这次崩溃的内容。
+     * 只在「行里有 `|` 且 `: ` 之后全空白」时才裁，认不出格式就原样返回。
+     */
+    private fun dropTrailingBlankBody(text: String): String {
+        val ls = text.trimEnd('\n').lines().toMutableList()
+        while (ls.isNotEmpty()) {
+            val line = ls.last()
+            if (!line.contains("|") || !line.contains(": ")) break
+            val msg = line.substringAfter(": ")
+            if (msg.isNotBlank()) break
+            ls.removeAt(ls.size - 1)
+        }
+        return ls.joinToString("\n")
     }
 
     /**

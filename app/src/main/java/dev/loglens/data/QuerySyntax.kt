@@ -13,6 +13,27 @@ package dev.loglens.data
  */
 object QuerySyntax {
 
+    /**
+     * `is:` 认的全部取值。写在这里是为了让 parse 阶段就能拒绝未知取值——
+     * 原来未知取值落到逐行 `else -> false`，于是「不支持这个取值」和
+     * 「本来一条都没有」长得一模一样。
+     */
+    /**
+     * 「看起来像过滤项」的前缀。这些 key 一旦出现在查询里而本工具没实现，
+     * 必须报错，不能当普通文本搜——否则 0 命中会被读成「确实没有这样的行」。
+     * `http` / `https` 这类常见文本前缀刻意不列进来。
+     */
+    private val LOOKS_LIKE_KEY = setOf(
+        "time", "tid", "thread", "uid", "msg", "file", "before", "after",
+        "since", "until", "proc", "process", "code", "query", "keyword", "text"
+    )
+
+    val IS_VALUES: List<String> = listOf(
+        "crash", "fatal", "native", "java", "anr", "stacktrace", "stack",
+        "firebase", "raw", "v", "d", "i", "w", "e", "verbose", "debug", "info", "warn", "error"
+    )
+
+
     class ParseException(message: String) : Exception(message)
 
     /** 求值环境。进程名表可能为空（未授权/ps 失败），此时 package:/process: 退化成匹配不到。 */
@@ -278,6 +299,16 @@ object QuerySyntax {
                 }
                 "is" -> {
                     val v = value.lowercase()
+                    // `is:` 的取值必须先在**解析期**校验。
+                    // 实测 is:banana / is:native / is:anr 全部返回「没有命中」——
+                    // 原因是判定分支里只有 crash / stacktrace / firebase / raw，
+                    // 其它值一律落到 `else -> false`，于是「不支持这个取值」和
+                    // 「本来一条都没有」长得一模一样。native / anr 是真崩溃也答成 0，属于假否定。
+                    if (v !in IS_VALUES) {
+                        throw ParseException(
+                            "is: 不支持「$v」。可选：${IS_VALUES.joinToString(" / ")}。"
+                        )
+                    }
                     val lvl = levelPriority(v)
                     return Node { e, _ ->
                         when (v) {
@@ -293,6 +324,27 @@ object QuerySyntax {
                                     (e.isContinuation &&
                                         (e.message.startsWith("\t") || e.message.startsWith("    ")))
                                 )
+                            // native 崩溃的行在 logcat 里没有统一 tag：F/libc 是
+                            // 「Fatal signal N」，F/DEBUG 是「*** *** ***」和「signal N (SIGxxx)」，
+                            // tombstone 里还有 backtrace 帧与 Abort message。只认这几类形态。
+                            "native" -> {
+                                val m = e.message
+                                (e.tag == "libc" && m.contains("Fatal signal")) ||
+                                    m.startsWith("*** *** ***") ||
+                                    m.contains("signal 11 (SIG") || m.contains("signal 6 (SIG") ||
+                                    m.contains("signal 4 (SIG") || m.contains("signal 7 (SIG") ||
+                                    m.contains("signal 8 (SIG") || m.contains("signal 5 (SIG") ||
+                                    m.startsWith("#") && m.contains(" pc ") ||
+                                    m.contains("backtrace:") || m.contains("Abort message")
+                            }
+                            "java" -> e.tag == "AndroidRuntime" &&
+                                (e.message.startsWith("FATAL EXCEPTION") ||
+                                    e.message.startsWith("Process:") ||
+                                    e.message.startsWith("android.") ||
+                                    e.message.startsWith("java.") ||
+                                    e.message.startsWith("Caused by"))
+                            "anr" -> e.message.contains("ANR in") || e.message.contains("am_anr") ||
+                                e.isCrash && e.message.contains("ANR")
                             "firebase" -> e.tag.startsWith("Firebase")
                             "raw" -> e.level == LogLevel.RAW
                             else -> if (lvl != null) e.level.priority >= lvl else false
@@ -314,12 +366,30 @@ object QuerySyntax {
                     // 得到的是「没有命中」——和「本来就一条都没有」长得一模一样，
                     // 调用方分不清是没数据还是语法不对。宁可报错。
                     val lower = word.lowercase()
+                    // 只在「冒号前是一段 ASCII 标识符」时才可能被当成 key，`
+                    // http://host` 这类普通文本不受影响（http 不在名单里）。
+                    val key = if (lower.contains(':')) lower.substringBefore(':') else ""
                     if (lower.startsWith("regex:") || lower.startsWith("pattern:") ||
                         lower.startsWith("re:")
                     ) {
                         throw ParseException(
                             "不支持 $word —— 本工具的查询没有正则前缀。" +
                                 "tag~:xxx 可以按正则匹配 tag；要匹配消息内容请用 message: 或直接写关键词。"
+                        )
+                    }
+                    // 认得出是 key、但本工具没实现的（time: / tid: / uid: / since: …），
+                    // 原来当普通文本查，于是在 message/tag 里找「time:08:09」这个字面串，
+                    // 稳定 0 命中——调用方读到的却是「这个条件一条都不成立」，
+                    // 完全看不出是自己写了个不存在的过滤项。宁可报错。
+                    if (key in LOOKS_LIKE_KEY) {
+                        // 这里只给短句，不给完整支持列表。
+                        // 实测 MCP 输出是这样的两段：
+                        //   ① 不支持 `time:` 这个过滤项。本工具认的是：tag: / tag~: …（20 个 is: 值）
+                        //   ② 支持的写法：tag: / tag~: …（同样 20 个 is: 值）
+                        // 同一个列表出现两遍，一百多字里有八成是重复，真正的信息量只有一句。
+                        // 完整写法由 McpTools 的 catch 尾巴统一给一次。
+                        throw ParseException(
+                            "不支持 `$key:` 这个过滤项。要按时间筛请用 get_context 或 list_crashes。"
                         )
                     }
                     // 不认识的 key 当普通文本查，避免用户写习惯性前缀就整页空白

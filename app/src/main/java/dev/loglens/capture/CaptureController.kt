@@ -101,6 +101,10 @@ object CaptureController {
 
     fun isPaused(): Boolean = impl?.isPaused() ?: false
 
+    fun currentArgs(): StartArgs? = impl?.currentArgs()
+
+    fun sessionId(): Long = impl?.sessionId() ?: 0L
+
     fun stop() {
         impl?.stop()
     }

@@ -26,6 +26,16 @@ class LogRepository(private val defaultCapacity: Int = 5000) {
      * 所以崩溃头 + 它的续行单独留一份（只按崩溃量淘汰，与普通日志的滚动无关）。
      */
     private val crashKeep = ArrayDeque<LogEntry>()
+
+    /**
+     * [crashKeep] 里已有行的 id 集合，用来挡住重复入队。
+     *
+     * 实测到的坑：pause 再 resume、或者 stop 再 start 之后，logcat 会把同一段崩溃
+     * 重新回放一遍，每条崩溃行的行 id 还是原来那个，于是同一段被再塞一次。
+     * crash_rows_kept 一路 201 → 402 → 603，crash_episodes 20 → 30 跟着虚涨，
+     * 而 list_crashes 按签名去重只报 10 组——两个数字当场打架。
+     */
+    private val crashKeepIds = HashSet<Long>()
     private var inCrash = false
 
     /**
@@ -139,10 +149,14 @@ class LogRepository(private val defaultCapacity: Int = 5000) {
             if (crash) {
                 tailLeft = TAIL_ROWS
                 inCrash = true
-                crashKeep.addLast(entry)
+                if (crashKeepIds.add(entry.id)) crashKeep.addLast(entry)
                 keepContextBeforeLocked(entry)
             } else {
-                if (inCrash && entry.isContinuation) crashKeep.addLast(entry) else inCrash = false
+                if (inCrash && entry.isContinuation) {
+                    if (crashKeepIds.add(entry.id)) crashKeep.addLast(entry)
+                } else {
+                    inCrash = false
+                }
                 // 崩溃之后紧跟的一段也算证据：堆栈末尾、收尸、ANR 记录都在这里
                 if (tailLeft > 0) {
                     contextKeep.addLast(entry)
@@ -154,7 +168,10 @@ class LogRepository(private val defaultCapacity: Int = 5000) {
                 sysKeep.addLast(entry)
                 while (sysKeep.size > SYS_KEEP_MAX) sysKeep.removeFirst()
             }
-            while (crashKeep.size > CRASH_KEEP_MAX) crashKeep.removeFirst()
+            while (crashKeep.size > CRASH_KEEP_MAX) {
+                val gone = crashKeep.removeFirst()
+                crashKeepIds.remove(gone.id)
+            }
             while (contextKeep.size > CONTEXT_KEEP_MAX) contextKeep.removeFirst()
             if (uiVisible) {
                 pending.add(entry)
@@ -269,6 +286,7 @@ class LogRepository(private val defaultCapacity: Int = 5000) {
             buffer.clear()
             pending.clear()
             crashKeep.clear()
+            crashKeepIds.clear()
             contextKeep.clear()
             sysKeep.clear()
             preRing.clear()

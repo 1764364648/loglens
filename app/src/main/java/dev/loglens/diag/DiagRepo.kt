@@ -664,9 +664,22 @@ object DiagRepo {
         }
     }.getOrNull()
 
-    fun fmt(ms: Long?): String =
-        if (ms == null || ms <= 0) "时间未知"
-        else SimpleDateFormat("MM-dd HH:mm:ss", Locale.US).format(Date(ms))
+    /**
+     * 紧凑时间：同一年省略年份，跨年自动带上年份。
+     *
+     * 原来无条件用 `MM-dd HH:mm:ss`，跨年时「12-31」和「01-01」哪个更早完全看不出来——
+     * 1.6.39 只修了 JSON 侧（EpochClock.format），timeline / binder_stats / app_profile
+     * 这些走 fmt() 的人类可读输出还是老格式，等于同一条时间在两处口径不一致。
+     * 直接无条件加年份会把 UI 行宽撑坏，所以按「是否当年」分段。
+     */
+    fun fmt(ms: Long?): String {
+        if (ms == null || ms <= 0) return "时间未知"
+        val d = Date(ms)
+        val year = java.util.Calendar.getInstance().apply { time = d }.get(java.util.Calendar.YEAR)
+        val thisYear = java.util.Calendar.getInstance().get(java.util.Calendar.YEAR)
+        val pattern = if (year == thisYear) "MM-dd HH:mm:ss" else "yyyy-MM-dd HH:mm:ss"
+        return SimpleDateFormat(pattern, Locale.US).format(d)
+    }
 
     fun fmtFull(ms: Long?): String =
         if (ms == null || ms <= 0) "时间未知"

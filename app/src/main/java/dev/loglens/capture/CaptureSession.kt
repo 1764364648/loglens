@@ -167,6 +167,10 @@ internal class CaptureSession(private val deps: CaptureDeps) {
         _paused.value = true
         engine?.stop()
         engine = null
+        // 暂停后引擎线程全停，进程进入「一点活都没有」的状态。前台服务必须还在，
+        // 否则系统会把进程当缓存进程冻结——实测 MCP 端口 8765 在 pause 之后直接不通，
+        // 必须手动打开 App 才能恢复。这里补一枪，保证暂停期间前台身份不丢。
+        deps.startService?.invoke() ?: deps.appContext?.let { CaptureService.start(it) }
         _notice.value = "已暂停采集，可在通知或岛上点「继续」恢复"
         SelfLog.i("capture", "暂停")
     }
@@ -181,6 +185,16 @@ internal class CaptureSession(private val deps: CaptureDeps) {
     }
 
     fun isPaused(): Boolean = _paused.value
+
+    /**
+     * 当前会话参数（暂停/准备中也有效，stop 后为 null）。
+     * status 要靠它无条件报出「在采谁、什么模式」——之前只从 State.Capturing 里取，
+     * 于是 preparing/idle 时 target 整段消失，调用方以为工具没暴露目标。
+     */
+    fun currentArgs(): StartArgs? = lastArgs
+
+    /** 当前会话代号。每次 start/stop 自增；服务侧的 ACTION_STOP 靠它避免误杀刚起的新会话。 */
+    fun sessionId(): Long = session.get()
 
     private fun launchEngine(args: StartArgs, clearFirst: Boolean, sid: Long) {
         val app = args.app

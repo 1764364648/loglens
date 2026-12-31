@@ -227,6 +227,7 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
         this.restartCount.set(0)
         this.pidLockedLogged = false
         this.apBlocked = false
+        dev.loglens.data.AppGraph.logChannelBlockHint = null
         this.lastProbeAt = 0L
         this.stderrTail = ""
         this.lastIdleWarnAt = 0L
@@ -404,6 +405,7 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
                     val retest = runCatching { DeviceLogGuard.selfTest() }.getOrNull()
                     if (retest != null && retest.ok) {
                         apBlocked = false
+                        dev.loglens.data.AppGraph.logChannelBlockHint = null
                         lastDataAt = now
                         diag("日志通道已恢复（${retest.detail}），继续输出目标应用日志")
                         listener.onNotice("日志通道已恢复，继续输出日志")
@@ -976,6 +978,7 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
         } else {
             "日志通道被系统限制：写入的探针日志无法读回，系统正在丢弃或加密日志输出"
         }
+        dev.loglens.data.AppGraph.logChannelBlockHint = hint
         diag(hint)
         runCatching { listener.onLogChannelBlocked(hint) }
     }
