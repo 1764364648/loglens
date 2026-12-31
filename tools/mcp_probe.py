@@ -1,0 +1,230 @@
+#!/usr/bin/env python3
+"""在真 Android 运行时上把 LogLens 的 MCP 服务打一遍。
+
+为什么单独写成一个脚本：仓库里的 McpProtocolTest 是 JVM 端到端（TestContext 假 Context），
+它证明得了协议层，证明不了「真进程里服务起得来、真 logcat 读得到、13 个工具都不炸」。
+这个脚本走真 HTTP，对真设备（模拟器 / 真机 / adb forward）发请求。
+
+用法：
+    python3 tools/mcp_probe.py --base http://127.0.0.1:8765 --token <64hex> [--json out.json]
+
+退出码：0 = 全部通过；1 = 有失败项（失败明细打在 stdout，CI 直接看得到）。
+"""
+
+import argparse
+import json
+import re
+import sys
+import time
+import urllib.error
+import urllib.request
+
+# 13 个工具，按 tools/list 的顺序。value 是调用参数；
+# "__from_search__" 表示要把上一步 search_logs 结果里第一条的 id 填进来。
+CASES = [
+    ("loglens_status", {}),
+    # 采集必须先开：读类工具依赖内存窗口里有日志，反过来先查后开只会拿到空窗口，
+    # 那是脚本自己的顺序错误，不该算成工具的 bug。
+    ("start_capture", {"package": "dev.loglens", "global_mode": True, "save_to_file": False}),
+    ("search_logs", {"limit": 5, "query": "AndroidRuntime"}),
+    ("get_context", {"id": "__from_search__", "before": 1, "after": 1}),
+    ("list_crashes", {"limit": 5}),
+    ("get_crash", {"index": 0}),
+    ("list_apps", {"include_system": False, "limit": 5}),
+    ("control_capture", {"action": "pause"}),
+    ("control_capture", {"action": "resume"}),
+    ("recheck_channel", {}),
+    ("app_profile", {"package": "dev.loglens", "exit_limit": 5}),
+    ("timeline", {"limit": 5}),
+    ("binder_stats", {"limit": 5}),
+    ("resource_report", {"package": "dev.loglens"}),
+]
+
+# 内容断言：工具「返回了东西」不等于「返回的东西是对的」。
+# 这里只放能稳定断言的几条，且必须来自真运行时（不能靠假数据凑）。
+EXPECT = {
+    "loglens_status": ["通道"],
+    "list_crashes": ["ci fake"],
+    "search_logs": [],
+    "list_apps": ["dev.loglens"],
+}
+
+
+class Client:
+    def __init__(self, base, token, timeout=180):
+        self.base = base.rstrip("/")
+        self.token = token
+        self.timeout = timeout
+        self.seq = 0
+
+    def post(self, payload):
+        data = json.dumps(payload).encode("utf-8")
+        req = urllib.request.Request(
+            self.base + "/mcp",
+            data=data,
+            method="POST",
+            headers={
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+                "Authorization": "Bearer " + self.token,
+            },
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                return resp.status, resp.read().decode("utf-8", "replace")
+        except urllib.error.HTTPError as e:
+            return e.code, e.read().decode("utf-8", "replace")
+
+    def rpc(self, method, params=None, notify=False):
+        obj = {"jsonrpc": "2.0", "method": method}
+        if params is not None:
+            obj["params"] = params
+        if not notify:
+            self.seq += 1
+            obj["id"] = self.seq
+        return self.post(obj)
+
+    def call_tool(self, name, args):
+        return self.rpc("tools/call", {"name": name, "arguments": args})
+
+
+def text_of(result_obj):
+    """把 tools/call 的 result.content 拼成一段文本"""
+    out = []
+    for item in result_obj.get("content") or []:
+        if isinstance(item, dict) and item.get("type") == "text":
+            out.append(item.get("text") or "")
+    return "\n".join(out)
+
+
+def find_id(text):
+    """从 search_logs 的正文里捞一个可用的行 id（形如 id=12345 或 id: 12345 或 #12345）"""
+    for pat in (r"\bid[=:]\s*(\d{2,})", r"#(\d{3,})\b"):
+        m = re.search(pat, text)
+        if m:
+            return int(m.group(1))
+    return None
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--base", default="http://127.0.0.1:8765")
+    ap.add_argument("--token", required=True)
+    ap.add_argument("--json", default="")
+    args = ap.parse_args()
+
+    c = Client(args.base, args.token)
+
+    rows = []          # (name, args_desc, ok, ms, note)
+    fatal = None
+
+    # 1) 握手
+    t0 = time.time()
+    st, body = c.rpc("initialize", {
+        "protocolVersion": "2025-06-18",
+        "capabilities": {},
+        "clientInfo": {"name": "loglens-ci", "version": "1"},
+    })
+    ms = int((time.time() - t0) * 1000)
+    ok = st == 200 and '"result"' in body
+    rows.append(("initialize", "-", ok, ms, body[:160].replace("\n", " ")))
+    if not ok:
+        fatal = "initialize 失败：HTTP %s %s" % (st, body[:400])
+        report(rows, args.json, fatal)
+        return 1
+    rows.append(("notifications/initialized", "-", True, 0, ""))
+
+    # 2) 工具清单
+    t0 = time.time()
+    st, body = c.rpc("tools/list", {})
+    ms = int((time.time() - t0) * 1000)
+    names = []
+    try:
+        names = [t["name"] for t in json.loads(body)["result"]["tools"]]
+    except Exception:
+        pass
+    ok = len(names) == 13
+    rows.append(("tools/list", "13 个工具", ok, ms, "实际 %d：%s" % (len(names), ",".join(names))))
+    if not ok:
+        fatal = "tools/list 拿到的工具不是 13 个（%d）：%s" % (len(names), ",".join(names))
+        report(rows, args.json, fatal)
+        return 1
+
+    # 3) 逐个调
+    last_search_text = ""
+    for name, a in CASES:
+        args_copy = dict(a)
+        if args_copy.get("id") == "__from_search__":
+            got = find_id(last_search_text)
+            if got is None:
+                rows.append((name, "id=?", False, 0,
+                             "上一步 search_logs 没给出可用的行 id，无法测这条"))
+                continue
+            args_copy["id"] = got
+        desc = json.dumps(args_copy, ensure_ascii=False)
+        t0 = time.time()
+        try:
+            st, body = c.call_tool(name, args_copy)
+        except Exception as e:  # 网络断开也算失败
+            rows.append((name, desc, False, int((time.time() - t0) * 1000), "请求异常：%r" % (e,)))
+            continue
+        ms = int((time.time() - t0) * 1000)
+
+        ok, note = True, ""
+        if st != 200:
+            ok, note = False, "HTTP %s：%s" % (st, body[:200])
+        else:
+            try:
+                obj = json.loads(body)
+            except Exception:
+                ok, note = False, "响应不是 JSON：%s" % body[:200]
+                obj = None
+            if obj is not None:
+                if "error" in obj:
+                    ok, note = False, "JSON-RPC error：%s" % json.dumps(obj["error"], ensure_ascii=False)
+                else:
+                    res = obj.get("result") or {}
+                    txt = text_of(res)
+                    if res.get("isError"):
+                        ok, note = False, "isError=true：%s" % txt[:300]
+                    elif not txt.strip():
+                        ok, note = False, "正文为空"
+                    else:
+                        note = txt[:300].replace("\n", " ⏎ ")
+                        if name == "search_logs":
+                            last_search_text = txt
+                        for kw in EXPECT.get(name, []):
+                            if kw not in txt:
+                                ok = False
+                                note += "  ← 缺少期望内容「%s」" % kw
+        rows.append((name, desc, ok, ms, note))
+        if name == "start_capture" and ok:
+            # 让 logcat 那几行真进内存窗口，否则后面查的是空窗口
+            time.sleep(3)
+
+    bad = [r for r in rows if not r[2]]
+    report(rows, args.json, fatal if bad else None)
+    return 0 if not bad else 1
+
+
+def report(rows, json_path, fatal):
+    print("")
+    print("=========== MCP 真运行时段 ===========")
+    print("%-4s %-26s %-46s %-7s %s" % ("", "工具", "参数", "耗时", "结果"))
+    for name, desc, ok, ms, note in rows:
+        print("%-4s %-26s %-46s %6dms %s" % ("PASS" if ok else "FAIL", name, desc[:45], ms, note))
+    bad = [r[0] for r in rows if not r[2]]
+    print("----------- 小结：%d 项，失败 %d -----------" % (len(rows), len(bad)))
+    if bad:
+        print("失败项：" + ", ".join(bad))
+    if fatal:
+        print("致命：" + fatal)
+    if json_path:
+        with open(json_path, "w", encoding="utf-8") as f:
+            json.dump([{"name": n, "args": d, "ok": o, "ms": m, "note": s} for n, d, o, m, s in rows],
+                      f, ensure_ascii=False, indent=1)
+    sys.stdout.flush()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

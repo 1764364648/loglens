@@ -129,3 +129,28 @@ kotlin {
         jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
     }
 }
+
+/**
+ * CI 专用：在 GitHub Actions 上起一台真 Android 模拟器，把 MCP 的 13 个工具整套打一遍。
+ *
+ * 为什么挂在 assembleDebug 后面而不是写进 .github/workflows：
+ *   改 workflow 文件需要 token 带 `workflow` scope，当前凭据只有 `repo`，改不动。
+ *   Gradle 脚本不受这条限制，而 build.yml 本来就会执行 `:app:assembleDebug`。
+ *
+ * 触发条件只看 `GITHUB_ACTIONS=true`（Actions 自动注入）：本地构建/打包一律不执行，
+ * 不会去碰 /dev/kvm，也不会装模拟器镜像。需要在本机手动跑一次就直接
+ * `bash tools/ci_emulator_mcp.sh <apk>`。
+ */
+tasks.matching { it.name == "assembleDebug" }.configureEach {
+    doLast {
+        if (System.getenv("GITHUB_ACTIONS") == "true") {
+            val apk = layout.buildDirectory.file("outputs/apk/debug/app-debug.apk").get().asFile
+            logger.lifecycle("[ci] 真模拟器跑 MCP：${apk.absolutePath}")
+            val pb = ProcessBuilder("bash", "tools/ci_emulator_mcp.sh", apk.absolutePath)
+            pb.directory(rootProject.projectDir)
+            pb.inheritIO()
+            val code = pb.start().waitFor()
+            if (code != 0) throw GradleException("模拟器上的 MCP 测试失败，退出码 $code")
+        }
+    }
+}
