@@ -145,11 +145,19 @@ tasks.matching { it.name == "assembleDebug" }.configureEach {
     doLast {
         if (System.getenv("GITHUB_ACTIONS") == "true") {
             val apk = layout.buildDirectory.file("outputs/apk/debug/app-debug.apk").get().asFile
+            val logFile = rootProject.file("build/ci-emulator-mcp.log")
+            logFile.parentFile.mkdirs()
             logger.lifecycle("[ci] 真模拟器跑 MCP：${apk.absolutePath}")
+            // 不走 inheritIO：脚本的 stdout 是管道时会全缓冲，进程被 SIGKILL 或提前退出时
+            // 那点关键输出正好丢在最需要看的时候。落文件再整份打出来，失败现场一个字不少。
             val pb = ProcessBuilder("bash", "tools/ci_emulator_mcp.sh", apk.absolutePath)
             pb.directory(rootProject.projectDir)
-            pb.inheritIO()
+            pb.redirectErrorStream(true)
+            pb.redirectOutput(ProcessBuilder.Redirect.to(logFile))
             val code = pb.start().waitFor()
+            val lines = runCatching { logFile.readLines() }.getOrDefault(emptyList())
+            logger.lifecycle("[ci] 脚本退出码 $code，日志 ${lines.size} 行：")
+            lines.forEach { logger.lifecycle("[emu-out] $it") }
             if (code != 0) throw GradleException("模拟器上的 MCP 测试失败，退出码 $code")
         }
     }
