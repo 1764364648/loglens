@@ -54,6 +54,27 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
     private val matched = AtomicLong(0)
 
     /**
+     * 读端取证。上一轮闭环实测：logd 的 main 里有 10 条完整 F/AndroidRuntime，
+     * App 窗口却只有 5 行 I/LogLens 且 total_lines_read 卡在 5 不动。
+     * 「读到了被过滤」和「压根没读到」在窗口上长得一模一样，必须分开量：
+     *   scanned 涨、total 不涨 → 过滤丢的
+     *   scanned 不涨、empty 一直涨 → logd 根本不往这个 socket 推
+     * 这三个数直接进 loglens_status，不再靠窗口的行数反推。
+     */
+    object Diag {
+        @Volatile var scanned: Long = -1
+        @Volatile var empty: Long = -1
+        @Volatile var ageMs: Long = -1
+        @Volatile var nativeHandle: Long = -1
+        @Volatile var channel: String = "-"
+        @Volatile var generation: Int = -1
+        fun line(): String =
+            "channel=$channel gen=$generation scanned=$scanned empty=$empty " +
+                "ageMs=$ageMs native=$nativeHandle"
+    }
+
+
+    /**
      * 「暂停」= 闸门关掉，**不杀 logcat 进程**。
      *
      * Android 13+ 里普通 app 每建一个 logd 会话，系统都要弹一次
@@ -722,6 +743,12 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
                 val n = LiblogReader.readBatch(handle, buf)
                 if (n == 0) {
                     // logd 暂时没有新条目：短睡等下一轮，别空转烧 CPU
+                    Diag.empty++
+                    Diag.scanned = scanned.get()
+                    Diag.nativeHandle = handle
+                    Diag.channel = "NATIVE"
+                    Diag.generation = gen
+                    Diag.ageMs = System.currentTimeMillis() - lastDataAt
                     Thread.sleep(15)
                     continue
                 }

@@ -15,6 +15,7 @@ import dev.loglens.data.Redact
 import dev.loglens.diag.DiagRepo
 import dev.loglens.diag.ResourceRepo
 import dev.loglens.diag.SelfLog
+import dev.loglens.logcat.LogcatEngine
 import dev.loglens.service.CaptureService
 import dev.loglens.shizuku.ShellRunner
 import dev.loglens.data.Prefs
@@ -378,6 +379,8 @@ object McpTools {
             else -> o.put("phase", "idle")
         }
         o.put("total_lines_read", st.total)
+        // 读端取证：区分「读到了被过滤」和「压根没读到」，见 LogcatEngine.Diag
+        runCatching { o.put("read_diag", LogcatEngine.Diag.line()) }
         // 目标与模式必须无条件给：原来只在 Capturing 分支里写 target_package / mode，
         // 实测 preparing 与 idle 时整段消失，调用方没法核对「到底在采谁、是不是整机」。
         // 会话参数还在（暂停/准备中）就照实报，连 paused 一起给。
