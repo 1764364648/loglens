@@ -415,7 +415,14 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
                 // events 流单独看护：它挂掉不影响主日志，但不能静默失联
                 if (includeEvents) {
                     val ev = eventThread
-                    if (ev == null || !ev.isAlive) {
+                    // 只在本该有 events 通道时才管它的死活。
+                    // 整机模式（globalMode）压根不起 events 进程，eventProcess 永远是 null，
+                    // 原来的判断 ev == null 会一直成立，于是每轮都无条件 spawnEvents(gen)，
+                    // 把 events 读线程拉起来往同一个内存窗口灌 evt/ 前缀的行。
+                    // 真机实测整机模式窗口 I=18 全是 evt/auditd、evt/am_foreground_service_start，
+                    // main 里的 F 级 AndroidRuntime 一条都进不来，
+                    // list_crashes / get_context / search_logs 于是全空。
+                    if (includeEvents && !globalMode && (ev == null || !ev.isAlive)) {
                         if (eventRestart < 3) {
                             eventRestart++
                             diag("events 读取线程已退出（重启 $eventRestart/3）")
