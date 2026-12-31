@@ -194,6 +194,8 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
 
     @Volatile
     private var stderrTail: String = ""
+    /** 子进程拉起时刻，用于区分「启动即退出」和「跑了一阵才退出」 */
+    @Volatile private var spawnAt: Long = 0L
 
     @Volatile
     private var lastDataAt: Long = 0L
@@ -568,7 +570,6 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
         if (useBin && !historyDone) dumpHistory()
         val args = buildList {
             add("logcat")
-            add("-b")
             // 整机模式不要 events：events buffer 里全是 evt/notification_enqueue 这类
             // 系统事件通知，刷得比任何应用日志都密，级别又都是 I。
             // 真机实测（ATD / Android 13）整机模式跑起来，内存窗口 50 行清一色
@@ -614,7 +615,8 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
 
         process = proc
         stderrTail = ""
-        lastDataAt = System.currentTimeMillis()
+        spawnAt = System.currentTimeMillis()
+        lastDataAt = spawnAt
 
         listener.onStarted(
             when {
@@ -654,6 +656,20 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
             if (mySpawn != spawnToken.get() || !running.get() || generation != gen) return@Thread
             running.set(false)
             diag("logcat 进程已退出（exit=$code）${stderrNote()}")
+            // 参数写错时 logcat 是「秒退」：exit!=0、活着不到 3 秒、stderr 有字。
+            // 原来一律走 onExit，界面上只显示「日志流已结束（exit=1）」，看起来像目标应用没打日志。
+            // 真机实证：logcat: Unknown -b buffer '-b' 就是这么被咽掉的，
+            // 单应用模式因此从头到尾一条日志都没抓到，却一直报「已开始采集」。
+            val lived = System.currentTimeMillis() - spawnAt
+            if (code != 0 && lived < 3_000 && stderrTail.isNotBlank()) {
+                runCatching {
+                    listener.onFailure(
+                        "logcat 启动即退出（exit=$code，存活 ${lived}ms），命令被系统拒绝：" +
+                            stderrTail.trim().lineSequence().take(3).joinToString(" / ")
+                    )
+                }
+                return@Thread
+            }
             runCatching { listener.onExit(code) }
         }, "logcat-exit").apply { isDaemon = true; start() }
 
@@ -802,6 +818,10 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
         )
         diag("已改用 liblog 直读：跳过 logcat 子进程与 threadtime 文本格式化")
         Diag.channel = "NATIVE"
+        // 原来这里只写 channel，不写 cmd，于是 status 的 read_diag 会一直显示
+        // 上一次「单应用 logcat 子进程」那条旧命令行（带 --uid、带 -T），
+        // 真机上整机模式里看到 cmd 里挂着 --uid=10482，看起来像整机模式还在被 uid 过滤。
+        Diag.cmd = "liblog 直读（无子进程）-b ${if (globalMode) "main,system,crash" else LogBuffer.mainSources(buffers)}"
         Diag.generation = gen
         Diag.nativeHandle = handle
         val mySpawn = spawnToken.incrementAndGet()

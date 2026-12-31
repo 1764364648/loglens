@@ -297,6 +297,11 @@ object DiagRepo {
             val m = EVENT_LINE.find(line.trim()) ?: return@forEach
             val at = parseLcTime(m.groupValues[1])
             val tag = m.groupValues[2].trim()
+            // events 缓冲里同一个包名的行有九成是 UI 噪音：notification_enqueue / sysui_multi_action /
+            // notification_alert 每次通知更新都刷一遍，300 条里能把启动、被杀这两条挤到看不见。
+            // 真机实测（HONOR AAP-AN00 / Android 17）23 条「其他事件」全是这类，一条进程级信息都没有。
+            // timeline 的契约是「启动、终止、异常退出」，所以这里就只留进程/窗口/审计这一小类。
+            if (!(tag.startsWith("am_") || tag.startsWith("wm_") || tag.contains("audit"))) return@forEach
             val payload = m.groupValues[3].trim()
             out.add(Mark(at, tag, describeEvent(tag, payload), levelOf(tag)))
         }
