@@ -78,7 +78,18 @@ class McpProtocolTest {
     }
 
     private fun startServer(): Int =
-        McpServer.start(0, false, token).getOrThrow()
+        McpServer.start(TestContext(), 0, false, token).getOrThrow()
+
+    /**
+     * 协议层只用到 Context 的两个面：`applicationContext`（McpTools 存起来）和
+     * `packageName`（pid→包名表里钉本应用那一条）。用 ContextWrapper 壳子给这两个值就够，
+     * 不需要真设备，也不必为测试往生产代码里开洞。
+     * android.jar 的方法在 `unitTests.isReturnDefaultValues` 下返回默认值，所以 super(null) 不会崩。
+     */
+    private class TestContext : android.content.ContextWrapper(null) {
+        override fun getApplicationContext(): android.content.Context = this
+        override fun getPackageName(): String = "dev.loglens"
+    }
 
     private fun post(port: Int, body: String, bearer: String? = token): Pair<Int, String> {
         val conn = URL("http://127.0.0.1:$port/mcp").openConnection() as HttpURLConnection
@@ -158,25 +169,40 @@ class McpProtocolTest {
     // ── 工具清单 ────────────────────────────────────────────
 
     @Test
-    fun `tools list 给出五个只读工具，inputSchema 都是合法对象`() {
+    fun `tools list 给出十三个工具，inputSchema 都是合法对象`() {
         val port = startServer()
         val (code, body) = rpc(port, """{"jsonrpc":"2.0","id":2,"method":"tools/list"}""")
         assertEquals(200, code)
         val tools = JSONObject(body).getJSONObject("result").getJSONArray("tools")
-        assertEquals(5, tools.length())
+        // 13 个：前 5 个是只读查询，后面是启停采集（两个破坏性）+ 通道/画像/时间线/统计。
+        // 破坏性层只到这里为止——清空缓冲、换 token、改端口、任意路径导出一律不给。
+        assertEquals(13, tools.length())
         val names = (0 until tools.length()).map { tools.getJSONObject(it).getString("name") }
         assertEquals(
-            listOf("loglens_status", "list_crashes", "get_crash", "search_logs", "get_context"),
+            listOf(
+                "loglens_status", "list_crashes", "get_crash", "search_logs", "get_context",
+                "list_apps", "start_capture", "control_capture", "recheck_channel",
+                "app_profile", "timeline", "binder_stats", "resource_report"
+            ),
             names
         )
+        val destructive = setOf("start_capture", "control_capture")
         for (i in 0 until tools.length()) {
             val t = tools.getJSONObject(i)
             assertTrue(t.getString("description").isNotEmpty())
             val schema = t.getJSONObject("inputSchema")
             assertEquals("object", schema.getString("type"))
             assertTrue(schema.has("properties"))
-            // 每个工具都声明只读，客户端据此可以不弹确认框
-            assertTrue(t.getJSONObject("annotations").getBoolean("readOnlyHint"))
+            // 只读工具声明 readOnlyHint，客户端据此可以不弹确认框；
+            // start/control 必须不带 readOnlyHint，否则客户端会静默替他启停采集。
+            val name = t.getString("name")
+            val ann = t.optJSONObject("annotations")
+            val readOnly = ann?.optBoolean("readOnlyHint") ?: false
+            if (name in destructive) {
+                assertFalse("$name 不该声明 readOnly", readOnly)
+            } else {
+                assertTrue("$name 应声明 readOnly", readOnly)
+            }
         }
         // search_logs 的 query 是必填，漏了 required 客户端会允许空调用
         val search = (0 until tools.length())
@@ -185,6 +211,16 @@ class McpProtocolTest {
         assertEquals(
             "query",
             search.getJSONObject("inputSchema").getJSONArray("required").getString(0)
+        )
+        // start_capture 的 package 也是必填——global_mode=true 时同样要它，
+        // 曾经漏了 required，客户端发个空对象就变成「无目标采集」，用户以为在抓却什么都没抓。
+        val start = (0 until tools.length())
+            .map { tools.getJSONObject(it) }
+            .first { it.getString("name") == "start_capture" }
+        val startRequired = start.getJSONObject("inputSchema").getJSONArray("required")
+        assertTrue(
+            "start_capture 的 required 里必须有 package：$startRequired",
+            (0 until startRequired.length()).any { startRequired.getString(it) == "package" }
         )
     }
 
@@ -312,5 +348,86 @@ class McpProtocolTest {
         val text = callTool(startServer(), "get_context", """{"id":999999}""")
             .getJSONArray("content").getJSONObject(0).getString("text")
         assertTrue(text, text.contains("没有 id=999999"))
+    }
+
+    // ── 1.6.53 的四处修复（真机不可达，这里用协议层端到端把语义锁住）──────
+
+    @Test
+    fun `list_crashes 接受绝对时间，和 get_crash 用同一套写法`() {
+        // 之前 since 只认「15m / 2h」这种相对量，绝对时间被直接拒，
+        // 而 get_crash 的 time 又收绝对时间——同一个工具集里两套时间口径。
+        for (raw in listOf("2026-12-31", "2026-12-31 00:00:00", "2026-12-31T00:00:00")) {
+            val text = callTool(startServer(), "list_crashes", """{"since":"$raw"}""")
+                .getJSONArray("content").getJSONObject(0).getString("text")
+            assertFalse("$raw 不该被当成非法输入：$text", text.contains("不是合法"))
+            assertFalse("$raw 不该被当成非法输入：$text", text.contains("看不懂"))
+        }
+        // 未来的绝对时间：结果为空，但要说清是「这个时间之后没有崩溃」，不是「没有崩溃」
+        val future = callTool(startServer(), "list_crashes", """{"since":"2099-01-01 00:00:00"}""")
+            .getJSONArray("content").getJSONObject(0).getString("text")
+        assertTrue(future, future.contains("之后"))
+    }
+
+    @Test
+    fun `list_crashes 的非法 since 明说错在哪`() {
+        val text = callTool(startServer(), "list_crashes", """{"since":"随便写的"}""")
+            .getJSONArray("content").getJSONObject(0).getString("text")
+        assertTrue(text, text.contains("since"))
+        assertFalse("不能静默按 24 小时兜底：" + text, text.contains("[0]"))
+    }
+
+    @Test
+    fun `get_crash 同时给两个选择器时说明按哪个取`() {
+        val sig = repo.snapshot().first { it.isCrash }.message.lines().last()
+        val text = callTool(startServer(), "get_crash", """{"index":0,"signature":"$sig"}""")
+            .getJSONArray("content").getJSONObject(0).getString("text")
+        // 不许静默丢弃其中一个：要么说清按谁取，要么两个都用上
+        assertTrue("多选择器必须解释：" + text, text.contains("signature") && (
+            text.contains("忽略") || text.contains("其余") || text.contains("同时")
+            ))
+    }
+
+    @Test
+    fun `search_logs 用 package 查本应用时不会假装没命中`() {
+        val text = callTool(startServer(), "search_logs", """{"query":"package:dev.loglens","limit":20}""")
+            .getJSONArray("content").getJSONObject(0).getString("text")
+        // 本应用包名一定认识（bindSelf 钉过），要么命中，要么说清 pid 表里只有自己
+        assertTrue(
+            "本应用包名不该是 0 命中还一声不响：" + text,
+            text.contains("L10") || text.contains("通道") || text.contains("pid:")
+        )
+    }
+
+    @Test
+    fun `空正文的整机日志行不会显示成一片空白`() {
+        repo.add(
+            LogEntry(
+                id = repo.nextId(),
+                time = "12-30 19:20:09.500",
+                pid = 10461,
+                tid = 10462,
+                level = LogLevel.INFO,
+                tag = "thermal-service",
+                message = ""
+            )
+        )
+        val text = callTool(startServer(), "search_logs", """{"query":"tag:thermal-service"}""")
+            .getJSONArray("content").getJSONObject(0).getString("text")
+        assertTrue("空正文要说出来，不能只留一个 tag 名：" + text, text.contains("没有正文"))
+    }
+
+    // ── 本应用进程名映射 ────────────────────────────────────
+
+    @Test
+    fun `本应用的每一代 pid 都认得出来`() {
+        val procs = ProcNames()
+        procs.bindSelf(10461, "dev.loglens")
+        procs.bindSelf(20994, "dev.loglens")
+        // 重启后旧进程写的行还在窗口里，旧 pid 也得能映射回本应用
+        assertEquals("dev.loglens", procs.nameOf(10461))
+        assertEquals("dev.loglens", procs.nameOf(20994))
+        assertEquals(2, procs.snapshot().size)
+        // ps 表为空时，本应用这几条都不算「外来进程」
+        assertEquals(0, procs.foreignCount())
     }
 }

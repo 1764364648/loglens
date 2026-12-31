@@ -53,6 +53,24 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
     private val scanned = AtomicLong(0)
     private val matched = AtomicLong(0)
 
+    /**
+     * 「暂停」= 闸门关掉，**不杀 logcat 进程**。
+     *
+     * Android 13+ 里普通 app 每建一个 logd 会话，系统都要弹一次
+     * 「允许访问所有设备日志吗」（LogcatManagerService 的护栏，只有「仅本次」可选）。
+     * 原来的暂停是 `engine.stop()` 杀进程、继续时重新 spawn，等于每按一次暂停→继续
+     * 就白弹一次授权框，而用户根本没在做任何需要权限的事。
+     * 现在暂停只把闸门关上：读线程继续消费管道（不消费会让 logcat 堵住），
+     * 但不入缓冲、不落盘、不计命中，继续时立刻接着读，不新建会话。
+     */
+    @Volatile
+    private var gateClosed = false
+
+    /** 暂停采集时关闸门；恢复时开。不改变进程与通道状态。 */
+    override fun suspendReading(closed: Boolean) {
+        gateClosed = closed
+    }
+
     private companion object {
         /** pid 集合轮询间隔：从 4s 放宽到 15s，配合 pidof 快路径把常驻 shell 调用压下来 */
         const val PID_POLL_MS = 15_000L
@@ -963,6 +981,9 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
     }
 
     private fun emit(entry: LogEntry) {
+        // 闸门关着＝用户按了暂停：读线程照常从管道里取（否则 logcat 会因管道写满而卡死），
+        // 但不入库、不落盘、不计命中。这样「继续」是瞬时的，也不需要新建 logd 会话（那个会弹授权框）。
+        if (gateClosed) return
         matched.incrementAndGet()
         restartCount.set(0)
         listener.onEntry(entry)

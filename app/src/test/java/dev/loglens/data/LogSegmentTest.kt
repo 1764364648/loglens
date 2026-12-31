@@ -24,8 +24,10 @@ class LogSegmentTest {
         val seg = LogSegment.build(lines, setOf(3L, 4L), context = 0, redactOn = false)
         assertEquals(2, seg.lines.size)
         assertEquals(listOf(3L, 4L), seg.ids)
-        assertTrue(seg.lines[0].startsWith("L1 | "))
-        assertTrue(seg.lines[1].startsWith("L2 | "))
+        // 行前缀用的是**全局行 id**，不是片段内序号：AI 引的 Lnn 必须和手机列表同一个坐标，
+        // 否则「按同一个编号找到那一行」这句话就是假的（LogSegment 第 370~378 行有原委）。
+        assertTrue(seg.lines[0].startsWith("L3 | "))
+        assertTrue(seg.lines[1].startsWith("L4 | "))
         assertTrue(seg.text.contains("msg 3"))
         assertTrue(seg.text.contains("msg 4"))
     }
@@ -251,9 +253,10 @@ class LogSegmentTest {
         assertTrue(seg.text.contains("IllegalStateException"))
         assertTrue(seg.text.contains("OutOfMemoryError"))
         assertEquals(2, seg.crashKinds)
-        // 段与段之间行号连续，AI 引用的 Lnn 在全文里都能找到
-        assertTrue(seg.lines.first().startsWith("L1 | "))
-        assertTrue(seg.lines.any { it.startsWith("L4 | ") })
+        // 段与段之间行号连续，AI 引用的 Lnn 在全文里都能找到。
+        // 前缀是全局 id：第一段从 id=1 起，所以第一个 L 号是 L1；第二段 id 从 3 起。
+        assertTrue(seg.lines.any { it.startsWith("L1 | ") })
+        assertTrue(seg.lines.any { it.startsWith("L3 | ") })
     }
 
     @Test

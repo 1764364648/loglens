@@ -12,10 +12,15 @@ import org.junit.Test
  */
 class LogRepositoryCrashKeepTest {
 
-    private fun entry(id: Long, crash: Boolean = false, cont: Boolean = false) =
+    private fun entry(
+        id: Long,
+        crash: Boolean = false,
+        cont: Boolean = false,
+        time: String = "12-30 10:00:00.000"
+    ) =
         LogEntry(
             id = id,
-            time = "12-30 10:00:00.000",
+            time = time,
             pid = 100,
             tid = 101,
             level = if (cont) LogLevel.ERROR else LogLevel.INFO,
@@ -57,7 +62,7 @@ class LogRepositoryCrashKeepTest {
         repo.add(entry(repo.nextId(), crash = true))
         repo.add(entry(repo.nextId(), cont = true))
         repeat(200) { repo.add(entry(repo.nextId())) }
-        repo.add(entry(repo.nextId(), crash = true))
+        repo.add(entry(repo.nextId(), crash = true, time = "12-30 10:00:00.500"))
         val kept = repo.crashKept()
         assertEquals(3, kept.size)
         assertEquals(2, kept.count { it.isCrash })

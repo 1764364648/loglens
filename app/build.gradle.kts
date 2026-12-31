@@ -21,13 +21,20 @@ android {
         applicationId = "dev.loglens"
         minSdk = 26
         targetSdk = 36
-        versionCode = 94
-        versionName = "1.6.53"
+        versionCode = 95
+        versionName = "1.6.54"
         vectorDrawables { useSupportLibrary = true }
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64") }
     }
 
     ndkVersion = "27.2.12479018"
+
+    // 纯 JVM 单测里 android.jar 全是 stub，默认会抛 "Stub!"。
+    // 打开 returnDefaultValues 后这些方法返回 null/0/false，测试才能构造 ContextWrapper
+    // 之类的壳子（protocol 层单测只需要 packageName 与 applicationContext 两个面）。
+    testOptions {
+        unitTests.isReturnDefaultValues = true
+    }
 
     externalNativeBuild {
         cmake {

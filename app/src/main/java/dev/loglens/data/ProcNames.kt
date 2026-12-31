@@ -31,38 +31,48 @@ class ProcNames(
      * 本应用的 pid 和包名一定是知道的（不依赖任何权限），所以至少要把这一条钉进表里。
      */
     @Volatile
-    private var selfPid: Int = 0
-
-    @Volatile
-    private var selfName: String = ""
+    private var selfMap: Map<Int, String> = emptyMap()
 
     @Volatile
     var updatedAt: Long = 0L
         private set
 
-    /** 钉住本应用这一条。pid 会随进程重建变化，所以每次取快照时用当前值。 */
+    /**
+     * 钉住本应用某一代进程。pid 会随进程重建变化，**旧 pid 不丢**：
+     * 重启之后内存窗口里还留着上一代进程写的行，那些行的 pid 是老的，
+     * 只钉当前 pid 的话 `package:dev.loglens` 查不出它们，假否定照旧。
+     */
     fun bindSelf(pid: Int, packageName: String) {
         if (pid <= 0 || packageName.isBlank()) return
-        selfPid = pid
-        selfName = packageName
+        val cur = selfMap
+        if (cur[pid] == packageName) return
+        val next = LinkedHashMap<Int, String>(cur.size + 1)
+        next.putAll(cur)
+        next[pid] = packageName
+        // 只留最近 64 代，防止长时间运行无限增长
+        selfMap = if (next.size > 64) {
+            next.entries.drop(next.size - 64).associate { it.key to it.value }
+        } else {
+            next
+        }
     }
 
-    /** ps 表加上本应用自己。表里有就不重复写。 */
+    /** ps 表加上本应用的每一代进程。表里有就不重复写。 */
     fun snapshot(): Map<Int, String> {
         val base = table
-        val sp = selfPid
-        val sn = selfName
-        if (sp <= 0 || sn.isEmpty() || base[sp] == sn) return base
-        val merged = HashMap<Int, String>(base.size + 1)
+        val self = selfMap
+        if (self.isEmpty()) return base
+        val merged = HashMap<Int, String>(base.size + self.size)
         merged.putAll(base)
-        merged[sp] = sn
+        // 本应用自己的名字以 bindSelf 为准（ps 表里可能是 truncated 的进程名）
+        merged.putAll(self)
         return merged
     }
 
     /** 表里到底有多少条「不是本应用自己」的进程名。0 就说明 `package:` 只能匹配本应用。 */
     fun foreignCount(): Int {
-        val sp = selfPid
-        return table.count { (k, _) -> k != sp }
+        val self = selfMap
+        return table.count { (k, _) -> !self.containsKey(k) }
     }
 
     fun nameOf(pid: Int): String? = snapshot()[pid]

@@ -165,21 +165,34 @@ internal class CaptureSession(private val deps: CaptureDeps) {
         if (_state.value !is State.Capturing || _paused.value) return
         // 先置位：engine.stop() 会回调 onExit，用该标记区分「主动暂停」与「日志流意外结束」
         _paused.value = true
-        engine?.stop()
-        engine = null
+        val e = engine
+        if (e != null) {
+            // 只关闸门，不杀 logcat。Android 13+ 每新建一个 logd 会话系统就弹一次
+            // 「允许访问所有设备日志吗」，而原本的暂停是杀进程、继续时重建会话——
+            // 用户按一次暂停+继续就要被问一次授权，可他只是不想看了。
+            e.suspendReading(true)
+        }
         // 暂停后引擎线程全停，进程进入「一点活都没有」的状态。前台服务必须还在，
         // 否则系统会把进程当缓存进程冻结——实测 MCP 端口 8765 在 pause 之后直接不通，
         // 必须手动打开 App 才能恢复。这里补一枪，保证暂停期间前台身份不丢。
         deps.startService?.invoke() ?: deps.appContext?.let { CaptureService.start(it) }
-        _notice.value = "已暂停采集，可在通知或岛上点「继续」恢复"
+        _notice.value = "已暂停（读取通道还占着，点「继续」是瞬时的，不会重新弹授权）"
         SelfLog.i("capture", "暂停")
     }
 
-    /** 继续：按暂停前的参数重新拉起 logcat，不清空已捕获日志 */
+    /** 继续：开闸门接着读；只有引擎真的死了才重新拉起 logcat */
     fun resume() {
         val args = lastArgs ?: return
         if (!_paused.value) return
         _paused.value = false
+        val e = engine
+        if (e != null && _state.value is State.Capturing) {
+            e.suspendReading(false)
+            _notice.value = null
+            SelfLog.i("capture", "继续（复用原读取会话）")
+            return
+        }
+        _notice.value = "继续采集（读取会话已结束，重新拉起一次）"
         SelfLog.i("capture", "继续 target=${args.app.packageName}")
         launchEngine(args, clearFirst = false, sid = session.incrementAndGet())
     }

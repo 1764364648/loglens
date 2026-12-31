@@ -105,6 +105,10 @@ class CaptureControllerTest {
                 procRefresh = null,
                 binderAlive = { true },
                 permissionGranted = { true },
+                // 1.6.40 起会话判定通道走 canStart()（root / Shizuku / 自授权三条里任意一条能走）。
+                // 不注入的话默认实现会去摸真实 Shizuku 与 checkSelfPermission，
+                // 单测环境里必然是 NONE，于是每个用例都在「一条可用的读取通道都没有」这一步掉头。
+                canStart = { true },
                 uidOf = { app.uid },
                 pidsFor = { _, _ -> listOf(4242) },
                 newSource = { listener -> FakeSource(listener).also { sources.add(it) } },
@@ -223,6 +227,10 @@ class CaptureControllerTest {
                 procRefresh = null,
                 binderAlive = { true },
                 permissionGranted = { true },
+                // 1.6.40 起会话判定通道走 canStart()（root / Shizuku / 自授权三条里任意一条能走）。
+                // 不注入的话默认实现会去摸真实 Shizuku 与 checkSelfPermission，
+                // 单测环境里必然是 NONE，于是每个用例都在「一条可用的读取通道都没有」这一步掉头。
+                canStart = { true },
                 uidOf = { app.uid },
                 pidsFor = { _, _ -> emptyList() },
                 newSource = { listener -> FakeSource(listener).also { otherSources.add(it) } },

@@ -171,11 +171,11 @@ object EpochClock {
         val day = (doy - (153 * mp + 2) / 5 + 1).toInt()
         val month = (if (mp < 10) mp + 3 else mp - 9).toInt()
         // Hinnant 的年份：yoe 是 400 年周期内的年偏移，加回 era 才是完整年份；
-        // 3 月之前属于上一个日历年（mp <= 2）。原来这里算完年月日却只输出 MM-dd，
-        // 年份是被主动丢掉的——直读路径（NATIVE 模式）的每一行于是都没有年份，
-        // 下游只能靠「补当年」猜，跨年那一刻必然把昨天的崩溃算成今天的。
+        // 3 月之前属于上一个日历年。原版写法是 `y += (m <= 2)`，用的是**换算后**的月份 m（1..12）；
+        // 这里手边只有 mp（0..11：3~12 月是 0..9，1~2 月是 10~11），判据必须换成 mp >= 10。
+        // 曾经写成 `mp <= 2`：1、2 月少算一年，3、4、5 月多算一年——12 月测不出来，跨年立刻错。
         val y = yoe + era * 400
-        val year = (if (mp <= 2) y + 1 else y).toInt()
+        val year = (if (mp >= 10) y + 1 else y).toInt()
 
         val sb = StringBuilder(23)
         sb.append(year).append('-')

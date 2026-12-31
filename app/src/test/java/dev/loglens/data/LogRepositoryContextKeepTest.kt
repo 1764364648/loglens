@@ -18,9 +18,10 @@ class LogRepositoryContextKeepTest {
         crash: Boolean = false,
         cont: Boolean = false,
         tag: String = "test",
+        time: String = "12-30 10:00:00.000",
     ) = LogEntry(
         id = id,
-        time = "12-30 10:00:00.000",
+        time = time,
         pid = 100,
         tid = 101,
         level = if (cont || crash) LogLevel.ERROR else LogLevel.INFO,
@@ -98,9 +99,11 @@ class LogRepositoryContextKeepTest {
     fun `连续两次崩溃不会把同一批前因重复固化`() {
         val repo = LogRepository(defaultCapacity = 100)
         repeat(30) { repo.add(entry(repo.nextId())) }
-        repo.add(entry(repo.nextId(), crash = true))
+        repo.add(entry(repo.nextId(), crash = true, time = "12-30 10:00:00.000"))
         repo.add(entry(repo.nextId(), cont = true))
-        repo.add(entry(repo.nextId(), crash = true))
+        // 第二次崩溃内容一样但时间是新的——这是真机上最常见的情形（同一个 bug 反复崩），
+        // 保留区必须留成两段；指纹判重只该合并「同一条被重放」，不该合并「同内容的两次事件」。
+        repo.add(entry(repo.nextId(), crash = true, time = "12-30 10:00:00.500"))
 
         val ids = repo.analysisPool().map { it.id }
         assertEquals(ids.size, ids.distinct().size)

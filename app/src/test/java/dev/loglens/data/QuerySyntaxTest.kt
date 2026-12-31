@@ -139,7 +139,9 @@ class QuerySyntaxTest {
     fun `is stacktrace 命中续行和 at 开头`() {
         assertTrue(match("is:stack", entry(message = "at com.example.Foo.bar(Foo.kt:42)")))
         assertTrue(match("is:stack", entry(message = "Caused by: java.lang.Exception")))
-        assertTrue(match("is:stack", entry(isContinuation = true)))
+        // 续行要真的带正文（实测 logcat 里有整行空白的续行，把它算成堆栈等于把 638 行空行当堆栈）
+        assertTrue(match("is:stack", entry(message = "\tat com.example.Foo.bar(Foo.kt:42)", isContinuation = true)))
+        assertFalse(match("is:stack", entry(message = "", isContinuation = true)))
         assertFalse(match("is:stack"))
     }
 

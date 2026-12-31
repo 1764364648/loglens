@@ -234,10 +234,13 @@ object McpTools {
             name = "recheck_channel",
             title = "重新检测通道",
             description = "清掉通道探测缓存后重新探一遍 Shizuku / root / 自授权状态。" +
-                "用于用户在面具里刚点了「允许」之后——不重启 App 也能立刻知道采集走哪条通道。",
+                "用于用户在面具里刚点了「允许」之后——不重启 App 也能立刻知道采集走哪条通道。" +
+                "只清探测缓存，不清日志、不改设置、不启停采集。",
             schema = schema(),
             group = "控制",
-            readOnly = false
+            // 只丢探测缓存、不改变任何用户可见状态，按 MCP 语义属于只读；
+            // 标成非只读会让客户端每次都弹确认框，等于把「查一下通道」变成一次授权动作。
+            readOnly = true
         ),
 
         // ── 诊断组：读 dumpsys，耗时长，全局单飞 ────────────────
@@ -1686,11 +1689,19 @@ object McpTools {
      * 只给日期时补 00:00:00（否则「2026-12-31」会被当成解析失败）。
      */
     private fun absTimeOf(raw: String): Long? {
-        val v = raw.trim().replace('T', ' ')
+        var v = raw.trim().replace('T', ' ')
         if (v.isEmpty()) return null
         LogTime.millisOf(v)?.let { return it }
+        // 只给日期：2026-12-31
         if (Regex("""^\d{4}-\d{2}-\d{2}$""").matches(v)) {
             return LogTime.millisOf("$v 00:00:00.000")
+        }
+        // 缺秒或缺毫秒：2026-12-31 00:00 / 2026-12-31 00:00:00。
+        // 这三种写法人都会写，LogTime 的严格正则要求有毫秒，所以先补全再解析——
+        // 1.6.53 只补了「只给日期」一种，`2026-12-31 00:00:00` 仍然被拒。
+        if (Regex("""^\d{4}-\d{2}-\d{2} \d{2}:\d{2}(:\d{2})?$""").matches(v)) {
+            if (v.count { it == ':' } == 1) v += ":00"
+            return LogTime.millisOf("$v.000")
         }
         return null
     }

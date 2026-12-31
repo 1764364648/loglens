@@ -101,7 +101,7 @@ class NativeBatchDecodeTest {
         try {
             TimeZone.setDefault(TimeZone.getTimeZone("Asia/Shanghai"))
             val millis = 1_800_000_000_123L // 2027-01-15 20:00:00.123 +08:00
-            val expect = SimpleDateFormat("MM-dd HH:mm:ss.SSS", Locale.US)
+            val expect = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US)
                 .apply { timeZone = TimeZone.getTimeZone("Asia/Shanghai") }
                 .format(Date(millis))
             val got = EpochClock.format(millis * 1_000_000L)
@@ -116,7 +116,7 @@ class NativeBatchDecodeTest {
         val old = TimeZone.getDefault()
         try {
             TimeZone.setDefault(TimeZone.getTimeZone("Asia/Shanghai"))
-            val fmt = SimpleDateFormat("MM-dd HH:mm:ss.SSS", Locale.US)
+            val fmt = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US)
                 .apply { timeZone = TimeZone.getTimeZone("Asia/Shanghai") }
             // 2027-01-01 00:00:00.000 +08:00 与 2026-12-31 23:59:59.999 +08:00
             for (ms in listOf(1_798_732_800_000L, 1_798_732_799_999L)) {
