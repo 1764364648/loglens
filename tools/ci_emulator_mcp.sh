@@ -25,6 +25,11 @@ log()  { printf '[emu] %s\n' "$*"; }
 head_() { printf '\n[emu] ===== %s =====\n' "$*"; }
 
 dump_diag() {
+  if [ -z "$ADB" ]; then
+    head_ "诊断：adb 还没就绪，跳过设备侧诊断"
+    tail -40 /tmp/sdk.log 2>/dev/null
+    return
+  fi
   head_ "诊断：logcat 尾部"
   "$ADB" logcat -d -t 80 2>/dev/null | tail -40
   head_ "诊断：App 的 MCP 配置（含 last_error）"
@@ -36,7 +41,7 @@ dump_diag() {
   head_ "诊断：emulator 日志尾部"
   tail -30 "$EMU_LOG" 2>/dev/null
   head_ "诊断：sdkmanager 日志尾部"
-  tail -20 /tmp/sdk.log 2>/dev/null
+  tail -40 /tmp/sdk.log 2>/dev/null
 }
 
 die() { printf '\n[emu][FAIL] %s\n' "$*"; dump_diag; exit 1; }
@@ -65,8 +70,11 @@ SM="$SDK/cmdline-tools/latest/bin/sdkmanager"
 AM="$SDK/cmdline-tools/latest/bin/avdmanager"
 [ -x "$SM" ] || die "找不到 sdkmanager：$SM"
 if [ ! -x "$SDK/emulator/emulator" ] || [ ! -d "$SDK/system-images/android-33/google_apis/x86_64" ]; then
-  yes | "$SM" --sdk_root="$SDK" --licenses >/dev/null 2>&1
-  yes | "$SM" --sdk_root="$SDK" emulator platform-tools "$IMG" >>/tmp/sdk.log 2>&1 \
+  # `yes | sdkmanager` 在 pipefail 下必炸：sdkmanager 读够了自己退出，yes 收到 SIGPIPE 返回 141，
+  # 整条管道就被判成失败——上一轮就是这样在下载到 20% 时"装包失败"的。
+  # 许可和安装分开：许可这一步不关心退出码，安装这一步直接跑（许可已接受就不需要喂 yes）。
+  ( set +o pipefail; yes | "$SM" --sdk_root="$SDK" --licenses >/dev/null 2>&1 )
+  "$SM" --sdk_root="$SDK" emulator platform-tools "$IMG" >>/tmp/sdk.log 2>&1 \
     || die "sdkmanager 装包失败"
 fi
 [ -x "$SDK/emulator/emulator" ] || die "emulator 可执行文件仍不存在"
@@ -77,7 +85,7 @@ ADB="$SDK/platform-tools/adb"
 
 # ---------- 2. 建 AVD 并启动 ----------
 head_ "建 AVD"
-echo no | "$AM" --sdk_root="$SDK" create avd -n "$AVD" -k "$IMG" -d pixel_5 --force >>/tmp/sdk.log 2>&1 \
+( set +o pipefail; echo no | "$AM" --sdk_root="$SDK" create avd -n "$AVD" -k "$IMG" -d pixel_5 --force >>/tmp/sdk.log 2>&1 ) \
   || die "avdmanager 建 AVD 失败"
 
 head_ "启动模拟器"
