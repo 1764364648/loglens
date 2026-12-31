@@ -734,7 +734,8 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
         Diag.channel = "NATIVE"
         Diag.generation = gen
         Diag.nativeHandle = handle
-        outThread = Thread({ readNative(gen, handle) }, "loglib-reader").apply {
+        val mySpawn = spawnToken.incrementAndGet()
+        outThread = Thread({ readNative(gen, handle, mySpawn) }, "loglib-reader").apply {
             isDaemon = true
             start()
         }
@@ -742,11 +743,16 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
         return true
     }
 
-    private fun readNative(gen: Int, handle: Long) {
+    private fun readNative(gen: Int, handle: Long, mySpawn: Long) {
         val buf = nativeBuf
+        // 失效判定统一用 spawnToken：它是「这一次 spawn」的唯一凭证，
+        // 和子进程路径（readStdout/readBinary）完全一致。
+        // 原来这里用 generation != gen，而 stop() 也会 ++generation，
+        // 于是任何一次 stop 都会让刚起来的 reader 立刻退出且不回退。
+        fun stale() = !running.get() || spawnToken.get() != mySpawn
         try {
             while (true) {
-                if (!running.get() || generation != gen) break
+                if (stale()) break
                 val n = LiblogReader.readBatch(handle, buf)
                 if (n == 0) {
                     // logd 暂时没有新条目：短睡等下一轮，别空转烧 CPU
@@ -760,7 +766,7 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
                     continue
                 }
                 if (n < 0) {
-                    if (!running.get() || generation != gen) break
+                    if (stale()) break
                     diag("liblog 直读中断（code=$n），改用 logcat 子进程继续")
                     break
                 }
@@ -777,7 +783,7 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
         // 走到这里说明直读这条通道不行了：关句柄、标记不再试，并立刻把 logcat 拉起来
         runCatching { LiblogReader.close(handle) }
         nativeHandle = 0L
-        if (running.get() && generation == gen) {
+        if (!stale()) {
             nativeDisabled = true
             spawn(gen)
         }
@@ -1126,7 +1132,11 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
 
     override fun stop() {
         running.set(false)
-        generation++
+        // 这里不再 generation++：generation 是「启动新一代」的序号，而失效判定该用 spawnToken。
+        // 两者混用的后果实测过——stop() 在 spawnNative 之后被执行一次，reader 手里那个 gen
+        // 立刻过期，循环第一行就 break；回退条件 generation == gen 又不成立，
+        // 于是既不读也不回退，引擎空转（status 里 channel=NATIVE native=1、
+        // 但 scanned=-1 empty=-1，emitNative 一次没被调用）。
         // 让仍在读旧进程的线程和旧进程 exit 线程立刻失效
         spawnToken.incrementAndGet()
         runCatching { process?.destroy() }
