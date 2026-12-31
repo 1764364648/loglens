@@ -847,14 +847,11 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
                 if (line.isEmpty()) continue
                 // events 的 payload 形如 [0,4321,com.tencent.mm,u0a123,activity]，按包名筛即可
                 if (!pkgHit.containsMatchIn(line)) continue
-                // 通知事件必须直接丢掉。App 自己的前台服务（McpService）在不停更新通知，
-                // notification_enqueue / notification_adjusted 每条都带自己的包名、都命中
-                // pkgHit，刷得比任何日志都密。真机实测整机模式的内存窗口 100% 被它们占满
-                // （window_levels: I=43，window_sample 全是 evt/notification_*），
-                // 真正的 E 级 avc、F 级 AndroidRuntime 一条都挤不进来，
-                // search_logs / list_crashes / get_context 于是全查不到东西。
-                // 对排查日志来说通知事件没有价值，timeline 也只用到 am_/wm_ 那一类。
-                if (line.contains("notification_")) continue
+                // events 里真正有排查价值的只有进程 / 窗口 / 审计这一小类，timeline 也只吃这些。
+                // sysui_multi_action、input_focus、notification_* 都是高频 UI 噪音：
+                // 整机模式下实测窗口 26 行全是 evt/*（I=26），main 里的 E/F 一条都进不来。
+                // 白名单以外的直接丢，别再往内存窗口里灌。
+                if (!(line.contains("am_") || line.contains("wm_") || line.contains("audit"))) continue
                 lastDataAt = System.currentTimeMillis()
                 val entry = runCatching {
                     LogcatParser.parse(line, eventsClock) { AppGraph.logs.nextId() }
