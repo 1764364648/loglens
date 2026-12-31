@@ -723,9 +723,15 @@ object ShellRunner {
     fun spawn(args: Array<String>): Process? {
         // root 通道必须把命令再交给 su 跑一次：直接本进程 exec logcat 依然是普通 uid，
         // 除了本应用自己的日志什么都看不到。这里把 argv 原样拼成一行送给 su -c。
-        if (rootAvailable()) {
+        // 注意：这里不再用 `if (rootAvailable())` 当门槛。
+        // rootAvailable() 是探测结果，而探测本身在旧语法（su -c）下必然失败，
+        // 于是一个「其实能拿到 root 的设备」被判成没 root，整段 root 分支根本不进，
+        // 后面退到 `permissionGranted(PERM_READ_LOGS)` —— 那条路的 logcat 是 app 自己的 uid，
+        // 没有 READ_LOGS 会被 logd 直接拒掉，stdout 一条都没有，窗口只剩 App 自己的几行。
+        // 实测（ATD / Android 13）：su -c 失败，但 `su 0 sh -c 'id -u'` = 0。所以直接试。
+        run {
             val line = args.joinToString(" ") { quote(it) }
-            val su = rootSuPath ?: "su"
+            val su = rootSuPath ?: existingSuBinaries().firstOrNull() ?: "su"
             val style = detectSuStyle(su)
             if (style != 0) {
                 runCatching { ProcessBuilder(suArgv(su, line, style)).start() }
