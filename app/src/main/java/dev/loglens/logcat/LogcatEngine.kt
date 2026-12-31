@@ -766,7 +766,6 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
                     continue
                 }
                 if (n < 0) {
-                    if (stale()) break
                     diag("liblog 直读中断（code=$n），改用 logcat 子进程继续")
                     break
                 }
@@ -783,7 +782,11 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
         // 走到这里说明直读这条通道不行了：关句柄、标记不再试，并立刻把 logcat 拉起来
         runCatching { LiblogReader.close(handle) }
         nativeHandle = 0L
-        if (!stale()) {
+        // 直读这条路挂了就必须有人接上：只要引擎还在跑（不是被主动 stop），
+        // 无条件标记 native 不可用并立刻切回 logcat 子进程。
+        // 原来这里要求 !stale()，而 stale 也可能只是「被新的 spawn 抢了 token」，
+        // 结果两边都不干活，窗口永远空着。
+        if (running.get()) {
             nativeDisabled = true
             spawn(gen)
         }

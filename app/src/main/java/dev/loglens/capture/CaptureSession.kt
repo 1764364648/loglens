@@ -124,7 +124,25 @@ internal class CaptureSession(private val deps: CaptureDeps) {
         //（含完整栈帧），窗口里却只有 5 行 I/LogLens，因为旧会话 globalMode=false 在
         // emitNative 里按 pidSet 过滤，别的进程写的日志全被 return 掉。
         // 上层先 stop() 再等状态落回 Idle 不可靠：stop 是异步收尾，等不到就照样被下面那行吃掉。
-        val forcing = force && running && !upgrading
+        // 同样的参数已经在跑，就别再重启一次。
+        //
+        // 这是「引擎空转」的真因：MCP 的 start_capture 带 force=true，每次都强制换代；
+        // 再叠加「跟随前台应用」和预录的自动触发，就变成抢占风暴——
+        // launchEngine 里 eng.start() 刚把 reader 线程拉起来，紧接着
+        // `if (session.get() != sid) eng.stop()` 就把它按掉，reader 第一行
+        // `!running.get()` 成立立刻退出且按设计不回退，窗口只剩 App 自己那几行。
+        // 现场证据：channel=NATIVE gen=1 native=1 scanned=-1 empty=-1，句柄有效、
+        // 线程已创建、却一次没读。
+        val nextArgs = StartArgs(app, saveToFile, includeEvents, globalMode, buffers)
+        val sameRun = lastArgs?.let {
+            it.app.packageName == nextArgs.app.packageName &&
+                it.saveToFile == nextArgs.saveToFile &&
+                it.includeEvents == nextArgs.includeEvents &&
+                it.globalMode == nextArgs.globalMode &&
+                it.buffers == nextArgs.buffers
+        } ?: false
+        if (running && !upgrading && sameRun) return
+        val forcing = force && running && !upgrading && !sameRun
         if (running && !upgrading && !forcing) return
         if (upgrading || forcing) {
             restarting = true
@@ -136,7 +154,7 @@ internal class CaptureSession(private val deps: CaptureDeps) {
             restarting = false
         }
 
-        val args = StartArgs(app, saveToFile, includeEvents, globalMode, buffers)
+        val args = nextArgs
         lastArgs = args
         _paused.value = false
         if (!upgrading) _state.value = State.Preparing(app.label)
