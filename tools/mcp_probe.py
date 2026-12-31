@@ -35,17 +35,18 @@ def inject_crash(adb):
         "\tat com.example.cifake.MainActivity.onCreate(MainActivity.kt:17)",
         "\tat android.app.Activity.performCreate(Activity.java:8051)",
     ]
-    for ln in lines:
-        try:
-            # 整条命令作为单个参数交给 adb，内部单引号保住空格和括号：
-            # 拆成多个参数时远端 sh 会把 ( ) 当语法，上一轮就这么丢了两条栈帧。
-            r = subprocess.run([adb, "shell", "log -p F -t AndroidRuntime '%s'" % ln],
-                               check=False, timeout=30, capture_output=True, text=True)
-            # 静默吞掉返回值等于放弃取证：上一轮这里没输出，只能靠猜「到底注没注进去」。
-            print("[probe]   log %-46s rc=%s out=%r err=%r"
-                  % (ln[:46], r.returncode, (r.stdout or "")[:60], (r.stderr or "")[:90]))
-        except Exception as e:
-            print("[probe]   log %-46s 异常 %s: %s" % (ln[:46], type(e).__name__, e))
+    # 五条 log 必须挤进「同一次 adb shell」。上一轮是一行一个 adb 进程，
+    # 五次调用之间隔着几次 adb 握手（每行 20ms 上下），实测窗口只多出 1 行，
+    # 崩溃组缺了 Process/异常类/栈帧，于是 crash_episodes=0、保留区为空。
+    # 一条命令里连着打，logd 那边几乎是同一瞬间落进去的。
+    script = ";".join("log -p F -t AndroidRuntime '%s'" % ln for ln in lines)
+    try:
+        r = subprocess.run([adb, "shell", script], check=False, timeout=60,
+                           capture_output=True, text=True)
+        print("[probe]   一次写完 5 行 rc=%s out=%r err=%r"
+              % (r.returncode, (r.stdout or "")[:80], (r.stderr or "")[:120]))
+    except Exception as e:
+        print("[probe]   注入异常 %s: %s" % (type(e).__name__, e))
 
 # 13 个工具，按 tools/list 的顺序。value 是调用参数；
 # "__from_search__" 表示要把上一步 search_logs 结果里第一条的 id 填进来。
