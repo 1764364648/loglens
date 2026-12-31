@@ -28,7 +28,14 @@ data class PreparedSegment(
      */
     val crashHeads: Int = 0,
     /** 来自磁盘回读的更早历史行数（H 前缀），0 表示整个片段都在内存窗口内 */
-    val historyLines: Int = 0
+    val historyLines: Int = 0,
+    /**
+     * 符号化被跳过时的说明（版本对不上等）。
+     *
+     * 空串表示没什么可说的。有值时必须原样带给用户：让他看到 `at a.b.c.run` 却不说
+     * 「这段是上一版的堆栈，mapping 对不上」，他只会以为符号化坏了。
+     */
+    val symbolNote: String = ""
 ) {
     /** 粗估：中英混排按 3 字符 ≈ 1 token，只用于给用户一个量级 */
     val estTokens: Int get() = text.length / 3 + 1
@@ -44,12 +51,15 @@ data class PreparedSegment(
         if (entries.isEmpty()) return this
         val rows = entries.mapIndexed { i, e -> "H${i + 1} | " + fmtRow(e) }
         val merged = rows + lines
+        val text = merged.joinToString("\n")
+        val at = earliestMillis(merged)
         return copy(
             lines = merged,
-            text = Symbolizer.symbolize(merged.joinToString("\n")),
+            text = Symbolizer.symbolize(text, at),
             rawChars = merged.sumOf { it.length },
             ids = List(rows.size) { -1L } + ids,
-            historyLines = rows.size
+            historyLines = rows.size,
+            symbolNote = Symbolizer.note(text, at) ?: ""
         )
     }
 
@@ -330,10 +340,16 @@ object LogSegment {
             heads += seg.crashHeads
         }
 
-        // 崩溃段统一走符号化：导入了 mapping.txt / .so 才有实际动作，没导入就是原样
-        val text = Symbolizer.symbolize(out.joinToString("\n"))
+        // 崩溃段统一走符号化：导入了 mapping.txt / .so 才有实际动作，没导入就是原样。
+        // 内置 mapping 只在「这段堆栈出自本次安装」时才用（见 Symbolizer.sameInstallAs），
+        // 否则会把上一版的混淆名换成同名但语义完全不同的真实类，产出不存在的调用链。
+        val rawText = out.joinToString("\n")
+        val at = earliestMillis(out)
+        val text = Symbolizer.symbolize(rawText, at)
+        val symNote = Symbolizer.note(rawText, at) ?: ""
         return PreparedSegment(
-            out, text, out.sumOf { it.length }, redactOn, ids, collapsed, keep.size, heads
+            out, text, out.sumOf { it.length }, redactOn, ids, collapsed, keep.size, heads,
+            symbolNote = symNote
         )
     }
 
@@ -415,10 +431,16 @@ object LogSegment {
             if (c.sig.startsWith("c|")) c.sig else null
         }.distinct().size
 
-        // 崩溃段统一走符号化：导入了 mapping.txt / .so 才有实际动作，没导入就是原样
-        val text = Symbolizer.symbolize(out.joinToString("\n"))
+        // 崩溃段统一走符号化：导入了 mapping.txt / .so 才有实际动作，没导入就是原样。
+        // 内置 mapping 只在「这段堆栈出自本次安装」时才用（见 Symbolizer.sameInstallAs），
+        // 否则会把上一版的混淆名换成同名但语义完全不同的真实类，产出不存在的调用链。
+        val rawText = out.joinToString("\n")
+        val at = earliestMillis(out)
+        val text = Symbolizer.symbolize(rawText, at)
+        val symNote = Symbolizer.note(rawText, at) ?: ""
         return PreparedSegment(
-            out, text, out.sumOf { it.length }, redactOn, ids, collapsed, crashKinds, heads
+            out, text, out.sumOf { it.length }, redactOn, ids, collapsed, crashKinds, heads,
+            symbolNote = symNote
         )
     }
 
@@ -521,4 +543,23 @@ object LogSegment {
         }
         return out
     }
+}
+
+/**
+ * 这段渲染行里最早的时间戳（毫秒）；没有任何可解析时间时返回 0。
+ *
+ * 崩溃段的「发生时刻」取最早一行：崩溃头那条自己的时间也在里面，前因行只会更早，
+ * 所以用最小值判断「是不是本次安装之后产生的」最保守。
+ * 直接从已经排好序的文本行上取，不必再维护一条 LogEntry 通道。
+ */
+private val SEG_TIME = Regex("^(?:L\\d+ \\| |H\\d+ \\| )?(\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}\\.\\d{3})")
+
+private fun earliestMillis(rows: List<String>): Long {
+    var best = 0L
+    for (r in rows) {
+        val m = SEG_TIME.find(r) ?: continue
+        val ms = dev.loglens.data.CrashEpisodes.parseTime(m.groupValues[1])
+        if (ms > 0 && (best == 0L || ms < best)) best = ms
+    }
+    return best
 }

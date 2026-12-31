@@ -53,6 +53,9 @@ object Symbolizer {
 
     /** 全局入口：数据层（如崩溃段构建）用这个，不依赖 Activity 上下文 */
     fun symbolize(text: String): String = symbolize(globalCtx, text)
+    /** 用全局上下文判断「这段堆栈该不该用内置 mapping 反混淆」，见 [skipNote] */
+    fun note(text: String, atMillis: Long): String? = skipNote(globalCtx, text, atMillis)
+    fun symbolize(text: String, atMillis: Long): String = symbolize(globalCtx, text, atMillis)
 
     private fun dir(ctx: Context): File = File(ctx.filesDir, DIR).apply { if (!exists()) mkdirs() }
 
@@ -144,12 +147,16 @@ object Symbolizer {
      * 把一段崩溃文本里的混淆名与 native 偏移还原。
      * 没导入任何符号文件、或解析失败时返回原文——符号化永远是增益，不能让主流程因为档案损坏而报错。
      */
-    fun symbolize(ctx: Context?, text: String): String {
+    fun symbolize(ctx: Context?, text: String, atMillis: Long = 0L): String {
         if (ctx == null || text.isEmpty()) return text
         // 外部导入优先，且不受「像不像堆栈」限制（保持原有行为）
         val external = hasAny(ctx)
-        // 没导入时，用构建时打进 APK 的本应用 mapping 兜底；只有真拿到一段堆栈才去解析它
-        val fallback = if (external || !looksLikeStack(text)) null else bundledMapping(ctx)
+        // 没导入时，用构建时打进 APK 的本应用 mapping 兜底；只有真拿到一段堆栈才去解析它。
+        // 但兜底必须过「同一次安装」这道门：内置 mapping 只对应**当前**这个 APK 的 R8 结果，
+        // 拿它去反混淆升级前那版留下的堆栈，会把混淆名换成同名但完全不同语义的真实类，
+        // 产出「McpTools.listApps → AppGraph.N」这类根本不存在的调用链——比不反混淆更坑。
+        val fallback = if (external || !looksLikeStack(text)) null
+        else if (!sameInstallAs(ctx, atMillis)) null else bundledMapping(ctx)
         if (!external && fallback == null) return text
         return runCatching {
             if (external) ensure(ctx)
@@ -157,6 +164,49 @@ object Symbolizer {
             if (natives.isNotEmpty()) out = retraceNative(out, natives)
             out
         }.getOrDefault(text)
+    }
+
+    /**
+     * 这段堆栈是不是「本次安装」的产物？
+     *
+     * 判断依据是崩溃时刻与应用最近一次安装/更新的时刻：崩溃发生在更新之前，
+     * 那它就是上一版代码打出来的，内置 mapping（本次构建）与它对不上。
+     * 时刻不明、或查不到安装时间时一律认为对不上——宁可不反混淆，也不给出假名字。
+     */
+    private fun sameInstallAs(ctx: Context, atMillis: Long): Boolean {
+        if (atMillis <= 0L) return false
+        val installed = runCatching {
+            ctx.packageManager.getPackageInfo(ctx.packageName, 0).lastUpdateTime
+        }.getOrNull() ?: return false
+        return atMillis >= installed
+    }
+
+    /**
+     * 该说的话：本该反混淆却因为版本对不上而跳过了，要把原因讲出来，
+     * 否则用户看到 `at a.b.c.run` 只会以为符号化坏了。
+     * 返回 null 表示没什么可说的（不是本应用的堆栈 / 时间对得上 / 根本没带 mapping）。
+     */
+    fun skipNote(ctx: Context?, text: String, atMillis: Long): String? {
+        if (ctx == null || text.isEmpty() || !looksLikeStack(text)) return null
+        if (hasAny(ctx)) return null                       // 用户自己导了 mapping，责任在他
+        if (!hasBundled(ctx)) return null
+        if (sameInstallAs(ctx, atMillis)) return null
+        val proc = Regex("Process: ([A-Za-z0-9_.]+)").find(text)?.groupValues?.get(1)
+        if (proc != null && proc != ctx.packageName) {
+            return "这段堆栈来自 $proc，不是本应用，内置 mapping 不适用，已按原文显示。"
+        }
+        val installed = runCatching {
+            ctx.packageManager.getPackageInfo(ctx.packageName, 0).lastUpdateTime
+        }.getOrNull() ?: 0L
+        if (atMillis <= 0L || installed <= 0L) {
+            return "这段堆栈的时间不明，无法确认与内置 mapping 是否同一版本，已按原文显示。" +
+                "要还原请导入该版本构建出的 mapping.txt。"
+        }
+        val fmt = java.text.SimpleDateFormat("MM-dd HH:mm", java.util.Locale.US)
+        return "这段堆栈发生在 ${fmt.format(java.util.Date(atMillis))}，" +
+            "早于本版安装时间 ${fmt.format(java.util.Date(installed))}，" +
+            "内置 mapping 与它不同版本，反混淆会张冠李戴，已按原文显示。" +
+            "要还原请导入那一版构建出的 mapping.txt。"
     }
 
     /** 导入 mapping.txt（覆盖旧的一份） */

@@ -77,9 +77,15 @@ object LogHistory {
         }.getOrDefault(emptyList())
         if (files.isEmpty()) return Tail(emptyList(), 0)
 
-        val out = ArrayList<LogEntry>()   // 倒序收集，最后反转
+        val out = ArrayList<LogEntry>()   // 倒序收集，最后统一去重排序
         var earliest = ""
         var scanned = 0
+        // 去重键：分片之间会重叠（滚动删除前最后写的那批行会同时出现在新旧两份里），
+        // 同一个 pid 也可能在一次轮转里被写两遍。不去重就会把前因重复讲两遍，
+        // 而且「新分片尾 → 旧分片头」的拼接顺序会让时间戳回跳（先 23.966 再 25.974 的反例）。
+        // 所以这里不做「凑够 limit 就停」的早期退出，而是多留余量后统一排序截断。
+        val seen = HashSet<String>()
+        val want = (limit * 4).coerceAtLeast(limit + 8)
 
         for (f in files) {
             scanned++
@@ -105,28 +111,39 @@ object LogHistory {
                 pendingCont.clear()
 
                 if (time >= before) continue              // 只要比崩溃头更早的
-                // 倒序扫：越往后遇到的越早，直接覆盖，循环结束时留下的就是最早一行
-                earliest = time
                 val p = m.groupValues[2].toIntOrNull() ?: continue
                 if (pid > 0 && p != pid) continue
+
+                val tid = m.groupValues[3].toIntOrNull() ?: 0
+                val levelChar = m.groupValues[4].first()
+                val tag = m.groupValues[5].trim()
+                val full = if (cont.isEmpty()) msg else "$msg\n$cont"
+                // 同一份内容可能被两个分片各写一次，键要包含正文才能把真正的重复行合并掉
+                if (!seen.add("$time|$p|$tid|$levelChar|$tag|$full")) continue
+                if (earliest.isEmpty() || time < earliest) earliest = time
 
                 out.add(
                     LogEntry(
                         id = -1L,                          // 磁盘行不在内存列表里，没有可回跳的 id
                         time = time,
                         pid = p,
-                        tid = m.groupValues[3].toIntOrNull() ?: 0,
-                        level = LogLevel.fromChar(m.groupValues[4].first()),
-                        tag = m.groupValues[5].trim(),
-                        message = if (cont.isEmpty()) msg else "$msg\n$cont"
+                        tid = tid,
+                        level = LogLevel.fromChar(levelChar),
+                        tag = tag,
+                        message = full
                     )
                 )
-                if (out.size >= limit) break
+                if (out.size >= want) break
             }
-            if (out.size >= limit) break
+            if (out.size >= want) break
         }
 
-        out.reverse()
+        // 正序只在最后做一次：跨分片收集时原始顺序天然不单调，早排会被后来的更早行打乱
+        out.sortBy { it.time }
+        if (out.size > limit) {
+            val cut = out.subList(out.size - limit, out.size)
+            return Tail(ArrayList(cut), scanned, earliest)
+        }
         return Tail(out, scanned, earliest)
     }
 

@@ -973,7 +973,9 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
                         time = time,
                         pid = 0,
                         tid = 0,
-                        level = LogLevel.RAW,
+                        // 续行跟着上面那条的级别走：`FATAL EXCEPTION` 之后的 `at ...` 全是 E，
+                        // 记成 RAW(·) 会让 level:e 一条堆栈都筛不到
+                        level = level,
                         tag = tag,
                         message = line,
                         isCrash = LogcatParser.isCrash(line),
@@ -1066,6 +1068,10 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
         val reader = BufferedReader(InputStreamReader(proc.inputStream, Charsets.UTF_8), 32 * 1024)
         var lastTime = ""
         var lastTag: String? = null
+        // 续行（堆栈 `at ...` / `Caused by:`）本身没带级别，过去统一记成 RAW(·)，
+        // 于是 `level:e` 筛不到堆栈行、级别统计里冒出一坨 `·`。
+        // 续行天然属于它上面那条记录，级别跟着上一行走。
+        var lastLevel = LogLevel.RAW
         var lastAccepted = false
         try {
             while (true) {
@@ -1090,6 +1096,7 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
                         if (entry != null) {
                             lastTime = entry.time
                             lastTag = entry.tag
+                            lastLevel = entry.level
                             emit(entry)
                         } else {
                             // 解析失败也要把原始行吐出去，绝不吞日志
@@ -1126,6 +1133,7 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
                             lastAccepted = true
                             lastTime = entry.time
                             lastTag = entry.tag
+                            lastLevel = entry.level
                             emit(entry)
                         } else {
                             lastAccepted = false
@@ -1138,7 +1146,7 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
                                 time = lastTime,
                                 pid = 0,
                                 tid = 0,
-                                level = LogLevel.RAW,
+                                level = lastLevel,
                                 tag = lastTag ?: "",
                                 message = line,
                                 isCrash = LogcatParser.isCrash(line),

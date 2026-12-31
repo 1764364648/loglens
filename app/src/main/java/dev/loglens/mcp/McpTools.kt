@@ -734,6 +734,10 @@ object McpTools {
             .append("  ·  ").append(picked.kind).append("  ·  同签名共 ").append(picked.repeats).append(" 次\n")
         sb.append("说明：每行前面的 `Lnn` 是全局行 id（和手机列表里同一条一致），")
         sb.append("`>>` 标在崩溃头那一行；已脱敏。\n")
+        // 符号化被跳过时必须说出来：堆栈还是 `at a.b.c.run(E:12)` 的原样，
+        // 不解释一句，调用方只会当成「符号化坏了」。
+        val symNote = full.symbolNote.ifEmpty { seg.symbolNote }
+        if (symNote.isNotEmpty()) sb.append("符号化：").append(symNote).append('\n')
         if (full.historyLines > 0) {
             sb.append("前因：崩溃之前那一段里有 ").append(full.historyLines)
                 .append(" 行已经滚出内存窗口，已从磁盘日志回读补在最前面（`H` 前缀）。")
