@@ -62,6 +62,26 @@ def inject_crash(adb):
     except Exception as e:
         print("[probe]   复核 logd 异常 %s: %s" % (type(e).__name__, e))
 
+    # logdr 取证：不猜，直接看 App 进程有没有把 logdr 的 socket 打开、读的是哪个 buffer。
+    # 「采集报成功、窗口空」这类问题在窗口上完全看不出原因：
+    # 没连上 logd / 连了但读错 buffer / 读到了被过滤，三种表现一模一样。
+    try:
+        subprocess.run([adb, "root"], check=False, timeout=30, capture_output=True, text=True)
+        import time as _t
+        _t.sleep(2)
+        d = subprocess.run(
+            [adb, "shell", "dumpsys logd 2>/dev/null | grep -iE 'logdr|reader|client|size|buffer' | head -40"],
+            check=False, timeout=60, capture_output=True, text=True)
+        print("[probe] dumpsys logd 摘要=%r" % (d.stdout or "")[:1500])
+        fd = subprocess.run(
+            [adb, "shell",
+             "for p in $(pidof dev.loglens); do echo PID=$p; "
+             "ls -l /proc/$p/fd 2>/dev/null | grep -iE 'logdr|logd|socket' | head -8; done"],
+            check=False, timeout=60, capture_output=True, text=True)
+        print("[probe] App 进程 fd 里的 logdr=%r" % (fd.stdout or "")[:900])
+    except Exception as e:
+        print("[probe]   logdr 取证异常 %s: %s" % (type(e).__name__, e))
+
 # 13 个工具，按 tools/list 的顺序。value 是调用参数；
 # "__from_search__" 表示要把上一步 search_logs 结果里第一条的 id 填进来。
 CASES = [
