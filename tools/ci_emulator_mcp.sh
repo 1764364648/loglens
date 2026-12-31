@@ -341,7 +341,8 @@ log "无 token 的 HTTP 状态=$code body=$(head -c 160 /tmp/noauth.txt)"
 
 # ---------- 7. 13 个工具 ----------
 head_ "跑 13 个工具"
-timeout 300 python3 tools/mcp_probe.py --base "http://127.0.0.1:$PORT" --token "$TOKEN" --json /tmp/mcp_probe.json
+timeout 300 python3 tools/mcp_probe.py --base "http://127.0.0.1:$PORT" --token "$TOKEN" \
+  --inject "$ADB" --json /tmp/mcp_probe.json
 PROBE=$?
 log "probe 退出码=$PROBE"
 

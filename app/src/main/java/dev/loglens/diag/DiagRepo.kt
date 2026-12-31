@@ -533,7 +533,9 @@ object DiagRepo {
     // ───────────────────────── 6. binder 压力 ─────────────────────────
 
     fun binderStats(onlyPid: Int? = null): Pair<List<Binder>, String> {
-        val r = ShellRunner.exec("logcat -b main,system -d -v threadtime -t 15000 2>&1", 30_000)
+        // -t 15000 + 30s 超时在真机上实测不成立：真机（ATD 镜像）上这条命令硬是耗满 30 秒，
+        // 工具看起来像卡死。这个工具只按 tag 聚前 12 名，2000 行完全够，超时收到 12 秒。
+        val r = ShellRunner.exec("logcat -b main,system -d -v threadtime -t 2000 2>&1", 12_000)
         val lines = r.stdout.lineSequence().mapNotNull { line ->
             val t = line.trim()
             val m = MAIN_LINE.find(t) ?: return@mapNotNull null
@@ -559,7 +561,7 @@ object DiagRepo {
         val top = counts.entries.sortedByDescending { it.value }.take(12).map {
             Binder(it.key, it.value, samples[it.key] ?: "")
         }
-        val d = ShellRunner.exec("dumpsys binder_calls_stats 2>&1 | head -n 60", 20_000)
+        val d = ShellRunner.exec("dumpsys binder_calls_stats 2>&1 | head -n 60", 8_000)
         return top to (d.stdout + d.stderr).trim()
     }
 

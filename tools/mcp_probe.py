@@ -14,10 +14,35 @@
 import argparse
 import json
 import re
+import subprocess
 import sys
 import time
 import urllib.error
 import urllib.request
+
+
+def inject_crash(adb):
+    """在「采集进行中」往 logcat 里写一条像真的崩溃。
+
+    上一轮把崩溃注在 start_capture *之前*，结果 list_crashes 必然空——
+    崩溃保留区只收采集开始之后的段。那是脚本顺序错，不是工具坏。
+    """
+    lines = [
+        "FATAL EXCEPTION: main",
+        "Process: com.example.cifake, PID: 4321",
+        "java.lang.IllegalStateException: ci fake crash marker",
+        "\tat com.example.cifake.MainActivity.onCreate(MainActivity.kt:17)",
+        "\tat android.app.Activity.performCreate(Activity.java:8051)",
+    ]
+    for ln in lines:
+        try:
+            # 整条命令作为单个参数交给 adb，内部单引号保住空格和括号：
+            # 拆成多个参数时远端 sh 会把 ( ) 当语法，上一轮就这么丢了两条栈帧。
+            subprocess.run([adb, "shell", "log -p F -t AndroidRuntime '%s'" % ln],
+                           check=False, timeout=30,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except Exception:
+            pass
 
 # 13 个工具，按 tools/list 的顺序。value 是调用参数；
 # "__from_search__" 表示要把上一步 search_logs 结果里第一条的 id 填进来。
@@ -111,6 +136,8 @@ def main():
     ap.add_argument("--base", default="http://127.0.0.1:8765")
     ap.add_argument("--token", required=True)
     ap.add_argument("--json", default="")
+    ap.add_argument("--inject", default="", metavar="ADB",
+                    help="adb 可执行文件路径；给了就在 start_capture 之后往 logcat 注入一条崩溃")
     args = ap.parse_args()
 
     c = Client(args.base, args.token)
@@ -199,8 +226,12 @@ def main():
                                 note += "  ← 缺少期望内容「%s」" % kw
         rows.append((name, desc, ok, ms, note))
         if name == "start_capture" and ok:
-            # 让 logcat 那几行真进内存窗口，否则后面查的是空窗口
+            # 让 logcat 那几行真进内存窗口，否则后面查的是空窗口。
+            # 崩溃也要在这一刻之后才注入：崩溃保留区只收「采集开始之后」的段。
             time.sleep(3)
+            if args.inject:
+                inject_crash(args.inject)
+                time.sleep(2)
 
     bad = [r for r in rows if not r[2]]
     report(rows, args.json, fatal if bad else None)
