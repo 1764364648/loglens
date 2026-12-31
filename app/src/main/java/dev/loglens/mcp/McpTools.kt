@@ -399,10 +399,19 @@ object McpTools {
             // 真机实测：target=com.adguard.android（未运行）时窗口 5000 行全是别人的日志，
             // 修掉过滤漏洞后窗口会变空——这时必须说清是「应用没跑」，不是「采集失败」。
             if (!args.globalMode && LogcatEngine.Diag.pidCount == 0) {
+                // ps 看不到别的应用的进程是自授权通道的限制。这时要说清过滤到底怎么做的：
+                // 交给 logcat 的 --uid 过滤时窗口照样有行（实测 7 秒 26533 行），
+                // 只有在本地 pid 名单过滤时窗口才会真的空——原来一律说「会是空的」，
+                // 与真机数据直接矛盾。
                 o.put(
                     "filter_note",
-                    "目标应用当前没有进程（pids=0），单应用模式下窗口会是空的——不是采集失败，" +
-                        "它一启动就会自动锁定并开始输出。要连系统层一起抓，显式传 global_mode:true。"
+                    if (LogcatEngine.Diag.cmd.contains("--uid="))
+                        "ps 看不到目标应用的进程（自授权通道只能看到本应用自己的进程），但过滤是按 uid " +
+                            "${args.app.uid} 交给 logcat 做的，它的日志照样会进来——窗口为空只说明它这一刻没打日志，" +
+                            "不是采集失败。要连系统层一起抓，显式传 global_mode:true。"
+                    else
+                        "目标应用当前没有进程（pids=0），又没走 uid 过滤，窗口会是空的——不是采集失败，" +
+                            "它一启动就会自动锁定并开始输出。要连系统层一起抓，显式传 global_mode:true。"
                 )
             }
         } ?: o.put("target_note", "当前没有会话（已停止或从未开始）")
@@ -656,20 +665,22 @@ object McpTools {
             if (timeArg != null) given.add("time=`$timeArg`")
             if (given.size < 2) ""
             else {
-                val used = if (sigArg != null) "signature" else "time"
+                // 同一签名会有多组（实测 signal 6 同签名 4 次），签名只锁到「哪一类」；
+                // 时间戳精确到毫秒，能唯一锁定一组。所以两个都给了就按 time 取。
+                val used = if (timeArg != null) "time" else "signature"
                 "注意：同时给了 ${given.joinToString("、")}，这里按 $used 取，其余的被忽略。" +
-                    "要按序号取就只传 index。\n"
+                    "时间戳能唯一锁定一组，签名只锁到「哪一类」。要按序号取就只传 index。\n"
             }
         }
-        val picked: CrashEpisode? = if (sigArg != null) {
-            val norm = if (sigArg.startsWith("c|")) sigArg else "c|$sigArg"
-            episodes.firstOrNull { it.sig == norm }
-                ?: episodes.firstOrNull { it.sig.removePrefix("c|").equals(sigArg, ignoreCase = true) }
-        } else if (timeArg != null) {
+        val picked: CrashEpisode? = if (timeArg != null) {
             // 序号会变：实测 list_crashes 说 [0] 是 pid 28040，紧接着 get_crash({index:0})
             // 拿到的却是 pid 14216——两次调用之间崩溃保留区滚进了新行。给一个按时间锁定的入口。
             episodes.firstOrNull { it.time.startsWith(timeArg) }
                 ?: episodes.firstOrNull { it.time.contains(timeArg) }
+        } else if (sigArg != null) {
+            val norm = if (sigArg.startsWith("c|")) sigArg else "c|$sigArg"
+            episodes.firstOrNull { it.sig == norm }
+                ?: episodes.firstOrNull { it.sig.removePrefix("c|").equals(sigArg, ignoreCase = true) }
         } else {
             // 原来越界会 coerceIn 到最后一组，于是 index:99 拿到的是一组真实崩溃，
             // 调用方以为「第 99 组」存在。越界就说越界。
@@ -738,6 +749,15 @@ object McpTools {
         // 不解释一句，调用方只会当成「符号化坏了」。
         val symNote = full.symbolNote.ifEmpty { seg.symbolNote }
         if (symNote.isNotEmpty()) sb.append("符号化：").append(symNote).append('\n')
+        // Java 崩溃只剩一个头：真机实测 12-31 01:20 那组「FATAL EXCEPTION: main」本体就 1 行，
+        // 后面一条 at 都没有——堆栈曾经在 main 缓冲区里，但读到这一块时已经被 logd 覆盖。
+        // 不说一句的话，读起来像「工具把堆栈丢了」。
+        if (picked.kind == CrashEpisode.Kind.JAVA && picked.bodyLines <= 1) {
+            sb.append("堆栈：这一组只有崩溃头，后面没有 at 行——")
+            sb.append("那一版崩的时候堆栈没进崩溃保留区（或被 logd 覆盖了）。")
+            sb.append("别处能找到同 pid 的 at 行就用 search_logs({query:\"tag:AndroidRuntime\"}) 找；")
+            sb.append("要保住完整堆栈得靠落盘的 .log（save_to_file 开着时才写）。\n")
+        }
         if (full.historyLines > 0) {
             sb.append("前因：崩溃之前那一段里有 ").append(full.historyLines)
                 .append(" 行已经滚出内存窗口，已从磁盘日志回读补在最前面（`H` 前缀）。")
@@ -1385,8 +1405,11 @@ object McpTools {
             .append(if (a.has("global_mode")) "［本次指定］" else "［未传 global_mode，按单应用；要整机请显式传 true］")
             .append('\n')
         if (!globalMode && LogcatEngine.Diag.pidCount == 0) {
-            sb.append("注意：目标应用现在没有进程，单应用模式下窗口会一直是空的（不是失败），" +
-                "等它启动会自动锁定。要连系统层一起抓，显式传 global_mode:true。\n")
+            // 这句原来是「窗口会一直是空的」——真机打脸：按 uid 交给 logcat 过滤时，
+            // ps 名单空着照样 7 秒读到 26533 行。ps 看不到别的应用进程只是自授权通道的限制。
+            sb.append("注意：ps 看不到目标应用的进程（自授权通道只能看到本应用自己的进程），" +
+                "这不等于窗口会空——过滤是按 uid " + app.uid + " 交给 logcat 做的。" +
+                "窗口是否在涨，以 loglens_status 的 window_lines 为准。\n")
         }
         sb.append("缓冲区：").append(LogBuffer.encode(buffers)).append('\n')
         sb.append("落盘：").append(if (saveToFile) "开（追加到本地 .log）" else "关（只在内存窗口）").append('\n')

@@ -864,7 +864,7 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
                     Diag.nativeHandle = handle
                     Diag.channel = "NATIVE"
                     Diag.generation = gen
-                    Diag.ageMs = System.currentTimeMillis() - lastDataAt
+                    Diag.ageMs = if (lastDataAt == 0L) -1L else System.currentTimeMillis() - lastDataAt
                     Thread.sleep(15)
                     continue
                 }
@@ -910,7 +910,7 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
         // 每条都刷：原来只在空读分支刷，结果「一直在正常读」和「一次没读」在 status 上
         // 长得一模一样（全是 -1），据此下的结论会错。
         Diag.scanned = scanned.get()
-        Diag.ageMs = System.currentTimeMillis() - lastDataAt
+        Diag.ageMs = if (lastDataAt == 0L) -1L else System.currentTimeMillis() - lastDataAt
         if (Diag.channel != "NATIVE" && Diag.channel != "BIN") Diag.channel = "LOGCAT"
         Diag.generation = generation
         // 服务端已经按 uid 过滤过，这里不能再叠一层本地 pid 名单：
