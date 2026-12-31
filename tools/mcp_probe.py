@@ -49,14 +49,28 @@ def inject_crash(adb):
         print("[probe]   注入异常 %s: %s" % (type(e).__name__, e))
     # 通道能力取证：App 要起 logcat 子进程，只能靠 root(su) 或 Shizuku。
     # 模拟器上到底有没有 su、su 是否需要交互，直接问设备，别再从 App 侧猜。
+    # 逐条试各家的 su 语法，别再只说「-c 不行」——要找出一条真能拿到 uid=0 的。
+    for cmd in ["which su", "su -c 'id -u'", "su 0 sh -c 'id -u'",
+                "su root sh -c 'id -u'", "su 0 id -u", "logcat -b main -d -t 1 | wc -l"]:
+        try:
+            q = subprocess.run([adb, "shell", cmd], check=False, timeout=20,
+                               capture_output=True, text=True)
+            print("[probe]   su[%s] -> out=%r err=%r rc=%s"
+                  % (cmd, (q.stdout or "").strip()[:120], (q.stderr or "").strip()[:120],
+                     q.returncode))
+        except Exception as e:
+            print("[probe]   su[%s] 异常 %s: %s" % (cmd, type(e).__name__, e))
+    # App 自己的诊断日志：上面几条只能证明设备侧能力，这条能证明 App 到底走了哪条通道、
+    # 探没探到 su、logcat 起没起来。之前所有轮次都没抓过它，才一直在猜。
     try:
         q = subprocess.run(
-            [adb, "shell", "which su; su -c 'id -u' 2>&1; id -u"],
-            check=False, timeout=20, capture_output=True, text=True)
-        print("[probe]   su 能力：out=%r err=%r rc=%s"
-              % ((q.stdout or "")[:200], (q.stderr or "")[:120], q.returncode))
+            [adb, "shell", "logcat -d -b main -s LogLens:V | tail -40"],
+            check=False, timeout=30, capture_output=True, text=True)
+        print("[probe]   --- App 自诊断日志（LogLens tag）---")
+        for ln in (q.stdout or "").splitlines()[-40:]:
+            print("[probe]   | " + ln[:220])
     except Exception as e:
-        print("[probe]   su 取证异常 %s: %s" % (type(e).__name__, e))
+        print("[probe]   App 日志读取异常 %s: %s" % (type(e).__name__, e))
     # 独立取证：注入完直接问 logd「main 缓冲里到底有没有这几行」。
     # 有 → 写进去了，App 读不到是读端问题；没有 → log 命令静默失败。
     # 这条证据和 App 的窗口完全独立，不会再出现「两边说法对不上」。
