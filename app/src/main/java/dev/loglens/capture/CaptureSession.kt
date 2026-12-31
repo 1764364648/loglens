@@ -112,12 +112,21 @@ internal class CaptureSession(private val deps: CaptureDeps) {
         saveToFile: Boolean,
         includeEvents: Boolean,
         globalMode: Boolean = false,
-        buffers: Set<LogBuffer> = LogBuffer.DEFAULT
+        buffers: Set<LogBuffer> = LogBuffer.DEFAULT,
+        force: Boolean = false
     ) {
         // 正在预录时点「开始捕获」＝升级为正式采集：不打断流、保留已抓到的内容、只把落盘接上
         val upgrading = passive && saveToFile && _state.value is State.Capturing
-        if ((_state.value is State.Capturing || _state.value is State.Preparing) && !upgrading) return
-        if (upgrading) {
+        val running = _state.value is State.Capturing || _state.value is State.Preparing
+        // MCP 的 start_capture 是明确指令，已有会话在跑时必须按新参数重来。
+        // 否则旧会话带着旧的 globalMode / buffers 继续跑，调用方却拿到「已开始采集」——
+        // 闭环实测：请求 global_mode=true，logd 的 main 里 F/AndroidRuntime 有整整 10 条
+        //（含完整栈帧），窗口里却只有 5 行 I/LogLens，因为旧会话 globalMode=false 在
+        // emitNative 里按 pidSet 过滤，别的进程写的日志全被 return 掉。
+        // 上层先 stop() 再等状态落回 Idle 不可靠：stop 是异步收尾，等不到就照样被下面那行吃掉。
+        val forcing = force && running && !upgrading
+        if (running && !upgrading && !forcing) return
+        if (upgrading || forcing) {
             restarting = true
             engine?.stop()
             engine = null

@@ -1225,27 +1225,19 @@ object McpTools {
         // 而 upgrading 要求 passive && saveToFile，MCP 传的是 save_to_file=false，
         // 所以只要已有会话在跑（UI 的被动预录、或上一次用了别的模式），
         // 这次请求就被整段丢掉：调用方拿到"已开始采集"，实际跑的还是旧参数。
-        // 真机实测的后果：请求 global_mode=true，窗口里却只有本应用 5 行 I/LogLens，
-        // 注入的 F/AndroidRuntime 一条都过不来 —— 旧的 globalMode=false 在按 pid 过滤
-        //（emitNative: acceptAll = globalMode || ...），别的进程的日志全被 return 掉。
-        val wantMode = if (globalMode) "global" else "package"
-        val curState = CaptureController.state.value
-        val needReset = when (curState) {
-            is CaptureController.State.Capturing ->
-                curState.mode != wantMode || curState.target.packageName != app.packageName
-            is CaptureController.State.Preparing -> true
-            else -> false
-        }
-        if (needReset) {
-            CaptureController.stop()
-            // stop 是异步收尾：状态要等会话自己落回 Idle。
-            // 不等就起，start() 里那道判断仍会命中，问题原样复现。
-            val deadline = System.currentTimeMillis() + 2000
-            while (System.currentTimeMillis() < deadline &&
-                CaptureController.state.value !is CaptureController.State.Idle
+        // 实测后果：请求 global_mode=true，logd 的 main 里 F/AndroidRuntime 有 10 条完整栈，
+        // 窗口却只有 5 行 I/LogLens —— 旧会话的 globalMode=false 在 emitNative 里按 pid 过滤。
+        // 这里传 force=true，由会话内部同步停掉旧引擎再重建；上层等 Idle 不可靠（stop 是异步的）。
+        try {
+            val wantMode = if (globalMode) "global" else "package"
+            val cur = CaptureController.state.value
+            if (cur is CaptureController.State.Capturing &&
+                (cur.mode != wantMode || cur.target.packageName != app.packageName)
             ) {
-                Thread.sleep(50)
+                SelfLog.i("mcp", "start_capture 覆盖旧会话：${cur.target.packageName}/${cur.mode} → " +
+                    "${app.packageName}/$wantMode")
             }
+        } catch (_: Throwable) {
         }
 
         // 顺序不能反：先把会话状态置成 Preparing，再去拉前台服务。
@@ -1259,7 +1251,8 @@ object McpTools {
             saveToFile = saveToFile,
             includeEvents = includeEvents,
             globalMode = globalMode,
-            buffers = buffers
+            buffers = buffers,
+            force = true
         )
         // 已经确定失败就别白拉一个前台服务出来闪一下
         val svcStarted = CaptureController.state.value is CaptureController.State.Failed ||

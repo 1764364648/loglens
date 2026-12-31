@@ -80,9 +80,10 @@ object CaptureController {
         saveToFile: Boolean,
         includeEvents: Boolean,
         globalMode: Boolean = false,
-        buffers: Set<LogBuffer> = LogBuffer.DEFAULT
+        buffers: Set<LogBuffer> = LogBuffer.DEFAULT,
+        force: Boolean = false
     ) {
-        impl?.start(app, saveToFile, includeEvents, globalMode, buffers)
+        impl?.start(app, saveToFile, includeEvents, globalMode, buffers, force)
     }
 
     fun startPassive(app: AppRepository.AppItem) {
