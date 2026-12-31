@@ -492,7 +492,14 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
         val args = buildList {
             add("logcat")
             add("-b")
-            add(if (globalMode) "main,system,crash,events" else LogBuffer.mainSources(buffers))
+            // 整机模式不要 events：events buffer 里全是 evt/notification_enqueue 这类
+            // 系统事件通知，刷得比任何应用日志都密，级别又都是 I。
+            // 真机实测（ATD / Android 13）整机模式跑起来，内存窗口 50 行清一色
+            // 「I/evt/notification_*」，真正的 E 级 avc、F 级 AndroidRuntime 一条都挤不进来，
+            // 于是 search_logs / list_crashes / get_context 全查不到东西 —— 看起来像采集坏了。
+            // native 直读那条路的 mask 本来就只开 main/system/crash（不含 events），
+            // 这里跟它对齐。
+            add(if (globalMode) "main,system,crash" else LogBuffer.mainSources(buffers))
             if (useBin) {
                 // 二进制输出：logcat 不再拼 "12-29 19:40:01.123 1234 5678 I Tag: msg" 这行文本
                 add("-B")
