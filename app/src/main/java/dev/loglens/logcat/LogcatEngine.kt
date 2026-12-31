@@ -75,6 +75,26 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
         @Volatile var exitWhy: String = ""
         /** 单应用模式下当前锁定的目标进程数；0 = 目标没在运行，窗口必然空 */
         @Volatile var pidCount: Int = -1
+        /** 真正传给 logcat 的 -b 列表。用户点 kernel/radio 时，这里要能看出到底采没采 */
+        @Volatile var readBuffers: String = ""
+        /**
+         * events 缓冲的实际状态。
+         *
+         * 原来是「起没起来没人知道」：spawnEvents 失败只写一行 diag，
+         * 窗口里一条 evt 都没有，timeline 还说「窗口里还没有 events 行」，
+         * 看着像 events 缓冲本来就是空的。真机上就是这么漏的。
+         * 空 = 没有请求 events；running = 读线程在跑；failed = 起不来；dead = 起来过但没了。
+         */
+        @Volatile var eventsState: String = ""
+        /** failed/dead 的第一手原因（logcat 的 stderr 或异常文案） */
+        @Volatile var eventsWhy: String = ""
+        /** events 读到过多少原始行、其中过了包名与白名单的有多少、解析失败多少 */
+        @Volatile var eventsRaw: Long = 0
+        @Volatile var eventsKept: Long = 0
+        @Volatile var eventsBad: Long = 0
+        fun eventsLine(): String =
+            "state=${eventsState.ifBlank { "-" }} raw=$eventsRaw kept=$eventsKept bad=$eventsBad " +
+                "why=${eventsWhy.ifBlank { "-" }}"
         fun line(): String =
             "channel=$channel gen=$generation scanned=$scanned empty=$empty " +
                 "ageMs=$ageMs native=$nativeHandle cmd=$cmd enter=$enter pids=$pidCount why=${exitWhy.ifBlank { "-" }}"
@@ -594,12 +614,16 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
             // 系统事件（含 am_proc_start）；而主线用逗号串接，readNative/readStdout
             // 一个字节都拿不到，窗口只剩下 App 自己的几行。
             // probe 侧独立复核也一致：`logcat -b main -d -t 1` 能出 2 行。
-            val bufNames = (if (globalMode) "main,system,crash" else LogBuffer.mainSources(buffers))
+            val baseBufs = if (globalMode) "main,system,crash" else LogBuffer.mainSources(buffers)
+            val extraBufs = buffers.filter { it.id == "kernel" || it.id == "radio" }
+                .joinToString(",") { it.id }
+            val bufNames = (if (extraBufs.isEmpty()) baseBufs else "$baseBufs,$extraBufs")
                 .split(",").map { it.trim() }.filter { it.isNotEmpty() }
             for (b in bufNames) {
                 add("-b")
                 add(b)
             }
+            Diag.readBuffers = bufNames.joinToString(",")
             if (useBin) {
                 // 二进制输出：logcat 不再拼 "12-29 19:40:01.123 1234 5678 I Tag: msg" 这行文本
                 add("-B")
@@ -803,6 +827,16 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
         var mask = 0
         if (globalMode) {
             mask = (1 shl 0) or (1 shl 3) or (1 shl 4)
+            // 原来整机模式写死 main/system/crash：用户传 buffers=main,kernel,radio 时
+            // 回包写「缓冲区：main,kernel,radio」，读出来的 cmd 却是 main,system,crash，
+            // kernel/radio 一行都没采过。显式点了就真的加进 mask。
+            for (b in buffers) {
+                when (b) {
+                    LogBuffer.KERNEL -> mask = mask or (1 shl 5)
+                    LogBuffer.RADIO -> mask = mask or (1 shl 1)
+                    else -> Unit
+                }
+            }
         } else {
             val sel = LogBuffer.mainSources(buffers)
             for (b in LogBuffer.entries) {
@@ -822,16 +856,21 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
         if (handle == 0L) return false
         nativeHandle = handle
         lastDataAt = System.currentTimeMillis()
-        listener.onStarted(
-            "NATIVE",
-            "liblog 直读 -b ${if (globalMode) "main,system,crash" else LogBuffer.mainSources(buffers)}"
-        )
+        val readBufs = buildList {
+            if (mask and (1 shl 0) != 0) add("main")
+            if (mask and (1 shl 1) != 0) add("radio")
+            if (mask and (1 shl 3) != 0) add("system")
+            if (mask and (1 shl 4) != 0) add("crash")
+            if (mask and (1 shl 5) != 0) add("kernel")
+        }.joinToString(",")
+        Diag.readBuffers = readBufs
+        listener.onStarted("NATIVE", "liblog 直读 -b $readBufs")
         diag("已改用 liblog 直读：跳过 logcat 子进程与 threadtime 文本格式化")
         Diag.channel = "NATIVE"
         // 原来这里只写 channel，不写 cmd，于是 status 的 read_diag 会一直显示
         // 上一次「单应用 logcat 子进程」那条旧命令行（带 --uid、带 -T），
         // 真机上整机模式里看到 cmd 里挂着 --uid=10482，看起来像整机模式还在被 uid 过滤。
-        Diag.cmd = "liblog 直读（无子进程）-b ${if (globalMode) "main,system,crash" else LogBuffer.mainSources(buffers)}"
+        Diag.cmd = "liblog 直读（无子进程）-b $readBufs"
         Diag.generation = gen
         Diag.nativeHandle = handle
         val mySpawn = spawnToken.incrementAndGet()
@@ -998,10 +1037,17 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
     private fun spawnEvents(gen: Int) {
         val args = arrayOf("logcat", "-b", "events", "-v", "threadtime")
         val proc = runCatching { ShellRunner.spawn(args) }.getOrNull() ?: run {
+            Diag.eventsState = "failed"
+            Diag.eventsWhy = "拉不起 logcat 子进程（root / Shizuku / 自授权都没给出可用通道）"
             diag("events 缓冲读取失败：Shizuku 拒绝创建进程，已跳过该缓冲")
             return
         }
         eventProcess = proc
+        Diag.eventsState = "running"
+        Diag.eventsWhy = ""
+        Diag.eventsRaw = 0
+        Diag.eventsKept = 0
+        Diag.eventsBad = 0
         eventThread = Thread({ readEvents(proc, gen) }, "logcat-events").apply {
             isDaemon = true
             start()
@@ -1014,11 +1060,21 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
         // 不能用 contains：包名互为前缀（com.a / com.abc）时会把别人的事件也捞进来，
         // 所以要求包名两侧不是「标识符字符」，而不是任意子串命中
         val pkgHit = Regex("(?<![A-Za-z0-9_.])" + Regex.escape(packageName) + "(?![A-Za-z0-9_.])")
+        // stderr 单独收着：logcat 被 logd 拒掉时 stdout 是一个字都没有，
+        // 只盯着 stdout 的读循环会安静退出，看上去像「events 本来就没内容」。
+        val errTail = StringBuilder()
+        val errThread = Thread {
+            runCatching { proc.errorStream.bufferedReader().useLines { lines ->
+                lines.forEach { l -> if (errTail.length < 600) errTail.append(l).append('\n') }
+            } }
+        }.apply { isDaemon = true; name = "logcat-events-err" }
+        errThread.start()
         try {
             while (true) {
                 val line = reader.readLine() ?: break
                 if (!running.get() || generation != gen) break
                 if (line.isEmpty()) continue
+                Diag.eventsRaw++
                 // events 的 payload 形如 [0,4321,com.tencent.mm,u0a123,activity]，按包名筛即可
                 if (!pkgHit.containsMatchIn(line)) continue
                 // events 里真正有排查价值的只有进程 / 窗口 / 审计这一小类，timeline 也只吃这些。
@@ -1031,12 +1087,29 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
                     LogcatParser.parse(line, eventsClock) { AppGraph.logs.nextId() }
                 }.getOrNull()
                 if (entry != null) {
+                    Diag.eventsKept++
                     emit(entry.copy(tag = "evt/" + entry.tag))
+                } else {
+                    Diag.eventsBad++
                 }
             }
         } catch (t: Throwable) {
             if (running.get() && generation == gen) {
                 diag("events 流中断：${t.message ?: t.javaClass.simpleName}")
+            }
+        } finally {
+            val why = errTail.toString().trim().ifBlank {
+                when {
+                    Diag.eventsBad > 0 && Diag.eventsKept == 0L ->
+                        "读到 ${Diag.eventsRaw} 行，但一行都没解析成日志条目（格式和 threadtime 对不上）"
+                    Diag.eventsRaw == 0L -> "logcat 进程一起就退出，stdout 一个字都没有"
+                    else -> "读到 ${Diag.eventsRaw} 行，没有命中目标包名的事件"
+                }
+            }
+            if (Diag.eventsState == "running") {
+                Diag.eventsState = if (running.get() && generation == gen) "dead" else ""
+                Diag.eventsWhy = why.take(300)
+                diag("events 读线程退出：${Diag.eventsWhy}")
             }
         }
     }

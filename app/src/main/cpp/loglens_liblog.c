@@ -17,8 +17,11 @@
 #include <pthread.h>
 
 #define LOG_ID_MAIN 0
+#define LOG_ID_RADIO 1
+#define LOG_ID_EVENTS 2
 #define LOG_ID_SYSTEM 3
 #define LOG_ID_CRASH 4
+#define LOG_ID_KERNEL 5
 
 // 与 AOSP liblog 的 LOGGER_ENTRY_MAX_LEN 对齐再留余量：读缓冲必须能装下最大一条
 #define MAX_ENTRY_BYTES 8320
@@ -144,6 +147,15 @@ Java_dev_loglens_logcat_LiblogReader_nativeOpen(JNIEnv *env, jclass clazz, jint 
         int opened = 0;
         if (mask & (1 << LOG_ID_MAIN)) {
             if (p_open(list, LOG_ID_MAIN) != NULL) opened++;
+        }
+        // radio / kernel：上层（spawnNative）会把用户显式点选的这两个缓冲写进 mask。
+        // 这里原来只认 main/system/crash，于是 mask 里那两位形同虚设——
+        // 上层以为「已经打开」，读端一次都没开，read_buffers 还会照着 mask 报成「在读」。
+        if (mask & (1 << LOG_ID_RADIO)) {
+            if (p_open(list, LOG_ID_RADIO) != NULL) opened++;
+        }
+        if (mask & (1 << LOG_ID_KERNEL)) {
+            if (p_open(list, LOG_ID_KERNEL) != NULL) opened++;
         }
         if (mask & (1 << LOG_ID_SYSTEM)) {
             if (p_open(list, LOG_ID_SYSTEM) != NULL) opened++;

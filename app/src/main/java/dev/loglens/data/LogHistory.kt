@@ -21,7 +21,16 @@ object LogHistory {
         /** 实际扫了几个分片，0 表示没找到文件 */
         val files: Int,
         /** 磁盘里能追到的最早一行时间；空表示没读到任何匹配 */
-        val earliest: String = ""
+        val earliest: String = "",
+        /**
+         * 因为「界面噪声」被跳过多少行。
+         *
+         * evt/input_focus 这类事件跟崩溃毫无关系，但它的频率高得离谱：
+         * 真机上一组 FGS 崩溃的 15 行「前因」全是 focus=true/false 的来回切换，
+         * 真正的 startForegroundService 那条前兆一条都没进来。
+         * 调用方需要知道「不是没有前因，是被过滤掉了一批噪声」。
+         */
+        val skippedNoise: Int = 0
     )
 
     /**
@@ -78,6 +87,7 @@ object LogHistory {
         if (files.isEmpty()) return Tail(emptyList(), 0)
 
         val out = ArrayList<LogEntry>()   // 倒序收集，最后统一去重排序
+        var skippedNoise = 0
         var earliest = ""
         var scanned = 0
         // 去重键：分片之间会重叠（滚动删除前最后写的那批行会同时出现在新旧两份里），
@@ -120,6 +130,14 @@ object LogHistory {
                 val full = if (cont.isEmpty()) msg else "$msg\n$cont"
                 // 同一份内容可能被两个分片各写一次，键要包含正文才能把真正的重复行合并掉
                 if (!seen.add("$time|$p|$tid|$levelChar|$tag|$full")) continue
+                // 界面噪声不当前因：input_focus 每切一次前后台就是一对 focus=true/false，
+                // 一次崩溃前 12 秒里能有几十条，把 15 行额度吃干净。
+                // 真机现场：FGS 崩溃的前因全是 evt/input_focus，崩溃堆栈自己写的
+                // 「Last startServiceCommon() call ... was made here」却一条都没进前因。
+                if (isUiNoise(tag)) {
+                    skippedNoise++
+                    continue
+                }
                 if (earliest.isEmpty() || time < earliest) earliest = time
 
                 out.add(
@@ -142,9 +160,27 @@ object LogHistory {
         out.sortBy { it.time }
         if (out.size > limit) {
             val cut = out.subList(out.size - limit, out.size)
-            return Tail(ArrayList(cut), scanned, earliest)
+            return Tail(ArrayList(cut), scanned, earliest, skippedNoise)
         }
-        return Tail(out, scanned, earliest)
+        return Tail(out, scanned, earliest, skippedNoise)
+    }
+
+    /**
+     * 界面噪声判定：这些 evt/ 事件频率极高，且与「崩溃前发生了什么」无关。
+     *
+     * 只按 tag 判，不碰正文——正文里出现 "focus" 的 W/E 行仍然是有效前因。
+     * 判断的是 events 缓冲里那些纯 UI 状态同步事件：
+     * input_focus（每次切前后台一对）、sysui_multi_action（下拉通知栏/亮屏都刷）、
+     * notification_*（通知更新）、am_cpu（周期采样）、sf_*（合成器帧统计）。
+     * am_proc_* / am_crash / am_anr / am_kill / wm_* 不在此列。
+     */
+    private fun isUiNoise(tag: String): Boolean {
+        if (!tag.startsWith("evt/")) return false
+        val t = tag.removePrefix("evt/")
+        return t.startsWith("input_focus") || t.startsWith("sysui_") ||
+            t.startsWith("notification_") || t.startsWith("am_cpu") ||
+            t.startsWith("sf_") || t.startsWith("wm_on_") || t.startsWith("screen_") ||
+            t.startsWith("power_screen")
     }
 
     /** 读文件尾部最多 [maxBytes] 字节，按行切开。从中间切进去的第一行是残行，丢掉。 */

@@ -393,6 +393,40 @@ object McpTools {
             o.put("mode_note", if (args.globalMode) "整机：不按 uid 过滤，连系统层一起抓"
             else "单应用：只留 uid ${args.app.uid} 的行")
             o.put("buffers", LogBuffer.encode(args.buffers))
+            // 用户点 kernel/radio 时，engine 之前会静默退回 main/system/crash，
+            // 回包却照抄用户点的那几个 —— 调用方会以为 kernel 在采、只是没数据。
+            // 这里把 engine 真正传给 logd/logcat 的 -b 列表也一并给出。
+            val readBufs = LogcatEngine.Diag.readBuffers
+            if (readBufs.isNotEmpty()) {
+                o.put("read_buffers", readBufs)
+                val asked = LogBuffer.encode(args.buffers).split(",").filter { it.isNotBlank() }
+                val actual = readBufs.split(",").filter { it.isNotBlank() }
+                val missing = asked.filter { it != "events" && it !in actual }
+                if (missing.isNotEmpty()) {
+                    o.put(
+                        "read_buffers_note",
+                        "注意：" + missing.joinToString("、") + " 没有真的在读——" +
+                            "引擎实际读的是 $readBufs。不是这几个缓冲里没数据，是根本没打开。"
+                    )
+                }
+            }
+            // events 是唯一走 logcat 子进程的缓冲（liblog 直读解不了 events 的二进制载荷），
+            // 子进程起不来时窗口里一条 evt 都没有，原来既不在 status 里，也不在任何提示里，
+            // 看起来就像「events 缓冲本来就是空的」。这里把读线程状态、读到多少行、为什么停
+            // 一并报出来；timeline 退回实时 dump 也不是假的，只是不是这条会话采的。
+            o.put("events_diag", LogcatEngine.Diag.eventsLine())
+            if (args.buffers.contains(LogBuffer.EVENTS)) {
+                val evState = LogcatEngine.Diag.eventsState
+                if (evState != "running") {
+                    o.put(
+                        "events_note",
+                        "注意：events 缓冲没在读（" +
+                            LogcatEngine.Diag.eventsWhy.ifBlank { "读线程没起来，也没留下原因" } +
+                            "）。这期间窗口里不会有 evt/ 行，`tag:evt/...` 查不到不是被挤出去了；" +
+                            "timeline 会退回实时 dump events 尾部，那份数据是真的，只是不属于本次采集窗口。"
+                    )
+                }
+            }
             o.put("save_to_file", args.saveToFile)
             o.put("paused", CaptureController.isPaused())
             // 单应用模式下窗口按目标进程 pid 过滤；目标没在运行就没有 pid，窗口必然是空的。
@@ -791,6 +825,21 @@ object McpTools {
             sb.append("前因：崩溃之前那一段里有 ").append(full.historyLines)
                 .append(" 行已经滚出内存窗口，已从磁盘日志回读补在最前面（`H` 前缀）。")
                 .append("它们在当前列表里不存在，没有可跳转的 id；`L` 前缀的才是内存里的行。\n")
+            // 前因里到底给了什么，得能自检：真机上 7 行 H 清一色 focus=true/false，
+            // 而崩溃堆栈自己写着「Last startServiceCommon() call was made here」。
+            // 不说明这件事，读起来像「崩溃前就是这么安静」，那是假证据。
+            val noise = diskTail.skippedNoise
+            if (noise > 0) {
+                sb.append("前因口径：另有 ").append(noise)
+                    .append(" 行同进程的界面噪声（evt/input_focus 这类切前后台的焦点变化）已跳过——")
+                    .append("它们频率高、和崩溃无关，会把额度吃干净。要连它们一起看用 search_logs 按 pid 查。\n")
+            }
+            val hTags = diskTail.lines.groupBy { it.tag }.mapValues { it.value.size }
+            if (hTags.isNotEmpty() && hTags.size <= 3) {
+                sb.append("这 ").append(diskTail.lines.size).append(" 行只来自 ")
+                    .append(hTags.entries.joinToString("、") { "${it.key}(${it.value}行)" })
+                    .append("——同进程在这个时间窗里只写了这些，不是说崩溃前只有这些动作。\n")
+            }
         } else {
             sb.append("前因：磁盘日志里没有更早的同 pid 行（没开启落盘，或那段已被滚动删除），")
             sb.append("下面只有还在内存窗口内的前因。\n")
@@ -860,6 +909,19 @@ object McpTools {
                 .append("`，它被当成普通关键词（按正文匹配）在搜，不是 `level:")
                 .append(bareLevel.groupValues[1].lowercase()).append("`。")
                 .append("要按级别或写成 level:i|level:w，或 (level:i|level:w)。\n")
+        }
+        // age 传负数（age:-5m）等于「未来这段时间内」，逻辑上一条都命中不了，
+        // 但回包只说「0 命中」，读的人会以为这段时间真的没日志。
+        val negAge = Regex("""(?:^|[\s&|(])age:\s*-\d""").find(raw)
+        if (negAge != null) {
+            notes.append("注意：age 给了负值（`").append(negAge.value.trim().trimStart('&', '|', '(', ' '))
+                .append("`），那是「未来这段时间」，必然 0 命中。要往前收窄就写 age:5m / age:2h。\n")
+        }
+        // pid:0 命中的是「pid 解析不出来」的行（events 行、没有 pid 前缀的行），不是全部进程。
+        val pidZero = Regex("""(?:^|[\s&|(])pid:\s*0(?:$|[\s&|)])""").find(raw)
+        if (pidZero != null) {
+            notes.append("注意：pid:0 匹配的是 pid 解析不出来的行（events 行、没有 pid 前缀的行），" +
+                "不是「所有进程」或「pid 未知的也全算」。要按进程筛就给真实 pid。\n")
         }
         val noteText = notes.toString()
 
@@ -959,7 +1021,20 @@ object McpTools {
                 "注意：窗口里有 evt/ 事件行，但它们的 pid 是写出事件的服务（system_server），" +
                     "不是目标应用的 pid，所以 `pid:` 筛不到它们。要按包查事件用 tag:evt，或在 timeline 里按 package 看。\n"
             } else ""
-            return fieldHint + pidHint + "窗口 ${window.size} 行 + 崩溃保留区 ${kept.size} 行里没有命中 `$raw`。\n" +
+            // events 没在读时，`tag:evt/...` 必然 0 命中，而原来的文案把原因归到
+            // 「窗口已满、旧行被挤出去了」，让调用方去改查询条件——方向完全错了。
+            // 真机现场：buffers 明明写了 events，read_diag 的 -b 里没有 events，
+            // 窗口一条 evt 都没有，查 tag:evt/wm_ 得到的却是「窗口轮转太快」。
+            val evtHint = if (raw.contains("evt") && window.none { it.tag.startsWith("evt/") } &&
+                LogcatEngine.Diag.eventsState != "running"
+            ) {
+                "注意：events 缓冲这一轮没在读（" +
+                    LogcatEngine.Diag.eventsWhy.ifBlank { "读线程没起来，没留下原因" } +
+                    "），所以窗口里不会出现 evt/ 行——`tag:evt/...` 0 命中不是被挤出去了，" +
+                    "也不是 events 里没这条。要看生命周期事件先用 timeline（它退回实时 dump events 尾部）。\n"
+            } else ""
+            return fieldHint + pidHint + evtHint +
+                "窗口 ${window.size} 行 + 崩溃保留区 ${kept.size} 行里没有命中 `$raw`。\n" +
                 noteText + procNote + tail
         }
 
@@ -1375,7 +1450,8 @@ object McpTools {
             val weak = asked.filter { it == "kernel" || it == "radio" }
             if (weak.isNotEmpty()) {
                 append("注意：${weak.joinToString("、")} 缓冲在多数手机上是空的或需要内核/root 支持，")
-                append("读不到就是 0 行——不是采集失败。精确定位问题一般只要 main,system,crash,events。\n")
+                append("读不到就是 0 行——不是采集失败。精确定位问题一般只要 main,system,crash,events。")
+                append("已经真的把它加进读取列表了；status 的 read_buffers 能核对实际在读哪几个。\n")
             }
         }
         // 显式在 buffers 里点了 events，就必须真的起 events 流；原来只看 prefs.includeEvents，
@@ -1775,7 +1851,16 @@ object McpTools {
             sb.append("数据来源：当前采集窗口里已读到的 events 行（共 ").append(fromWindow.size)
                 .append(" 条），没有重新 dump events 缓冲——所以这里的结论和 search_logs 是一致的。\n")
         } else {
-            sb.append("数据来源：实时 dump events 缓冲尾部 4000 条（窗口里还没有 events 行）。\n")
+            sb.append("数据来源：实时 dump events 缓冲尾部 4000 条（窗口里还没有 events 行）。")
+            // 窗口里没有 evt 行有两种原因：刚开还没进来，或者 events 根本就没在读。
+            // 后者原来一个字都不提，于是「events 缓冲没打开」被读成「events 里本来就没事件」。
+            if (LogcatEngine.Diag.eventsState != "running") {
+                sb.append("这条会话的 events 读线程不在跑（")
+                    .append(LogcatEngine.Diag.eventsWhy.ifBlank { "没留下原因" })
+                    .append("），所以窗口里不会补进 evt 行——下面这份是现 dump 的，")
+                    .append("内容是真实的，但不属于本次采集窗口，和 search_logs 的窗口不是同一份数据。")
+            }
+            sb.append("\n")
         }
         sb.append(pkg).append(" 与会话相关的 events 共 ").append(marks.size).append(" 条，")
             .append("其中进程级启停与异常（启动/强制停止/ANR/崩溃）").append(core.size).append(" 条")
