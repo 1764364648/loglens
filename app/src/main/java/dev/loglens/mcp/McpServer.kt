@@ -1,6 +1,7 @@
 package dev.loglens.mcp
 
 import android.content.Context
+import android.os.PowerManager
 import dev.loglens.BuildConfig
 import org.json.JSONArray
 import org.json.JSONException
@@ -63,6 +64,7 @@ object McpServer {
         val actual = srv.start(host, port)
         http.set(srv)
         boundPort = actual
+        holdCpuWakeLock(context)
         actual
     }
 
@@ -70,6 +72,37 @@ object McpServer {
     fun stop() {
         http.getAndSet(null)?.stop()
         boundPort = 0
+        releaseCpuWakeLock()
+    }
+
+    /**
+     * MCP 服务活着的时候必须攥住一块 PARTIAL_WAKE_LOCK。
+     *
+     * 真机现场（1.6.87，荣耀 AAP-AN00 / Android 17）：电脑这边 `ping` 手机 6ms 通、
+     * `Test-NetConnection 8765` 也 True，但 `/health` 连续 90 秒一个字都不回，
+     * 换哪个工具都一样；App 在前台时同一个端点 0 秒返回。
+     * 这是「内核替 LISTEN 队列收了 SYN，而进程根本没被调度到」的典型样子——
+     * 熄屏后 CPU 挂起，socket 由内核代收，用户态一个字节都没处理。
+     * 上层再怎么把 /health 提速都没用，得让 CPU 别睡。
+     * 只在服务运行期间持有，停服务立刻释放，不动用户的日常待机。
+     */
+    private var wakeLock: PowerManager.WakeLock? = null
+
+    private fun holdCpuWakeLock(context: Context) {
+        runCatching {
+            if (wakeLock?.isHeld == true) return
+            val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
+            val wl = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "loglens:mcp-server")
+            wl.setReferenceCounted(false)
+            // 兜底 8 小时：正常走 stop() 释放，异常路径也不会永久挂着耗电
+            wl.acquire(8L * 60 * 60 * 1000)
+            wakeLock = wl
+        }
+    }
+
+    private fun releaseCpuWakeLock() {
+        runCatching { if (wakeLock?.isHeld == true) wakeLock?.release() }
+        wakeLock = null
     }
 
     /**

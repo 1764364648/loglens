@@ -964,7 +964,11 @@ object McpTools {
         // 这里并上 evt 保留区，写清来源，别让调用方以为这些行还在滑动窗口里。
         val evtKept = AppGraph.logs.evtKept()
         val all = (kept + evtKept + window).distinctBy { it.id }.sortedBy { it.id }
-        val evtNote = if (evtKept.isNotEmpty()) {
+        // 只在**这条查询真的关心 evt** 时才提这件事：原来无条件挂在每个结果后面，
+        // 连 `level:e`、`pid:0` 这种与事件无关的查询也刷一句「evt 行来自保留区」，
+        // 属于纯噪声，反而盖住了真正的重点。
+        val queriesEvt = raw.contains("evt", ignoreCase = true)
+        val evtNote = if (queriesEvt && evtKept.isNotEmpty()) {
             if (window.any { it.tag.startsWith("evt/") }) ""
             else "提示：本次候选集里 evt 行来自 events 保留区（${evtKept.size} 条），" +
                 "它们已经滚出滑动窗口——整机模式下窗口只有几十毫秒的寿命，不是 events 没采到。\n"
@@ -982,6 +986,19 @@ object McpTools {
         for (e in all.asReversed()) {
             if (prog.eval(e, env)) hits.add(e)
         }
+        // events 没在读时，`tag:evt/...` 必然 0 命中，而原来的文案把原因归到
+        // 「窗口已满、旧行被挤出去了」，让调用方去改查询条件——方向完全错了。
+        // 真机现场：buffers 明明写了 events，read_diag 的 -b 里没有 events，
+        // 窗口一条 evt 都没有，查 tag:evt/wm_ 得到的却是「窗口轮转太快」。
+        val evtHint = if (raw.contains("evt") && window.none { it.tag.startsWith("evt/") } &&
+            LogcatEngine.Diag.eventsState != "running"
+        ) {
+            "注意：events 缓冲这一轮没在读（" +
+                LogcatEngine.Diag.eventsWhy.ifBlank { "读线程没起来，没留下原因" } +
+                "），所以窗口里不会出现 evt/ 行——`tag:evt/...` 0 命中不是被挤出去了，" +
+                "也不是 events 里没这条。要看生命周期事件先用 timeline（它退回实时 dump events 尾部）。\n"
+        } else ""
+
         if (hits.isEmpty()) {
             // 原来的尾巴是无条件追一句「崩溃相关的可以用 is:crash」：
             // 对 `regex:abc` 这种查询完全是驴唇不对马嘴，而且它把事情说成
@@ -999,6 +1016,10 @@ object McpTools {
                     .map { (it.groupValues[1] + it.groupValues[2] + ":") }
                     .distinct()
                     .toList()
+                // 已经给过专向解释（负 age、pid:0、evt 没在读）时，通用建议就成了误导：
+                // 实测 `age:-5m` 已经说清「负值是未来、必然 0 命中」，后面又追一句
+                // 「去掉 age: 里的一个再试」——照做只会更错。
+                val hasSpecific = negAge != null || pidZero != null || evtHint.isNotEmpty()
                 val hint = if (used.isEmpty()) "换个更宽的条件"
                 else "去掉 ${used.joinToString(" 或 ")} 里的一个再试"
                 // 「窗口只有 10 行」在窗口没填满时是假象：容量是 cap，10 行只是还没攒起来。
@@ -1010,7 +1031,8 @@ object McpTools {
                 } else {
                     "窗口已满（$cap 行）且轮转很快：旧行被挤出去了"
                 }
-                "这个条件在当前窗口里一条都不成立。$sizeNote，$hint。"
+                if (hasSpecific) "这个条件在当前窗口里一条都不成立。$sizeNote。"
+                else "这个条件在当前窗口里一条都不成立。$sizeNote，$hint。"
             } else {
                 "窗口里没有包含 `$raw` 的行。想直接看崩溃可以用 `is:crash`，或调 list_crashes 看有哪些崩溃组。"
             }
@@ -1044,18 +1066,6 @@ object McpTools {
             ) {
                 "注意：窗口里有 evt/ 事件行，但它们的 pid 是写出事件的服务（system_server），" +
                     "不是目标应用的 pid，所以 `pid:` 筛不到它们。要按包查事件用 tag:evt，或在 timeline 里按 package 看。\n"
-            } else ""
-            // events 没在读时，`tag:evt/...` 必然 0 命中，而原来的文案把原因归到
-            // 「窗口已满、旧行被挤出去了」，让调用方去改查询条件——方向完全错了。
-            // 真机现场：buffers 明明写了 events，read_diag 的 -b 里没有 events，
-            // 窗口一条 evt 都没有，查 tag:evt/wm_ 得到的却是「窗口轮转太快」。
-            val evtHint = if (raw.contains("evt") && window.none { it.tag.startsWith("evt/") } &&
-                LogcatEngine.Diag.eventsState != "running"
-            ) {
-                "注意：events 缓冲这一轮没在读（" +
-                    LogcatEngine.Diag.eventsWhy.ifBlank { "读线程没起来，没留下原因" } +
-                    "），所以窗口里不会出现 evt/ 行——`tag:evt/...` 0 命中不是被挤出去了，" +
-                    "也不是 events 里没这条。要看生命周期事件先用 timeline（它退回实时 dump events 尾部）。\n"
             } else ""
             return fieldHint + pidHint + evtHint +
                 "窗口 ${window.size} 行 + 崩溃保留区 ${kept.size} 行 + events 保留区 ${evtKept.size} 行里没有命中 `$raw`。\n" +
@@ -1326,7 +1336,7 @@ object McpTools {
         if (arg.isNotEmpty()) return arg to ""
         val target = currentTarget()?.packageName
             ?: throw IllegalArgumentException(
-                "没给 package，当前也没有在采集的应用。先用 list_apps 查到包名再传进来。"
+                "没给 package，当前也没有在采集的应用。timeline 不依赖采集会话：直接传 package 就能现 dump 该应用的 events（例如 package:dev.loglens）；先开采集再查只是为了让「数据来源」能和 search_logs 对上是同一份窗口。"
             )
         return target to "注意：没传 package，下面说的是**当前采集目标** $target。" +
             "要看别的应用就显式传 package。\n"
@@ -1887,10 +1897,19 @@ object McpTools {
             sb.append("。没有重新 dump events 缓冲——这里的结论和 search_logs 是一致的。\n")
         } else {
             sb.append("数据来源：实时 dump events 缓冲尾部 4000 条（窗口里还没有 events 行）。")
-            // 窗口里没有 evt 行有两种原因：刚开还没进来，或者 events 根本就没在读。
-            // 后者原来一个字都不提，于是「events 缓冲没打开」被读成「events 里本来就没事件」。
-            if (LogcatEngine.Diag.eventsState != "running") {
-                sb.append("这条会话的 events 读线程不在跑（")
+            // 窗口里没有 evt 行有三种情况，必须分开说，不能混成一句：
+            //   1) 现在压根没有采集会话 —— 那就只说「这是现 dump 的」；
+            //   2) 有会话且 events 读线程不在跑 —— 引用**这一次**会话留下原因；
+            //   3) 有会话、events 在跑但窗口里没有 —— 上面「几十毫秒寿命」已经解释。
+            // 原来一律读 Diag.eventsWhy，于是「上一个会话 stop 时留下的原因」被当成这一次的，
+            // 真机实测出现「events 读线程不在跑（读到 629111 行，没有命中目标包名的事件）」——
+            // 那次会话明明命中了 634 条，是一句自相矛盾的假话。
+            val liveSession = CaptureController.currentArgs() != null
+            if (!liveSession) {
+                sb.append("当前没有采集会话，下面这份是现 dump 的——")
+                    .append("内容是真实的，但不属于任何采集窗口，和 search_logs 的窗口不是同一份数据。")
+            } else if (LogcatEngine.Diag.eventsState != "running") {
+                sb.append("这次会话的 events 读线程不在跑（")
                     .append(LogcatEngine.Diag.eventsWhy.ifBlank { "没留下原因" })
                     .append("），所以窗口里不会补进 evt 行——下面这份是现 dump 的，")
                     .append("内容是真实的，但不属于本次采集窗口，和 search_logs 的窗口不是同一份数据。")

@@ -301,6 +301,8 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
         Diag.eventsRaw = 0
         Diag.eventsKept = 0
         Diag.eventsBad = 0
+        // 上一次会话的 exitWhy 不能留到下一次：timeline / status 会把它当成本次会话的原因
+        Diag.exitWhy = ""
         this.globalMode = globalMode
         this.restartCount.set(0)
         this.pidLockedLogged = false
@@ -597,6 +599,10 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
         process = null
         runCatching { eventProcess?.destroy() }
         eventProcess = null
+        // 停掉之后 events 状态一律作废：不能让下一次 status / timeline
+        // 读到「state=dead + 上一次会话的 why」，那会被误读成本次会话的故障。
+        Diag.eventsState = ""
+        Diag.eventsWhy = ""
 
         // events buffer 不并入主命令：它的记录由 system_server 写入，pid 永远是 1000 一类系统进程，
         // 与被采集应用无关。混在一起做 pid 过滤会把 am_* / wm_* 事件全部丢光（等于开关失效）。
