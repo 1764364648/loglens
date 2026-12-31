@@ -480,7 +480,7 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
                     // 真机实测整机模式窗口 I=18 全是 evt/auditd、evt/am_foreground_service_start，
                     // main 里的 F 级 AndroidRuntime 一条都进不来，
                     // list_crashes / get_context / search_logs 于是全空。
-                    if (includeEvents && !globalMode && (ev == null || !ev.isAlive)) {
+                    if (includeEvents && (ev == null || !ev.isAlive)) {
                         if (eventRestart < 3) {
                             eventRestart++
                             diag("events 读取线程已退出（重启 $eventRestart/3）")
@@ -657,7 +657,7 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
             runCatching { listener.onExit(code) }
         }, "logcat-exit").apply { isDaemon = true; start() }
 
-        if (includeEvents && !globalMode) spawnEvents(gen)
+        if (includeEvents) spawnEvents(gen)
 
         return true
     }
@@ -809,7 +809,7 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
             isDaemon = true
             start()
         }
-        if (includeEvents && !globalMode) spawnEvents(gen)
+        if (includeEvents) spawnEvents(gen)
         return true
     }
 
