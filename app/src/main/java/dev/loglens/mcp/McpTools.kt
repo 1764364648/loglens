@@ -575,6 +575,13 @@ object McpTools {
             else -> parseAge(sinceRaw)
         }
         val sinceIsAbs = sinceAbsMs != null
+        // 未来时间点当 since：逻辑上一定筛不出任何崩溃，但回包只说「没有崩溃段」，
+        // 调用方会以为这个应用真的没崩。真机实测 since=2030-01-01 就是这么被误读的。
+        if (sinceAbsMs != null && sinceAbsMs > System.currentTimeMillis() + 60_000L) {
+            return limitNote + "since 给的是未来时间（`" + sinceRaw + "`），比现在晚，" +
+                "按它筛一定一组都命不中——不是「这个应用没崩」。\n" +
+                "要查最近一段就用相对时长（30s / 10m / 2h / 1d），或改成过去的时间点。"
+        }
         if (sinceRaw.isNotEmpty() && sinceMs == null) {
             // 静默忽略一个没解析出来的参数，等于把「最近 10 分钟」当成「全部」——
             // 调用方会以为筛过了。宁可回一句格式错。
@@ -1499,12 +1506,18 @@ object McpTools {
     }
 
     private fun controlCapture(a: JSONObject): String {
-        val action = a.optString("action", "").trim().lowercase()
+        val actionRaw = a.optString("action", "").trim()
+        val action = actionRaw.lowercase()
         if (action.isEmpty()) throw IllegalArgumentException("action 必填：pause / resume / stop")
+        // 原来 `PAUSE` 被静默小写化后照样执行：调用方看回包才知道自己写的大小写被改了，
+        // 而且这是「会改变采集状态」的操作，不能默默按猜测的意图执行。
+        val caseNote = if (actionRaw.isNotEmpty() && actionRaw != action) {
+            "注意：action 收到 `" + actionRaw + "`，按 `" + action + "` 执行（不区分大小写）。\n"
+        } else ""
         val ctx = ctx()
         val state = CaptureController.state.value
 
-        return when (action) {
+        return caseNote + when (action) {
             "pause" -> {
                 // preparing（引擎已拉起、还没锁定目标进程）也算在采：start_capture 刚回过
                 // 「已开始采集」，这时说「现在没在采集」会让调用方以为自己没开成功。
