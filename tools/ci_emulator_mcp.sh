@@ -43,14 +43,16 @@ dump_diag() {
   [ -n "$ADB" ] && adbt 15 shell ps -A 2>/dev/null | grep -i mcp
   head_ "诊断：emulator 日志尾部"
   tail -30 "$EMU_LOG" 2>/dev/null
+  head_ "诊断：avdmanager 日志尾部"
+  tail -30 /tmp/avd.log 2>/dev/null
   head_ "诊断：sdkmanager 日志尾部"
-  tail -30 "$SDK_LOG" 2>/dev/null
+  tail -15 "$SDK_LOG" 2>/dev/null
   head_ "诊断：磁盘"
   df -h /home /tmp 2>/dev/null | tail -3
 }
 
 die() { printf '\n[emu][FAIL] %s\n' "$*"; dump_diag; exit 1; }
-trap 'printf "\n[emu] 脚本在第 %ds 退出，退出码 %s\n" "$(el)" "$?"' EXIT
+trap 'rc=$?; printf "\n[emu] 脚本在第 %ds 退出，退出码 %s\n" "$(el)" "$rc"' EXIT
 
 # ---------- 0. 环境 ----------
 head_ "环境"
@@ -145,9 +147,32 @@ timeout 30 "$ADB" kill-server >/dev/null 2>&1
 
 # ---------- 2. 建 AVD 并启动 ----------
 head_ "建 AVD"
-( set +o pipefail
-  timeout 120 bash -c "echo no | '$AM' --sdk_root='$SDK' create avd -n '$AVD' -k '$IMG' -d pixel_5 --force" >> "$SDK_LOG" 2>&1 ) \
-  || die "avdmanager 建 AVD 失败，见 $SDK_LOG"
+# avdmanager 的输出必须自己单独落盘：上一版它和 sdkmanager 的下载进度挤在同一个
+# $SDK_LOG 里，失败时 tail 出来的全是 "[===  ] 34% Unzipping..."，真正的原因一个字看不见。
+# 参数组合做三次尝试：不同镜像/不同 cmdline-tools 版本对 --abi、-d 的接受度不一样，
+# 与其一轮一轮试，不如一次把三种都试完，一次 run 就能定位。
+AVD_LOG=/tmp/avd.log
+: > "$AVD_LOG"
+AVD_DIR="$HOME/.android/avd"
+clean_avd() { rm -rf "$AVD_DIR/$AVD.avd" "$AVD_DIR/$AVD.ini"; }
+try_avd() {
+  printf '\n--- 尝试: create avd %s\n' "$*" >> "$AVD_LOG"
+  ( set +o pipefail
+    echo no | timeout 180 "$AM" --sdk_root="$SDK" create avd -n "$AVD" "$@" --force ) >> "$AVD_LOG" 2>&1
+}
+AVD_RC=1
+try_avd -k "$IMG" --abi x86_64 && AVD_RC=0
+if [ "$AVD_RC" -ne 0 ]; then
+  clean_avd; try_avd -k "$IMG" && AVD_RC=0
+fi
+if [ "$AVD_RC" -ne 0 ]; then
+  clean_avd; try_avd -k "$IMG" -d pixel_5 && AVD_RC=0
+fi
+log "avdmanager 退出码=$AVD_RC"
+tail -30 "$AVD_LOG"
+[ "$AVD_RC" -eq 0 ] || die "avdmanager 三种参数组合都没建成 AVD（原文见上）"
+[ -f "$AVD_DIR/$AVD.avd/config.ini" ] || die "AVD 目录没建出来：$AVD_DIR/$AVD.avd"
+log "AVD 已建：$(grep -E 'image.sysdir|abi.type|hw.cpu.arch' "$AVD_DIR/$AVD.avd/config.ini" | tr '\n' ' ')"
 
 head_ "启动模拟器"
 nohup "$SDK/emulator/emulator" -avd "$AVD" \
