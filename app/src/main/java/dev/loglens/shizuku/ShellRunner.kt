@@ -125,8 +125,21 @@ object ShellRunner {
     /** 本包是否拿到了某个权限（权限层面，不代表真的能用，见各自的探针） */
     private fun permissionGranted(perm: String = PERM_READ_LOGS): Boolean {
         val c = appCtx ?: return false
+        if (runCatching {
+                c.checkSelfPermission(perm) == android.content.pm.PackageManager.PERMISSION_GRANTED
+            }.getOrDefault(false)
+        ) return true
+        // READ_LOGS / DUMP 都是 signature|privileged 权限，普通应用 checkSelfPermission 永远 DENIED。
+        // 自授权通道压根不走权限位，走的是 appops：logd 对 logdr 的准入、dumpsys 的准入都认 appops。
+        // 只看权限位会让「自授权已生效」永远判成没授权 ——
+        // spawn() 里 permits=false，于是 liblog 直读被永久跳过，一律退化成 logcat 子进程。
+        // 实测后果：status 报 capturing / engine_running，但读端一次都没起（read_diag 全是 -1）。
+        @Suppress("DEPRECATION")
         return runCatching {
-            c.checkSelfPermission(perm) == android.content.pm.PackageManager.PERMISSION_GRANTED
+            val ops = c.getSystemService(android.app.AppOpsManager::class.java) ?: return false
+            val op = if (perm == PERM_READ_LOGS) "android:read_logs" else "android:dump"
+            ops.checkOpNoThrow(op, android.os.Process.myUid(), c.packageName) ==
+                android.app.AppOpsManager.MODE_ALLOWED
         }.getOrDefault(false)
     }
 
