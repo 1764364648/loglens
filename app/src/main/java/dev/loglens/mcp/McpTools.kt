@@ -424,6 +424,16 @@ object McpTools {
         o.put("crash_episodes_note", "含采集启动前就读进缓冲的历史崩溃；session_crashes 只算本次采集之后")
         o.put("distinct_crash_signatures", sigs)
         o.put("memory_window_lines", snap.size)
+        // 窗口里到底都是些什么级别的行 —— 真机实测窗口 49 行，level:e 和 level:f 一条都筛不出来，
+        // 而模拟器上 E 级的 avc: denied 是满屏刷的。要么 E/F 没被读进来，要么级别被解成了别的。
+        // 这两种在 search_logs 的返回里长得一模一样，必须把级别分布直接摆出来。
+        runCatching {
+            val hist = snap.groupingBy { it.level.letter }.eachCount()
+            o.put("window_levels", hist.entries.sortedBy { it.key }
+                .joinToString(" ") { "${it.key}=${it.value}" })
+            o.put("window_sample", snap.take(5)
+                .joinToString(" | ") { "${it.level.letter}/${it.tag}" })
+        }
         // 会话为什么结束、现在是不是在省电档扔行 —— 这两个问题以前只能靠猜。
         // 真机实测有过 engine_running=true、total_lines_read 涨、窗口却一行不涨的情况，
         // 那就是「熄屏/后台只落盘」这一档在扔行；调用方看到 memory_window_lines 不动时，
