@@ -292,18 +292,30 @@ adbt 30 shell run-as "$PKG" cat shared_prefs/loglens_mcp.xml | head -8
 head_ "注入一条可控崩溃（供 list_crashes / get_crash 验）"
 STACK1="	at com.example.cifake.MainActivity.onCreate(MainActivity.kt:17)"
 STACK2="	at android.app.Activity.performCreate(Activity.java:8051)"
-adbt 20 shell log -p F -t AndroidRuntime "FATAL EXCEPTION: main"
-adbt 20 shell log -p F -t AndroidRuntime "Process: com.example.cifake, PID: 4321"
-adbt 20 shell log -p F -t AndroidRuntime "java.lang.IllegalStateException: ci fake crash marker"
-adbt 20 shell log -p F -t AndroidRuntime "$STACK1"
-adbt 20 shell log -p F -t AndroidRuntime "$STACK2"
+# 注意：adb shell 会把多个参数拼成一条远端 sh 命令，参数里有 ( ) 空格 tab 都会被 sh 解析，
+# 上一轮就是这样炸的（/system/bin/sh: syntax error: unexpected '('），两条栈帧全丢了。
+# 所以每条都作为「整条命令」传下去，内部用单引号保住空格和括号。
+inject_line() { adbt 20 shell "log -p F -t AndroidRuntime '$1'"; }
+inject_line "FATAL EXCEPTION: main"
+inject_line "Process: com.example.cifake, PID: 4321"
+inject_line "java.lang.IllegalStateException: ci fake crash marker"
+inject_line "	at com.example.cifake.MainActivity.onCreate(MainActivity.kt:17)"
+inject_line "	at android.app.Activity.performCreate(Activity.java:8051)"
 adbt 20 logcat -d -s AndroidRuntime -t 10 2>/dev/null | tail -8
 
 # ---------- 6. 起 MCP 服务 ----------
-head_ "启动 McpService"
-adbt 40 shell am start-foreground-service -n "$PKG/.service.McpService" 2>&1 | tail -3
-sleep 4
-adbt 20 shell ps -A 2>/dev/null | grep -i "$PKG" || log "ps 里没找到 $PKG 进程（继续看端口）"
+head_ "启动 MCP（走真实路径：打开 App，让 MainActivity 自己把服务拉起来）"
+# McpService 在 Manifest 里是 android:exported="false"，从 shell(uid 2000) 用
+# am startservice / am start-foreground-service 一律被拒：
+#   Error: Requires permission not exported from uid 10094
+# 这是 Android 12+ 的正确行为，不是 App 的缺陷。真实用户走的也是「打开 App，
+# 开关开着 → MainActivity 的 LaunchedEffect(Unit) 读到 enabled=true 就 start」，
+# 所以这里必须打开 Activity，才等于测真实路径。
+adbt 60 shell am start -W -n "$PKG/.MainActivity" 2>&1 | tail -6
+sleep 8
+log "logcat 里 ${PKG} 最近的动静："
+adbt 20 logcat -d -t 600 2>/dev/null | grep -iE "loglens|McpService|McpServer|FATAL" | tail -14
+adbt 20 shell ps -A 2>/dev/null | grep -i "$PKG" | head -3 || log "ps 里没找到 $PKG 进程（继续看端口）"
 
 head_ "adb forward + 等端口"
 timeout 30 "$ADB" forward "tcp:$PORT" "tcp:$PORT" || die "adb forward 失败"
