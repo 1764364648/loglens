@@ -1,0 +1,81 @@
+name: 真模拟器 MCP 测试
+
+# 这个 job 要跑真 Android 运行时（真框架、真 logcat、真 Binder），所以只能放在
+# GitHub 托管的 ubuntu runner 上：它是免费档里唯一同时给 /dev/kvm 和 adb 的地方。
+# 云主机没有 kvm/binder，国内云手机免费档一律不给 ADB，本机装模拟器被明确禁止。
+#
+# 为什么不用任何 marketplace action：仓库的既有约定是「不跑第三方 action」，
+# 全部步骤用 git / gradlew / shell 完成，供应链面收敛到 runner 镜像本身。
+#
+# 触发方式：
+#   - PR：与 build.yml 一样用 pull_request（PR 代码在隔离环境里跑，GITHUB_TOKEN 只读）
+#   - 手动：workflow_dispatch
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: emu-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  TARGET_REPO: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
+  TARGET_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+
+jobs:
+  mcp-emulator:
+    name: 模拟器上跑 MCP 13 工具
+    if: github.event.pull_request.draft != true
+    runs-on: ubuntu-latest
+    # 40 分钟这个上限上一轮被撞过：卡在一个没有超时的 adb 等待上。
+    # 现在脚本里每个外部命令都有 timeout，这里仍留一个总闸门兜底。
+    timeout-minutes: 45
+    steps:
+      - name: 取代码（只用 git，不跑任何 action）
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          git clone --quiet --filter=blob:none --no-checkout "https://github.com/$TARGET_REPO.git" w
+          cd w
+          git fetch --quiet --depth 1 origin "$TARGET_SHA"
+          git checkout --quiet FETCH_HEAD
+          git log -1 --format='%h %s'
+          test -f tools/ci_emulator_mcp.sh || { echo "缺少 tools/ci_emulator_mcp.sh"; exit 1; }
+
+      - name: 装 compileSdk 需要的平台（镜像里不一定有 37）
+        timeout-minutes: 10
+        working-directory: w
+        run: |
+          set -uo pipefail
+          SDK="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+          echo "SDK=$SDK"
+          ls "$SDK/platforms" || true
+          SM="$SDK/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -d "$SDK/platforms/android-37" ] && [ -x "$SM" ]; then
+            ( set +o pipefail; yes | timeout 600 "$SM" --sdk_root="$SDK" "platforms;android-37" >/dev/null 2>&1 ) \
+              || echo "platforms;android-37 装不上，交给 gradle 报错"
+          fi
+          if [ -x "$SM" ] && [ ! -d "$SDK/build-tools/37.0.0" ]; then
+            ( set +o pipefail; yes | timeout 600 "$SM" --sdk_root="$SDK" "build-tools;37.0.0" >/dev/null 2>&1 ) || true
+          fi
+          ls "$SDK/platforms" || true
+
+      # 只编 debug 包，不跑单测和 lint——那两样已经在 build.yml 里守着了。
+      - name: 编 debug APK（这一步不起模拟器）
+        timeout-minutes: 20
+        working-directory: w
+        run: |
+          set -o pipefail
+          chmod +x gradlew
+          ./gradlew --no-daemon --console=plain :app:assembleDebug
+
+      - name: 起真模拟器，跑 MCP 13 工具
+        timeout-minutes: 25
+        working-directory: w
+        run: |
+          bash tools/ci_emulator_mcp.sh app/build/outputs/apk/debug/app-debug.apk
