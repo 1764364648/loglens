@@ -69,9 +69,13 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
         @Volatile var channel: String = "-"
         @Volatile var generation: Int = -1
         @Volatile var cmd: String = "-"
+        /** reader 线程真正进入 readNative 的次数；0 = 线程根本没跑起来 */
+        @Volatile var enter: Int = 0
+        /** reader 退出的第一手原因（running/token/gen 的真实取值），空 = 还在跑 */
+        @Volatile var exitWhy: String = ""
         fun line(): String =
             "channel=$channel gen=$generation scanned=$scanned empty=$empty " +
-                "ageMs=$ageMs native=$nativeHandle cmd=$cmd"
+                "ageMs=$ageMs native=$nativeHandle cmd=$cmd enter=$enter why=${exitWhy.ifBlank { "-" }}"
     }
 
 
@@ -280,6 +284,26 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
 
         val gen = ++generation
         running.set(true)
+        Diag.exitWhy = ""
+        Diag.enter = 0
+        // 引擎看门狗：native 直读是可选优化，绝不能挡住主路。
+        // 5 秒内一条都没读到，就当作这条通道不可用，强制切到 logcat 子进程。
+        // 之前没有这层兜底，native 静默空转时窗口只能停在 App 自己的几行上，
+        // 上层却一直报 capturing —— 这就是 get_context / list_crashes 连挂多轮的现场。
+        Thread({
+            var waited = 0
+            while (waited < 5000) {
+                if (!running.get() || generation != gen) return@Thread
+                if (scanned.get() > 0) return@Thread
+                Thread.sleep(250)
+                waited += 250
+            }
+            if (!running.get() || generation != gen) return@Thread
+            if (scanned.get() > 0) return@Thread
+            diag("5 秒没有读到任何日志（${Diag.line()}），弃用 liblog 直读，改用 logcat 子进程")
+            nativeDisabled = true
+            spawn(gen)
+        }, "loglib-watchdog").apply { isDaemon = true; start() }
 
         // ① 先拿到目标进程集合（客户端过滤的唯一依据）
         //
@@ -749,10 +773,14 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
         // 和子进程路径（readStdout/readBinary）完全一致。
         // 原来这里用 generation != gen，而 stop() 也会 ++generation，
         // 于是任何一次 stop 都会让刚起来的 reader 立刻退出且不回退。
+        Diag.enter++
         fun stale() = !running.get() || spawnToken.get() != mySpawn
         try {
             while (true) {
-                if (stale()) break
+                if (stale()) {
+                    Diag.exitWhy = "stale:running=${running.get()} tok=${spawnToken.get()} my=$mySpawn gen=$gen cur=$generation"
+                    break
+                }
                 val n = LiblogReader.readBatch(handle, buf)
                 if (n == 0) {
                     // logd 暂时没有新条目：短睡等下一轮，别空转烧 CPU
@@ -786,8 +814,10 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
         // 无条件标记 native 不可用并立刻切回 logcat 子进程。
         // 原来这里要求 !stale()，而 stale 也可能只是「被新的 spawn 抢了 token」，
         // 结果两边都不干活，窗口永远空着。
+        if (Diag.exitWhy.isEmpty()) Diag.exitWhy = "loop-end:running=${running.get()} tok=${spawnToken.get()} my=$mySpawn gen=$gen"
         if (running.get()) {
             nativeDisabled = true
+            diag("liblog 直读退出（${Diag.exitWhy}），切回 logcat 子进程")
             spawn(gen)
         }
     }

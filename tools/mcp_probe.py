@@ -47,6 +47,16 @@ def inject_crash(adb):
               % (r.returncode, (r.stdout or "")[:80], (r.stderr or "")[:120]))
     except Exception as e:
         print("[probe]   注入异常 %s: %s" % (type(e).__name__, e))
+    # 通道能力取证：App 要起 logcat 子进程，只能靠 root(su) 或 Shizuku。
+    # 模拟器上到底有没有 su、su 是否需要交互，直接问设备，别再从 App 侧猜。
+    try:
+        q = subprocess.run(
+            [adb, "shell", "which su; su -c 'id -u' 2>&1; id -u"],
+            check=False, timeout=20, capture_output=True, text=True)
+        print("[probe]   su 能力：out=%r err=%r rc=%s"
+              % ((q.stdout or "")[:200], (q.stderr or "")[:120], q.returncode))
+    except Exception as e:
+        print("[probe]   su 取证异常 %s: %s" % (type(e).__name__, e))
     # 独立取证：注入完直接问 logd「main 缓冲里到底有没有这几行」。
     # 有 → 写进去了，App 读不到是读端问题；没有 → log 命令静默失败。
     # 这条证据和 App 的窗口完全独立，不会再出现「两边说法对不上」。
