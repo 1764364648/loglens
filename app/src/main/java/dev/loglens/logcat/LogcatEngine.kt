@@ -68,9 +68,10 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
         @Volatile var nativeHandle: Long = -1
         @Volatile var channel: String = "-"
         @Volatile var generation: Int = -1
+        @Volatile var cmd: String = "-"
         fun line(): String =
             "channel=$channel gen=$generation scanned=$scanned empty=$empty " +
-                "ageMs=$ageMs native=$nativeHandle"
+                "ageMs=$ageMs native=$nativeHandle cmd=$cmd"
     }
 
 
@@ -564,6 +565,9 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
             },
             command
         )
+        Diag.channel = if (useBin) "BIN" else "LOGCAT"
+        Diag.generation = gen
+        Diag.cmd = command
         diag(
             "logcat 已启动：$command（" +
                 when {
@@ -727,6 +731,9 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
             "liblog 直读 -b ${if (globalMode) "main,system,crash" else LogBuffer.mainSources(buffers)}"
         )
         diag("已改用 liblog 直读：跳过 logcat 子进程与 threadtime 文本格式化")
+        Diag.channel = "NATIVE"
+        Diag.generation = gen
+        Diag.nativeHandle = handle
         outThread = Thread({ readNative(gen, handle) }, "loglib-reader").apply {
             isDaemon = true
             start()
@@ -786,6 +793,12 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
         historical: Boolean = false
     ) {
         scanned.incrementAndGet()
+        // 每条都刷：原来只在空读分支刷，结果「一直在正常读」和「一次没读」在 status 上
+        // 长得一模一样（全是 -1），据此下的结论会错。
+        Diag.scanned = scanned.get()
+        Diag.ageMs = System.currentTimeMillis() - lastDataAt
+        if (Diag.channel != "NATIVE" && Diag.channel != "BIN") Diag.channel = "LOGCAT"
+        Diag.generation = generation
         val acceptAll = globalMode || (serverUidFilter && pidSet.isEmpty())
         if (!acceptAll && pid > 0 && !pidSet.contains(pid)) return
 
