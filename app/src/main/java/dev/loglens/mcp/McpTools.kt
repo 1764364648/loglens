@@ -8,6 +8,7 @@ import dev.loglens.data.CrashEpisode
 import dev.loglens.data.CrashEpisodes
 import dev.loglens.data.LogBuffer
 import dev.loglens.data.LogEntry
+import dev.loglens.data.LogHistory
 import dev.loglens.data.LogSegment
 import dev.loglens.data.LogTime
 import dev.loglens.data.QuerySyntax
@@ -707,6 +708,17 @@ object McpTools {
         )
         if (seg.lines.isEmpty()) return selectorNote + "这段崩溃在内存里已经没有可用行了，可能已被环形缓冲淘汰。"
 
+        // 崩溃前因（触发它的那几条 W/I 前兆）经常已经被内存环形缓冲挤出去，
+        // 逐行落盘是唯一能兜底的地方。AI 分析那条路早就接了 LogHistory，
+        // MCP 这边一直没接 —— 于是「崩溃前因」只要滚出窗口就恒为空，工具看着像坏了。
+        // 回读的行用 H 前缀（和内存里的 L 分开）：它们在当前列表里不存在，没有可回跳的 id。
+        val diskTail = runCatching {
+            val root = appContext?.getExternalFilesDir(null)
+            if (root == null) LogHistory.Tail(emptyList(), 0)
+            else LogHistory.before(java.io.File(root, "capture"), picked.time, picked.pid, 15)
+        }.getOrElse { LogHistory.Tail(emptyList(), 0) }
+        val full = if (diskTail.lines.isEmpty()) seg else seg.withHistory(diskTail.lines)
+
         val sb = StringBuilder(seg.text.length + 256)
         sb.append(selectorNote)
         if (noSelector) {
@@ -722,8 +734,16 @@ object McpTools {
             .append("  ·  ").append(picked.kind).append("  ·  同签名共 ").append(picked.repeats).append(" 次\n")
         sb.append("说明：每行前面的 `Lnn` 是全局行 id（和手机列表里同一条一致），")
         sb.append("`>>` 标在崩溃头那一行；已脱敏。\n")
+        if (full.historyLines > 0) {
+            sb.append("前因：崩溃之前那一段里有 ").append(full.historyLines)
+                .append(" 行已经滚出内存窗口，已从磁盘日志回读补在最前面（`H` 前缀）。")
+                .append("它们在当前列表里不存在，没有可跳转的 id；`L` 前缀的才是内存里的行。\n")
+        } else {
+            sb.append("前因：磁盘日志里没有更早的同 pid 行（没开启落盘，或那段已被滚动删除），")
+            sb.append("下面只有还在内存窗口内的前因。\n")
+        }
         sb.append("─".repeat(40)).append('\n')
-        sb.append(dropTrailingBlankBody(seg.text))
+        sb.append(dropTrailingBlankBody(full.text))
         return sb.toString()
     }
 

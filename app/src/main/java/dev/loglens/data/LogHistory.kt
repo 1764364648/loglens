@@ -41,7 +41,9 @@ object LogHistory {
      * 磁盘上的旧分片还是无年份格式，不补年份的话 `time >= beforeTime` 的字符串比较也会错位。
      */
     private fun normalizeTime(raw: String): String {
-        if (raw.length > 18) return raw
+        // 一律过 parseTime 再格式化，不要用「长度 > 18 就直接原样返回」：
+        // 无毫秒的 `2026-12-30 15:10:33` 正好 19 字符，会被当成已规范化而跳过，
+        // 于是它和 `...33.345` 做字符串比较时「秒内所有行都 ≥ 它」被当更新的一行丢掉。
         val ms = CrashEpisodes.parseTime(raw)
         if (ms <= 0) return raw
         return java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", java.util.Locale.US)
@@ -62,6 +64,11 @@ object LogHistory {
         maxBytes: Long = 1_500_000L
     ): Tail {
         if (beforeTime.isBlank() || limit <= 0) return Tail(emptyList(), 0)
+        // 比较基准也要规范化成本地磁盘行的写法（yyyy-MM-dd HH:mm:ss.SSS）。
+        // 崩溃头的时间来自 logcat 行，常常不带年份也不带毫秒（`12-30 15:10:33`），
+        // 拿它直接和 23 字符的磁盘时间做字符串比较时，"2026-…" 比 "12-…" 更大，
+        // 于是「更早的行」判定成假、一行都取不回来 —— 磁盘前因一直是空的就是这个原因。
+        val before = normalizeTime(beforeTime)
 
         val files = runCatching {
             dir.listFiles { f -> f.isFile && f.name.endsWith(".log") }
@@ -97,7 +104,7 @@ object LogHistory {
                 }
                 pendingCont.clear()
 
-                if (time >= beforeTime) continue          // 只要更早的
+                if (time >= before) continue              // 只要比崩溃头更早的
                 // 倒序扫：越往后遇到的越早，直接覆盖，循环结束时留下的就是最早一行
                 earliest = time
                 val p = m.groupValues[2].toIntOrNull() ?: continue
