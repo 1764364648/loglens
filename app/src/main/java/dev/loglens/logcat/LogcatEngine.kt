@@ -885,7 +885,11 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
         if (Diag.channel != "NATIVE" && Diag.channel != "BIN") Diag.channel = "LOGCAT"
         Diag.generation = generation
         val acceptAll = globalMode || (serverUidFilter && !nativeMode && pidSet.isEmpty())
-        if (!acceptAll && pid > 0 && !pidSet.contains(pid)) return
+        // pid<=0 的条目一律丢：pid 为 0 说明这条要么是内核侧写的、要么解析没拿到 pid，
+        // 两种情况下都无法确认它属于目标应用。原来是 `pid > 0 && !contains` 才丢，
+        // 于是 pid=0 的条目全部绕过过滤 —— 真机 ver1.6.72 抓未运行的应用时 pids=0、
+        // 窗口却残留 8 行 I/LogLens，就是这个漏洞漏进来的。
+        if (!acceptAll && !pidSet.contains(pid)) return
 
         lastEntryNanos = nanos
         val level = when (prio) {
