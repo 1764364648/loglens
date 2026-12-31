@@ -424,6 +424,26 @@ object McpTools {
         o.put("crash_episodes_note", "含采集启动前就读进缓冲的历史崩溃；session_crashes 只算本次采集之后")
         o.put("distinct_crash_signatures", sigs)
         o.put("memory_window_lines", snap.size)
+        // 会话为什么结束、现在是不是在省电档扔行 —— 这两个问题以前只能靠猜。
+        // 真机实测有过 engine_running=true、total_lines_read 涨、窗口却一行不涨的情况，
+        // 那就是「熄屏/后台只落盘」这一档在扔行；调用方看到 memory_window_lines 不动时，
+        // 必须先能分辨「引擎没读」和「读了但按省电策略没进窗口」。
+        runCatching {
+            val n = CaptureController.notice.value
+            o.put("session_notice", n?.ifBlank { "（空）" } ?: "（没有会话结束提示）")
+        }
+        runCatching {
+            val q = dev.loglens.data.UiPresence.quiet(ctx())
+            o.put("quiet_now", q)
+            if (q) {
+                o.put(
+                    "quiet_note",
+                    "现在处于熄屏/后台省电档：新行只落盘、不进内存窗口，" +
+                        "所以 memory_window_lines 不涨是设计行为，不是采集坏了。" +
+                        "想在后台也能查，去设置里关掉「熄屏/后台只落盘」。"
+                )
+            }
+        }
         if (snap.isNotEmpty()) {
             o.put("window_oldest_time", snap.last().time)
             o.put("window_newest_time", snap.first().time)

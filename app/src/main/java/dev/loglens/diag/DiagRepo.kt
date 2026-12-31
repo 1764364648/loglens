@@ -535,7 +535,9 @@ object DiagRepo {
     fun binderStats(onlyPid: Int? = null): Pair<List<Binder>, String> {
         // -t 15000 + 30s 超时在真机上实测不成立：真机（ATD 镜像）上这条命令硬是耗满 30 秒，
         // 工具看起来像卡死。这个工具只按 tag 聚前 12 名，2000 行完全够，超时收到 12 秒。
-        val r = ShellRunner.exec("logcat -b main,system -d -v threadtime -t 2000 2>&1", 12_000)
+        // -t 2000 在真机上仍然吃满 12 秒：logcat 是 app_process 冷启动，扫这么大一段就是要这么久。
+        // 这个工具只按 tag 聚前 12 名，400 行足够，超时再收到 6 秒。
+        val r = ShellRunner.exec("logcat -b main,system -d -v threadtime -t 400 2>&1", 6_000)
         val lines = r.stdout.lineSequence().mapNotNull { line ->
             val t = line.trim()
             val m = MAIN_LINE.find(t) ?: return@mapNotNull null
@@ -561,7 +563,14 @@ object DiagRepo {
         val top = counts.entries.sortedByDescending { it.value }.take(12).map {
             Binder(it.key, it.value, samples[it.key] ?: "")
         }
-        val d = ShellRunner.exec("dumpsys binder_calls_stats 2>&1 | head -n 60", 8_000)
+        // 服务不存在时别真去 dumpsys：那要拉一次 app_process 冷启动，白等 8 秒，
+        // 结果还是「Can't find service」。先花几十毫秒问 service list。
+        val d = ShellRunner.exec(
+            "if service list 2>/dev/null | grep -q binder_calls_stats; " +
+                "then dumpsys binder_calls_stats 2>&1 | head -n 60; " +
+                "else echo \"Can't find service: binder_calls_stats（这台设备没有这个诊断服务，不是权限问题）\"; fi",
+            6_000
+        )
         return top to (d.stdout + d.stderr).trim()
     }
 

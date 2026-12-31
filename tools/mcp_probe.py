@@ -51,7 +51,11 @@ CASES = [
     # 采集必须先开：读类工具依赖内存窗口里有日志，反过来先查后开只会拿到空窗口，
     # 那是脚本自己的顺序错误，不该算成工具的 bug。
     ("start_capture", {"package": "dev.loglens", "global_mode": True, "save_to_file": False}),
-    ("search_logs", {"limit": 5, "query": "tag:AndroidRuntime"}),
+    ("search_logs", {"limit": 5, "query": "ci fake"}),
+    # 注入的正文查不到时，必须能看一眼窗口里到底躺着什么：
+    # 空 query 就是「把最新 5 行原样列出来」。没有这一步，只能猜是 tag 匹配坏了
+    # 还是行根本没进窗口 —— 真机上这两种表现一模一样。
+    ("search_logs", {"limit": 5, "query": ""}),
     ("get_context", {"id": "__from_search__", "before": 1, "after": 1}),
     ("list_crashes", {"limit": 5}),
     ("get_crash", {"index": 0}),
