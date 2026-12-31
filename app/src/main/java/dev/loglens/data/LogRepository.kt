@@ -28,14 +28,26 @@ class LogRepository(private val defaultCapacity: Int = 5000) {
     private val crashKeep = ArrayDeque<LogEntry>()
 
     /**
-     * [crashKeep] 里已有行的 id 集合，用来挡住重复入队。
+     * [crashKeep] 里已有行的**内容指纹**集合，用来挡住重复入队。
      *
-     * 实测到的坑：pause 再 resume、或者 stop 再 start 之后，logcat 会把同一段崩溃
-     * 重新回放一遍，每条崩溃行的行 id 还是原来那个，于是同一段被再塞一次。
-     * crash_rows_kept 一路 201 → 402 → 603，crash_episodes 20 → 30 跟着虚涨，
-     * 而 list_crashes 按签名去重只报 10 组——两个数字当场打架。
+     * 坑一：pause 再 resume、或者 stop 再 start 之后，logcat 会把同一段崩溃
+     * 重新回放一遍。1.6.50 用「行 id」判重，实测证明这条判断是错的——
+     * 回放出来的行是**重新解析出来的新条目，id 是新的**，于是同一段照样被再塞一次：
+     * 暂停再继续一次，crash_rows_kept 201 → 402、crash_episodes 10 → 20，正好翻倍。
+     * 判重键必须是行内容本身（时间 + 进程 + 线程 + tag + 消息），与 id 无关。
      */
-    private val crashKeepIds = HashSet<Long>()
+    private val crashKeepFp = HashSet<Long>()
+
+    /** 内容指纹：同一行无论被回放几次都算出同一个值 */
+    private fun fpOf(e: LogEntry): Long {
+        var h = 1125899906842597L
+        h = 31 * h + e.time.hashCode()
+        h = 31 * h + e.pid
+        h = 31 * h + e.tid
+        h = 31 * h + e.tag.hashCode()
+        h = 31 * h + e.message.hashCode()
+        return h
+    }
     private var inCrash = false
 
     /**
@@ -149,11 +161,11 @@ class LogRepository(private val defaultCapacity: Int = 5000) {
             if (crash) {
                 tailLeft = TAIL_ROWS
                 inCrash = true
-                if (crashKeepIds.add(entry.id)) crashKeep.addLast(entry)
+                if (crashKeepFp.add(fpOf(entry))) crashKeep.addLast(entry)
                 keepContextBeforeLocked(entry)
             } else {
                 if (inCrash && entry.isContinuation) {
-                    if (crashKeepIds.add(entry.id)) crashKeep.addLast(entry)
+                    if (crashKeepFp.add(fpOf(entry))) crashKeep.addLast(entry)
                 } else {
                     inCrash = false
                 }
@@ -170,7 +182,7 @@ class LogRepository(private val defaultCapacity: Int = 5000) {
             }
             while (crashKeep.size > CRASH_KEEP_MAX) {
                 val gone = crashKeep.removeFirst()
-                crashKeepIds.remove(gone.id)
+                crashKeepFp.remove(fpOf(gone))
             }
             while (contextKeep.size > CONTEXT_KEEP_MAX) contextKeep.removeFirst()
             if (uiVisible) {
@@ -286,7 +298,7 @@ class LogRepository(private val defaultCapacity: Int = 5000) {
             buffer.clear()
             pending.clear()
             crashKeep.clear()
-            crashKeepIds.clear()
+            crashKeepFp.clear()
             contextKeep.clear()
             sysKeep.clear()
             preRing.clear()

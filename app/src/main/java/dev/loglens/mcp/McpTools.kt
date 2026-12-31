@@ -477,9 +477,7 @@ object McpTools {
         val rawLimit = a.optInt("limit", 20)
         val limit = rawLimit.coerceIn(1, 50)
         // limit=0 原来静默给 1 组：调用方传 0 想「不列详情」，拿到 1 组还以为筛过。
-        val limitNote = if (rawLimit != limit) {
-            "注意：limit=$rawLimit 超出 1..50，已按 $limit 处理。\n"
-        } else ""
+        val limitNote = limitNoteOf(rawLimit, 1, 50, limit)
         val sinceRaw = a.optString("since", "").trim()
         val sinceMs = if (sinceRaw.isEmpty()) null else parseAge(sinceRaw)
         if (sinceRaw.isNotEmpty() && sinceMs == null) {
@@ -553,16 +551,34 @@ object McpTools {
     // ── get_crash ────────────────────────────────────────────
 
     private fun getCrash(a: JSONObject): String {
-        val episodes = episodesNewestFirst()
-        if (episodes.isEmpty()) return "崩溃保留区里没有崩溃段，先看 loglens_status 确认是否在采集。"
-
-        // 传了 signature:"" / time:"" 却被当成「没传」、悄悄退回 index=0：
-        // 实测 signature:"" 直接吐出第 0 组崩溃，调用方以为自己筛过签名了。
-        // 空串是「参数给了但没值」，必须报错，不能降级。
+        // 参数校验排在校验「有没有崩溃」之前。
+        // 实测：崩溃保留区为空时，index=-1 / index=99 / 不传任何选择器
+        // 全都只回「崩溃保留区里没有崩溃段」——非法参数一次都没被指出来。
+        // 这和 start_capture 里修过的是同一类错误：数据状态把参数错误盖住了。
         for (k in listOf("signature", "time", "index")) {
             if (a.has(k) && a.optString(k).isNullOrBlank()) {
                 throw IllegalArgumentException("$k 传了空值。要么给个真的值，要么整个字段别传（不传就按 index=0 取最近一组）。")
             }
+        }
+        if (a.has("index")) {
+            val probe = a.optInt("index", 0)
+            if (probe < 0) {
+                throw IllegalArgumentException(
+                    "index 不能是负数：收到 $probe。序号从 0 开始，0 是最近一组，"
+                        + "按时间取更稳：get_crash({time:\"…\"})。"
+                )
+            }
+        }
+        val episodes = episodesNewestFirst()
+        if (episodes.isEmpty()) {
+            val sel = when {
+                a.has("signature") -> "signature=`${a.optString("signature").trim()}`"
+                a.has("time") -> "time=`${a.optString("time").trim()}`"
+                a.has("index") -> "index=${a.optInt("index", 0)}"
+                else -> "没给选择器"
+            }
+            return "崩溃保留区里没有崩溃段（本次查询：$sel），先看 loglens_status 确认是否在采集。\n" +
+                "保留区为空时 index / signature / time 都取不到东西——这不是你参数写错。"
         }
         val sigArg = a.optString("signature", "").trim().takeIf { it.isNotEmpty() }
         val timeArg = a.optString("time", "").trim().takeIf { it.isNotEmpty() }
@@ -673,8 +689,10 @@ object McpTools {
             notes.append("注意：offset=").append(rawOffset).append(" 是负数，已按 0 处理。\n")
         }
         if (wantLimit > MAX_LINES_PER_CALL) {
+            // 不写「已按上限截断」：实测 limit=999 时命中只有 176 行，压根没截断，
+            // 而输出照样说「已按上限截断」，调用方会以为后面还有 800 行没给。
             notes.append("注意：你要的 limit=").append(wantLimit).append("，单次最多给 ")
-                .append(MAX_LINES_PER_CALL).append(" 行，已按上限截断。\n")
+                .append(MAX_LINES_PER_CALL).append(" 行，超出部分不会返回。\n")
         }
         // 通道被系统限制时，「0 命中」有两个完全不同的含义，必须点明是哪一个。
         AppGraph.logChannelBlockHint?.let {
@@ -815,6 +833,11 @@ object McpTools {
         if (id <= 0L) {
             // 0 和负数能解析成数字，只是不合法。原来和「解析不出来」用同一句，
             // 收到 `-7` 会被说成「解析不出行号」，读起来像格式问题，实际是值域问题。
+            // 完全没传时 rawId 是空串，原来会打成「收到 ``（解析成 0）」——两个空引号。
+            if (rawId.isEmpty()) {
+                return "没传 id。用 search_logs / list_crashes / get_crash 输出里行首的 Lnn，" +
+                    "例如 get_context({id:1418901})；带 L 一起复制也行。"
+            }
             return "id 必须是正整数：收到 `$rawId`（解析成 $id）。" +
                 "行 id 从 1 开始，L1 是最早那一行。可用 search_logs / get_crash 输出里行首的 " +
                 "Lnn（原样带 L 复制也行），或纯数字。"
@@ -830,11 +853,14 @@ object McpTools {
         val before = rawBefore.coerceIn(0, 200)
         val after = rawAfter.coerceIn(0, 200)
         // 超 200 原来静默夹：传 before=500 只拿到 200 行，调用方会以为「这行前面本来就只有 200 行」。
+        val redactOn = a.optBoolean("redact", true)
         val rangeNote = buildString {
             if (rawBefore != before) append("注意：before=$rawBefore 超出 0..200，已按 $before 处理。\n")
             if (rawAfter != after) append("注意：after=$rawAfter 超出 0..200，已按 $after 处理。\n")
+            // redact=false 必须明说：原始路径 / 长标识会原样带出，调用方要知道自己拿到的是未脱敏文本。
+            // search_logs 早就有这句，get_context 一直没有——同一个参数在两个工具里行为提示不一致。
+            if (!redactOn) append("注意：redact=false，本次输出没有脱敏（原始路径 / 长标识会原样带出）。\n")
         }
-        val redactOn = a.optBoolean("redact", true)
 
         val all = AppGraph.logs.snapshot().asReversed()
         val idx = all.indexOfFirst { it.id == id }
@@ -915,7 +941,7 @@ object McpTools {
             // 空窗口时 oldest/newest 都是 0，原来会输出「比窗口最新的一行（L0）还新」——
             // 窗口里根本没有 L0，这句话是凭空造出来的方向判断。
             if (all.isEmpty()) {
-                return "内存窗口和崩溃保留区都是空的：还没开始采集，或者刚清空过缓冲，" +
+                return rangeNote + "内存窗口和崩溃保留区都是空的：还没开始采集，或者刚清空过缓冲，" +
                     "所以没有 id=$id 这一行。先调 loglens_status 看 capturing。"
             }
             val where = when {
@@ -1006,9 +1032,7 @@ object McpTools {
         val limit = rawLimit.coerceIn(1, 200)
         // 原来夹到 200 不说，尾巴还固定写「缩小 query 或调大 limit」——
         // 实测传 limit=9999，读到的建议是「调大 limit」，而它已经是上限了。
-        val limitNote = if (rawLimit != limit) {
-            "注意：limit=$rawLimit 超出 1..200 单次上限，已按 $limit 处理。\n"
-        } else ""
+        val limitNote = limitNoteOf(rawLimit, 1, 200, limit)
         val withSystem = a.optBoolean("include_system", false)
 
         val all = runBlocking { AppRepository.loadInstalled(ctx) }
@@ -1043,6 +1067,9 @@ object McpTools {
                 .append("  ·  ").append(app.label)
                 .append("  ·  uid ").append(app.uid)
             if (app.isSystem) sb.append("  ·  系统")
+            // 本应用从 1.6.52 起也在这个列表里（原来被剔掉了，导致查自己的包名永远 0 命中）。
+            // 标出来，免得用户看到自己的 App 混在里头以为是别人的同名应用。
+            if (app.packageName == ctx.packageName) sb.append("  ·  本应用")
             sb.append('\n')
         }
         if (hits.size > keep.size) {
@@ -1238,6 +1265,11 @@ object McpTools {
         val (pkg, pkgNote) = requirePkgWithNote(a)
         val rawExitLimit = a.optInt("exit_limit", 15)
         val exitLimit = rawExitLimit.coerceIn(1, 60)
+        // 原来夹了不说：传 exit_limit=0 想「不要退出记录」，被静默改成 1。
+        val exitLimitNote = if (rawExitLimit != exitLimit) {
+            if (rawExitLimit < 1) "注意：exit_limit=$rawExitLimit 小于下限，已按 1 处理（范围 1..60）。\n"
+            else "注意：exit_limit=$rawExitLimit 超出 1..60，已按 $exitLimit 处理。\n"
+        } else ""
 
         val info = runCatching { DiagRepo.pkgInfo(ctx, pkg) }.getOrElse {
             return@withDiag "找不到包 `$pkg`：这台机器上没有这个应用（不是权限问题）。\n" +
@@ -1247,6 +1279,7 @@ object McpTools {
         val (exits, exitNote) = DiagRepo.exitInfo(pkg)
 
         val sb = StringBuilder(1024)
+        sb.append(exitLimitNote)
         sb.append(pkgNote)
         sb.append("应用：").append(pkg).append("（").append(info.label).append("）\n")
         sb.append("版本：").append(info.versionName).append("（").append(info.versionCode).append("）")
@@ -1329,24 +1362,33 @@ object McpTools {
         val (pkg, pkgNote) = requirePkgWithNote(a)
         val rawLimit = a.optInt("limit", 60)
         val limit = rawLimit.coerceIn(1, 300)
-        val limitNote = if (rawLimit != limit) {
-            "注意：limit=$rawLimit 超出 1..300，已按 $limit 处理。\n"
-        } else ""
+        val limitNote = limitNoteOf(rawLimit, 1, 300, limit)
         val marks = DiagRepo.timeline(pkg, limit = 4000)
         if (marks.isEmpty()) {
+            // 包名根本不存在时，下面那三条「可能原因」全是假原因。
+            // app_profile / resource_report 都会先报「找不到包」，timeline 原来不报：
+            // 实测 timeline({package:"com.nonexistent.app"}) 回的是
+            // 「① 事件发生在采集开始之前；② events 缓冲被冲掉；③ 这个包确实没启停」——
+            // 三条都不成立，真实原因是这台机器上没有这个包。
+            val pkgExists = runCatching { DiagRepo.pkgInfo(ctx(), pkg) }.isSuccess
+            if (!pkgExists) {
+                return@withDiag limitNote + "找不到包 `$pkg`：这台机器上没有这个应用，" +
+                    "所以 events 里不可能有它的记录（不是采集问题、也不是时间范围问题）。\n" +
+                    "用 list_apps({query:\"关键词\"}) 查准确包名。"
+            }
             // 先看这次采集到底开没开 events：实测 buffers 是 main,system,crash 时
             // 这里还列了三条「可能原因」让调用方猜，最该说的一条（根本没开 events）反而混在里面。
             val bufs = CaptureController.currentArgs()?.buffers
             val hasEvents = bufs == null || bufs.any { it.id == "events" }
             if (!hasEvents) {
                 val cur = bufs.joinToString(",") { it.id }
-                return@withDiag "events 日志里没有 $pkg 的记录，因为**这次采集没有开 events 缓冲**" +
+                return@withDiag limitNote + "events 日志里没有 $pkg 的记录，因为**这次采集没有开 events 缓冲**" +
                     "（当前 buffers = $cur）。\n" +
                     "timeline 看的就是 events 流，不开就一定是空——不是「这个应用没有启停记录」。\n" +
                     "要查生命周期先 control_capture({action:\"stop\"})，" +
                     "再 start_capture 时把 events 加进 buffers（例如 buffers:[\"main\",\"system\",\"crash\",\"events\"]）。"
             }
-            return@withDiag "events 日志里没有 $pkg 的记录（本次 buffers 含 events）。\n" +
+            return@withDiag limitNote + "events 日志里没有 $pkg 的记录（本次 buffers 含 events）。\n" +
                 "可能原因：① 事件发生在本次采集开始之前；② 这台机器的 events 缓冲已经被别的进程冲掉了；" +
                 "③ 这个包这段时间确实没有启停。\n" +
                 "先用 search_logs 查 `tag:am_proc_start & package:$pkg` 交叉核对。"
@@ -1394,9 +1436,7 @@ object McpTools {
     private fun binderStats(a: JSONObject): String = withDiag {
         val rawLimit = a.optInt("limit", 20)
         val limit = rawLimit.coerceIn(1, 50)
-        val limitNote = if (rawLimit != limit) {
-            "注意：limit=$rawLimit 超出 1..50，已按 $limit 处理。\n"
-        } else ""
+        val limitNote = limitNoteOf(rawLimit, 1, 50, limit)
         val (list, note) = DiagRepo.binderStats()
         if (list.isEmpty()) {
             // limitNote 也要带：实测这条 return 把「limit=-3 已按 1 处理」整句丢掉了，
@@ -1531,6 +1571,18 @@ object McpTools {
             ls.removeAt(ls.size - 1)
         }
         return ls.joinToString("\n")
+    }
+
+    /**
+     * 「limit 被夹了」的统一说明。
+     *
+     * 原来每个工具各写一句「超出 1..N，已按 X 处理」，对 limit=0 / 负数也是这句——
+     * 0 是低于下限，方向说反了。实测 list_apps({limit:0}) 读到「超出 1..200 单次上限」。
+     */
+    private fun limitNoteOf(raw: Int, lo: Int, hi: Int, coerced: Int, unit: String = ""): String = when {
+        raw == coerced -> ""
+        raw < lo -> "注意：limit=$raw 小于下限，已按 $coerced 处理（范围 $lo..$hi$unit）。\n"
+        else -> "注意：limit=$raw 超出 $lo..$hi，已按 $coerced 处理。\n"
     }
 
     /**

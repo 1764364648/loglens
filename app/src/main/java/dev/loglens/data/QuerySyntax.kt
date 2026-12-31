@@ -202,8 +202,21 @@ object QuerySyntax {
             }
         }
 
+        /** 上一个 token 的原文，用来把「表达式不完整」说成具体停在哪 */
+        private fun prevText(): String = tokens.getOrNull(pos - 1)?.let { describe(it) } ?: "开头"
+
+        private fun describe(t: Tok): String = when (t) {
+            is Tok.Word -> "`${t.text}`"
+            is Tok.Not -> "`-`"
+            is Tok.LParen -> "`(`"
+            is Tok.RParen -> "`)`"
+            is Tok.And -> "`&`"
+            is Tok.Or -> "`|`"
+        }
+
         private fun parseUnary(): Node {
-            val t = tokens.getOrNull(pos) ?: throw ParseException("表达式不完整")
+            val t = tokens.getOrNull(pos)
+                ?: throw ParseException("表达式不完整：结尾停在「${prevText()}」，这里还缺一个条件（例如在 & 后面补上 tag:xxx 或 level:e）")
             return when (t) {
                 is Tok.Not -> {
                     pos++
@@ -213,7 +226,10 @@ object QuerySyntax {
                 is Tok.LParen -> {
                     pos++
                     val inner = parseOr()
-                    if (tokens.getOrNull(pos) !is Tok.RParen) throw ParseException("括号未闭合")
+                    if (tokens.getOrNull(pos) !is Tok.RParen) {
+                        val at = tokens.getOrNull(pos)?.let { describe(it) } ?: "末尾"
+                        throw ParseException("括号未闭合：左括号后面已经读到 $at，但再往下找不到配对的 )")
+                    }
                     pos++
                     inner
                 }
@@ -221,7 +237,7 @@ object QuerySyntax {
                     pos++
                     atom(t.text)
                 }
-                else -> throw ParseException("意外的符号")
+                else -> throw ParseException("意外的符号：${describe(t)} 不能出现在这里")
             }
         }
 
@@ -239,7 +255,7 @@ object QuerySyntax {
             }
             var key = word.substring(0, idx).lowercase()
             val value = word.substring(idx + 1)
-            if (value.isEmpty()) throw ParseException("缺少值")
+            if (value.isEmpty()) throw ParseException("「$key:」后面缺少值，例如 ${key}:xxx")
 
             var mode = Mode.CONTAINS
             if (key.endsWith("~")) {
@@ -282,15 +298,18 @@ object QuerySyntax {
                     }
                 }
                 "pid" -> {
-                    val set = splitInts(value) ?: throw ParseException("pid 需要数字")
+                    val set = splitInts(value)
+                        ?: throw ParseException("pid 需要数字：收到 `$value`（多个用逗号，例如 pid:123,456）")
                     return Node { e, _ -> e.pid in set }
                 }
                 "tid" -> {
-                    val set = splitInts(value) ?: throw ParseException("tid 需要数字")
+                    val set = splitInts(value)
+                        ?: throw ParseException("tid 需要数字：收到 `$value`（多个用逗号，例如 tid:123,456）")
                     return Node { e, _ -> e.tid in set }
                 }
                 "level", "lvl" -> {
-                    val p = levelPriority(value) ?: throw ParseException("未知级别")
+                    val p = levelPriority(value)
+                        ?: throw ParseException("未知级别：收到 `$value`。可用 v/d/i/w/e，或 verbose/debug/info/warn/error")
                     // RAW 的 priority 是 -1，用 >= 会恒真；raw 必须按等值匹配
                     if (value.equals("raw", true)) {
                         return Node { e, _ -> e.level == LogLevel.RAW }
@@ -352,7 +371,8 @@ object QuerySyntax {
                     }
                 }
                 "age" -> {
-                    val ms = parseAge(value) ?: throw ParseException("age 需要形如 30s/5m/2h/1d")
+                    val ms = parseAge(value)
+                        ?: throw ParseException("age 需要形如 30s/5m/2h/1d：收到 `$value`")
                     sawAge = true
                     return Node { e, env ->
                         val t = LogTime.millisOf(e.time) ?: return@Node false

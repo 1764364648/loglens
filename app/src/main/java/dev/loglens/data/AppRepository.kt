@@ -100,7 +100,6 @@ object AppRepository {
         }
 
         val pm = context.packageManager
-        val self = context.packageName
         var err: String? = null
         val infos = try {
             pm.getInstalledApplications(0)
@@ -110,7 +109,7 @@ object AppRepository {
         }
         lastError = err
 
-        val items = buildItems(pm, infos, self)
+        val items = buildItems(pm, infos)
         // 空结果不进缓存：缓存住 6 小时的「0 个应用」，会让之后每一次调用都拿不到东西，
         // 而授权/重装之后第一次调用本来应该能把列表补回来
         if (items.isNotEmpty()) snapshot = Snapshot(SystemClock.elapsedRealtime(), items)
@@ -119,10 +118,16 @@ object AppRepository {
 
     private suspend fun buildItems(
         pm: PackageManager,
-        infos: List<ApplicationInfo>,
-        self: String
+        infos: List<ApplicationInfo>
     ): List<AppItem> = coroutineScope {
-        val live = infos.filter { it.packageName != self }
+        // 不再把「本应用」剔掉。
+        // 实测：list_apps 扫描 538 个应用后，query="loglens" / "日志" / "透镜" 全部 0 命中，
+        // 而 app_profile 能正常读出 dev.loglens —— 因为这里把 self 过滤了。
+        // 后果不只是「少一个条目」：MCP 的报错一直在教用户「用 list_apps 查准包名」，
+        // 而用户最常要抓的恰恰是自己这个包，查不到就会以为包名写错，然后得到
+        // 「换个关键词，或者 include_system=true」这种永远不可能成功的建议。
+        // 抓自己（自测、看自己的启动日志）是正常用法，保留它在列表里。
+        val live = infos
         val workers = PARALLEL_WORKERS.coerceAtMost(live.size.coerceAtLeast(1))
         val chunkSize = (live.size + workers - 1) / workers
         live.chunked(chunkSize.coerceAtLeast(1))
