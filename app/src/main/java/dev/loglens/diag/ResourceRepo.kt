@@ -40,7 +40,15 @@ object ResourceRepo {
 
     private val DENIED = listOf(
         "Permission Denial", "can't dump", "not allowed to",
-        "requires android.permission", "SecurityException"
+        "requires android.permission", "SecurityException",
+        // SELinux 直接把 service_manager 的 find 掐掉时，dumpsys 打的是这两句，
+        // 既不是 SecurityException 也不是 Permission Denial。实测（Android 13 ATD，
+        // 自授权身份，pm grant DUMP 之后依然如此）：
+        //   avc:  denied  { find } for name=meminfo ... tclass=service_manager
+        //   Can't find service: meminfo
+        // 漏掉它们，`blocked()` 就返回 false，于是把「拿不到」渲染成
+        // 「唤醒锁 命中 0 条 · 当前没有目标的唤醒锁」——纯属编出来的结论。
+        "Can't find service", "avc:  denied", "avc: denied", "denied {"
     )
 
     private const val BLOCKED_NOTE = "拿不到——当前通道没有 dumpsys 权限（自授权只能读日志），要这些数据需要 Shizuku 的 shell 身份或 root"
