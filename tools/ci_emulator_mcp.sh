@@ -288,6 +288,24 @@ adbt 30 shell run-as "$PKG" mkdir -p shared_prefs || die "run-as mkdir 失败"
 adbt 30 shell run-as "$PKG" cp /data/local/tmp/loglens_mcp.xml shared_prefs/loglens_mcp.xml || die "run-as cp 失败"
 adbt 30 shell run-as "$PKG" cat shared_prefs/loglens_mcp.xml | head -8
 
+# 关掉「熄屏/退后台只落盘不喂列表」这一档。
+#
+# 这一档本身是对的（用户要的省电行为，真机上屏幕亮着、App 在前台时 quiet=false）。
+# 但 ATD 是无头镜像：没有可交互的 display，UiPresence 的 visible()/isInteractive 判定
+# 直接把每一行都当成「不可见」，于是 total_lines_read 一路涨、memory_window_lines 一直是 0，
+# search_logs / get_context / list_crashes 全查不到东西 —— 真机实测就是这么表现的
+# （total_lines_read=50，memory_window_lines=0，engine 明明在跑）。
+# 这个 job 要验的是 13 个工具本身，不是省电档，所以在设备上把这一档关掉。
+cat > /tmp/loglens_logger.xml <<XML
+<?xml version='1.0' encoding='utf-8' standalone='yes' ?>
+<map>
+    <boolean name="power_quiet" value="false" />
+</map>
+XML
+timeout 60 "$ADB" push /tmp/loglens_logger.xml /data/local/tmp/loglens_logger.xml >/dev/null || die "push logger prefs 失败"
+adbt 30 shell run-as "$PKG" cp /data/local/tmp/loglens_logger.xml shared_prefs/shizuku_logger.xml || die "run-as cp logger prefs 失败"
+adbt 30 shell run-as "$PKG" cat shared_prefs/shizuku_logger.xml | head -5
+
 # ---------- 5. 往 logcat 里放一条「像真的」的崩溃 ----------
 head_ "注入一条可控崩溃（供 list_crashes / get_crash 验）"
 STACK1="	at com.example.cifake.MainActivity.onCreate(MainActivity.kt:17)"
