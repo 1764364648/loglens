@@ -1084,10 +1084,16 @@ object McpTools {
             return "窗口和崩溃保留区里都没有 id=$id 这一行：$where。\n" +
                 "当前窗口 ${all.size} 行只覆盖 " +
                 (span?.let { String.format(java.util.Locale.US, "%.1f 秒", it) } ?: "极短一段") +
-                "（$oldestTime → $newestTime），整机模式下滚得很快，出了这个区间就查不到了。\n" +
+                "（$oldestTime → $newestTime），出了这个区间就查不到了。\n" +
                 "要前因就趁早查；崩溃本体在崩溃保留区里单独留了一份，不会被挤掉。\n" +
-                "想覆盖更长的时间，只能缩小目标（start_capture 显式传 global_mode:false，或干脆不传），" +
-                "整机模式的行密度就是这么高。"
+                // 原来这里不管什么模式都写「整机模式下滚得很快」，单应用模式下也在这么说，
+                // 用户按它去「改成单应用」等于照着错建议操作。
+                if (CaptureController.currentArgs()?.globalMode == true) {
+                    "整机模式行密度高，想覆盖更长时间只能缩小目标（start_capture 显式传 global_mode:false，或干脆不传）。"
+                } else {
+                    "当前是单应用模式，窗口只收目标 uid 的行；滚得快是因为这个应用本身刷得勤，" +
+                        "要更长的上下文就把采集目标再缩小（只抓一个包，别加 global_mode），或趁早取走。"
+                }
         }
         val from = (idx - before).coerceAtLeast(0)
         val to = (idx + after).coerceAtMost(all.lastIndex)
@@ -1261,7 +1267,10 @@ object McpTools {
             }
             parsed.buffers
         } else {
-            LogBuffer.parse(prefs.buffers)
+            // 默认一定带上 events：timeline 看的就是 events 流，默认不带的话
+            // 这个工具在用户不手写 buffers 时永远返回空，等于默认失效。
+            // events 侧已有包名边界 + am_/wm_/audit 白名单，不会把窗口灌满。
+            LogBuffer.parse(prefs.buffers) + LogBuffer.EVENTS
         }
         // 显式在 buffers 里点了 events，就必须真的起 events 流；原来只看 prefs.includeEvents，
         // App 里那个开关关着的时候，传 buffers 含 events 会静默不起流，timeline 永远是空。
@@ -1394,13 +1403,19 @@ object McpTools {
 
         return when (action) {
             "pause" -> {
-                if (state !is CaptureController.State.Capturing) return "现在没在采集，不用暂停。"
+                // preparing（引擎已拉起、还没锁定目标进程）也算在采：start_capture 刚回过
+                // 「已开始采集」，这时说「现在没在采集」会让调用方以为自己没开成功。
+                val starting = isStarting(state)
+                if (state !is CaptureController.State.Capturing && !starting) return "现在没在采集，不用暂停。"
                 if (CaptureController.isPaused()) return "已经是暂停状态，窗口保持不动，没有重复操作。"
                 CaptureController.pause()
-                "已暂停：不再喂新行，内存窗口里已有的行原样留着。用 control_capture({action:\"resume\"}) 接着抓。"
+                (if (starting) "已置为暂停（会话还在启动，锁定目标后不会往里灌行）：" else "已暂停：") +
+                    "不再喂新行，内存窗口里已有的行原样留着。用 control_capture({action:\"resume\"}) 接着抓。"
             }
             "resume" -> {
-                if (state !is CaptureController.State.Capturing) return "现在没在采集，先 start_capture 或到 App 里开。"
+                if (state !is CaptureController.State.Capturing && !isStarting(state)) {
+                    return "现在没在采集，先 start_capture 或到 App 里开。"
+                }
                 if (!CaptureController.isPaused()) return "本来就没暂停，继续抓着呢。"
                 CaptureController.resume()
                 "已继续，接着往同一个窗口里追加。"
@@ -1417,6 +1432,10 @@ object McpTools {
         }
     }
 
+    /** 会话正在启动（引擎已拉起、目标进程还没锁定）——算「在采」，不是「没采」 */
+    private fun isStarting(state: CaptureController.State): Boolean =
+        state is CaptureController.State.Preparing
+
     private fun recheckChannel(): String {
         ShellRunner.resetProbes()
         val backend = ShellRunner.backendLabel()
@@ -1428,13 +1447,20 @@ object McpTools {
         }
         val readLogs = if (ShellRunner.readLogsGranted()) "已授予" else "未授予"
         val dump = if (ShellRunner.dumpGranted()) "已授予" else "未授予"
-        val health = runCatching { ShellRunner.healthCheck() }.getOrDefault(ShellRunner.Health.UNKNOWN)
+        // 这里必须用 deepCheck 而不是 healthCheck：healthCheck 只看 appops/权限位，
+        // 实读被 logd 挡掉时它照样回「正常」。真机现场就是「READ_LOGS 已授予 · 健康度正常」
+        // 和「日志通道被系统限制」同时出现，谁也没法据此判断该去修哪一头。
+        val health = runCatching { ShellRunner.deepCheck() }.getOrDefault(ShellRunner.Health.UNKNOWN)
+        val realRead = runCatching { ShellRunner.hasSelfReadLogs() }.getOrDefault(false)
+        val why = ShellRunner.selfReadProbeWhy()
         return buildString {
             append("已清缓存重测通道。\n")
             append("当前走：").append(backend).append('\n')
             append("Shizuku：").append(shizuku).append('\n')
             append("root：").append(root).append('\n')
             append("READ_LOGS：").append(readLogs).append("  ·  DUMP：").append(dump).append('\n')
+            append("实际读取：").append(if (realRead) "能读到日志" else "读不到").append('\n')
+            if (why.isNotBlank()) append("实读结论：").append(why).append('\n')
             append("自授权健康度：").append(
                 when (health) {
                     ShellRunner.Health.OK -> "正常"
@@ -1445,6 +1471,16 @@ object McpTools {
             ).append('\n')
             append("\nShizuku 能起进程但 READ_LOGS 没授予的话，采集要靠 shizuku 的 shell 身份转发；")
             append("两者都没有就只能启动失败——先看 loglens_status 的 phase，再决定让用户去授权哪一条。")
+            // 权限位和实读结论打架的时候，必须先说清「这不是你关了 AP 日志」，
+            // 再给下一步。原来两句话并列摆着，只会把人推去拨工程菜单。
+            if (!realRead && readLogs == "已授予") {
+                append("\n权限位是「已授予」，但这次实读被挡了：两者同时成立说明**权限名义在位、logd 没放行**，")
+                append("跟 ROM 的 AP 日志开关无关，别去改工程菜单。按顺序试：")
+                append("① 把本 App 从后台划掉重开一次（会话级授权会重新要一次确认）；")
+                append("② 重启手机后直接开本 App，再跑这里一次；")
+                append("③ 仍读不到就只能用 Shizuku 的 shell 身份（或 adb pm grant）把 READ_LOGS 落进本包。")
+                append('\n')
+            }
             if (ShellRunner.logAccessIsPerSession()) {
                 append("\n注意：这台机器是 Android 13+，READ_LOGS 每次会话都要系统确认一次，不是永久授权。")
             }

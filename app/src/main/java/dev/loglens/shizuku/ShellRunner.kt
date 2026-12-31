@@ -252,8 +252,20 @@ object ShellRunner {
      * 但 logcat 照样被 logd 拒绝，采集会静默收不到任何行。所以这里再拿 `logcat -d` 探一次：
      * 退出码 0 且 stderr 里没有 denied/permission 才算通过。
      */
+    /**
+     * 上一次 READ_LOGS 实读探针的结论（给界面/自检直接用，别让调用方自己猜）。
+     * 空串表示还没探过。
+     */
+    @Volatile
+    private var selfProbeWhy: String = ""
+
+    fun selfReadProbeWhy(): String = selfProbeWhy
+
     fun hasSelfReadLogs(): Boolean {
-        if (!permissionGranted()) return false
+        if (!permissionGranted()) {
+            selfProbeWhy = "权限位就不是 granted（appops 也不允许）"
+            return false
+        }
         selfProbe?.let {
             if (it) return true
             // 探针失败 30 秒内不重复跑：一次 logcat 探测要半秒到 6 秒，别在界面上反复触发
@@ -267,7 +279,18 @@ object ShellRunner {
         val denied = r.stderr.lowercase().let {
             it.contains("denied") || it.contains("not allowed") || it.contains("permission")
         }
-        val ok = r.code == 0 && !denied
+        // 只看「退出码 0 且没有 denied」是不够的：ROM 把日志全丢了的时候
+        // logcat 照样安静退出 0、stderr 一个字都没有，输出是空的。
+        // 真机现场就是这一条让界面同时写着「READ_LOGS 已授予 / 健康度正常」
+        // 和「日志通道被系统限制」，自相矛盾到没法排查。空输出 = 没读到，一律不算通过。
+        val hasLines = r.stdout.any { it.isLetterOrDigit() }
+        val ok = r.code == 0 && !denied && hasLines
+        selfProbeWhy = when {
+            ok -> "实读探针通过（logcat 能读到行）"
+            denied -> "logd 拒绝读取：" + (r.stderr.trim().take(160).ifBlank { "无 stderr" })
+            r.code != 0 -> "logcat 退出码 ${r.code}：" + (r.stderr.trim().take(160).ifBlank { "无 stderr" })
+            else -> "logcat 退出码 0，但一行都没读到（系统没在下发任何日志）"
+        }
         selfProbe = ok
         selfProbeAt = System.currentTimeMillis()
         return ok

@@ -145,10 +145,28 @@ object DeviceLogGuard {
             r.stdout + r.stderr
         }.getOrDefault("")
 
-        return if (text.contains(token)) {
-            SelfTest(true, "日志通道自检通过：shell 写入的探针日志可被 logcat 读回")
+        if (text.contains(token)) {
+            return SelfTest(true, "日志通道自检通过：shell 写入的探针日志可被 logcat 读回")
+        }
+        // 探针没回来，有两种完全不同的原因，处理方式也不同，不能都甩一句「系统在丢弃日志」：
+        // ① logd 一行都不给（ROM 的 AP 日志没开、或整机在丢）——这时连系统日志都看不到；
+        // ② logd 正常在给日志，只有我们这条探针行没进去（应用日志被单独过滤、写探针的
+        //    shell 通道没生效）——这时去翻 ROM 日志开关是白折腾。
+        // 判据很便宜：同一条命令不带 grep，看最后 20 行里有没有任何一行的正文。
+        val raw = runCatching {
+            ShellRunner.exec("logcat -d -b main,system,crash -t 20 2>&1", 15_000)
+        }.getOrNull()
+        val rawOut = (raw?.stdout ?: "") + (raw?.stderr ?: "")
+        val anyLine = rawOut.lineSequence().any { ln ->
+            ln.isNotBlank() && ln.none { it.code == 0 }
+        }
+        return if (!anyLine) {
+            SelfTest(false, "日志通道自检失败：logd 一条日志都没下发（连系统行都读不到）。" +
+                "探针行自然也读不回来——这不是「探针写失败」，是系统侧没在给日志。")
         } else {
-            SelfTest(false, "日志通道自检失败：探针日志无法从 logcat 读回，系统在丢弃/加密日志输出")
+            SelfTest(false, "日志通道自检失败：系统在正常下发日志，但本次探针行没进 logd" +
+                "（应用自身的日志被单独过滤，或写探针的 shell 通道没生效）。" +
+                "这种情况下 ROM 的日志总开关是开着的，不用去拨工程菜单。")
         }
     }
 

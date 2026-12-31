@@ -290,6 +290,12 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
 
         val gen = ++generation
         running.set(true)
+        // 新会话开始先把诊断字段清空：不清的话，换目标后的头几秒 read_diag 里
+        // 还挂着上一个会话的命令行（比如已经改成抓快手了，还显示 --uid=1000），
+        // 看着像「抓错了应用」。真命令由 spawn 里再写。
+        Diag.cmd = ""
+        Diag.channel = "-"
+        Diag.nativeHandle = -1
         Diag.exitWhy = ""
         Diag.enter = 0
         // 引擎看门狗：native 直读是可选优化，绝不能挡住主路。
