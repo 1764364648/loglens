@@ -47,6 +47,20 @@ def inject_crash(adb):
               % (r.returncode, (r.stdout or "")[:80], (r.stderr or "")[:120]))
     except Exception as e:
         print("[probe]   注入异常 %s: %s" % (type(e).__name__, e))
+    # 独立取证：注入完直接问 logd「main 缓冲里到底有没有这几行」。
+    # 有 → 写进去了，App 读不到是读端问题；没有 → log 命令静默失败。
+    # 这条证据和 App 的窗口完全独立，不会再出现「两边说法对不上」。
+    try:
+        v = subprocess.run(
+            [adb, "shell", "logcat -b main -d -v brief -t 400 | grep -c AndroidRuntime"],
+            check=False, timeout=60, capture_output=True, text=True)
+        s2 = subprocess.run(
+            [adb, "shell", "logcat -b main -d -v brief -t 400 | grep AndroidRuntime | tail -3"],
+            check=False, timeout=60, capture_output=True, text=True)
+        print("[probe]   logd main 里 AndroidRuntime 命中条数=%r；样本=%r"
+              % ((v.stdout or "").strip(), (s2.stdout or "")[:300]))
+    except Exception as e:
+        print("[probe]   复核 logd 异常 %s: %s" % (type(e).__name__, e))
 
 # 13 个工具，按 tools/list 的顺序。value 是调用参数；
 # "__from_search__" 表示要把上一步 search_logs 结果里第一条的 id 填进来。
