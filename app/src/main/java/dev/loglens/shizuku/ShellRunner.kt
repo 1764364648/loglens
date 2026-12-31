@@ -759,14 +759,17 @@ object ShellRunner {
      * 上层读不到任何数据，窗口永远停在 App 自己的几行。
      */
     private fun spawnAlive(proc: Process, ms: Int): Boolean {
+        // 用「进程还在不在」判定，别用 InputStream.available()：
+        // available() 在 Process 的 BufferedInputStream 上并不可靠（底层未填充时恒为 0），
+        // 于是能正常读的通道也会被误判成没数据，白等一轮再 destroy。
+        // su 语法不对或没授权时，su 会立刻打印错误并退出，isAlive 很快变 false，
+        // 这样判定既准又快。
         val t0 = System.currentTimeMillis()
         while (System.currentTimeMillis() - t0 < ms) {
-            val avail = runCatching { proc.inputStream.available() }.getOrDefault(0)
-            if (avail > 0) return true
             if (!proc.isAlive) return false
             try { Thread.sleep(50) } catch (t: InterruptedException) { return false }
         }
-        return proc.isAlive
+        return true
     }
 
     /** sh 单引号转义：logcat 的参数里只会出现逗号、等号、冒号、包名，包一层单引号足够 */

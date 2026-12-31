@@ -294,12 +294,18 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
             var waited = 0
             while (waited < 5000) {
                 if (!running.get() || generation != gen) return@Thread
+                // 只盯 native：scanned 只有 liblog 直读会更新。
+                // 之前这里不看通道就判 scanned==0，而子进程通道根本不写 scanned，
+                // 于是子进程刚被拉起来 5 秒后就被当成「没数据」重新 spawn 一次，
+                // spawn() 里 spawnToken.incrementAndGet() 又把刚建立的读取线程打断
+                // ——窗口永远停在 App 自己的 7 行，正是实测现象。
+                if (Diag.channel != "NATIVE") return@Thread
                 if (scanned.get() > 0) return@Thread
                 Thread.sleep(250)
                 waited += 250
             }
             if (!running.get() || generation != gen) return@Thread
-            if (scanned.get() > 0) return@Thread
+            if (Diag.channel != "NATIVE" || scanned.get() > 0) return@Thread
             diag("5 秒没有读到任何日志（${Diag.line()}），弃用 liblog 直读，改用 logcat 子进程")
             nativeDisabled = true
             spawn(gen)
