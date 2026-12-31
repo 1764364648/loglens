@@ -145,19 +145,22 @@ tasks.matching { it.name == "assembleDebug" }.configureEach {
     doLast {
         if (System.getenv("GITHUB_ACTIONS") == "true") {
             val apk = layout.buildDirectory.file("outputs/apk/debug/app-debug.apk").get().asFile
-            val logFile = rootProject.file("build/ci-emulator-mcp.log")
-            logFile.parentFile.mkdirs()
             logger.lifecycle("[ci] 真模拟器跑 MCP：${apk.absolutePath}")
-            // 不走 inheritIO：脚本的 stdout 是管道时会全缓冲，进程被 SIGKILL 或提前退出时
-            // 那点关键输出正好丢在最需要看的时候。落文件再整份打出来，失败现场一个字不少。
+            // 实时读子进程 stdout 逐行转进 Gradle 日志。
+            // 不走 inheritIO（会全缓冲），也不能等 waitFor 之后再整份回放——
+            // 上一轮 job 撞 40 分钟上限被 cancel，waitFor 永远没返回，结果一行现场都没留下。
             val pb = ProcessBuilder("bash", "tools/ci_emulator_mcp.sh", apk.absolutePath)
             pb.directory(rootProject.projectDir)
             pb.redirectErrorStream(true)
-            pb.redirectOutput(ProcessBuilder.Redirect.to(logFile))
-            val code = pb.start().waitFor()
-            val lines = runCatching { logFile.readLines() }.getOrDefault(emptyList())
-            logger.lifecycle("[ci] 脚本退出码 $code，日志 ${lines.size} 行：")
-            lines.forEach { logger.lifecycle("[emu-out] $it") }
+            val proc = pb.start()
+            val pump = Thread {
+                proc.inputStream.bufferedReader().forEachLine { logger.lifecycle("[emu-out] $it") }
+            }
+            pump.isDaemon = true
+            pump.start()
+            val code = proc.waitFor()
+            runCatching { pump.join(3000) }
+            logger.lifecycle("[ci] 脚本退出码 $code")
             if (code != 0) throw GradleException("模拟器上的 MCP 测试失败，退出码 $code")
         }
     }

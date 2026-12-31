@@ -21,8 +21,9 @@ EMU_LOG=/tmp/emu.log
 ADB=""
 EMU_PID=""
 
-log()  { printf '[emu] %s\n' "$*"; }
-head_() { printf '\n[emu] ===== %s =====\n' "$*"; }
+T0=$(date +%s)
+log()  { printf '[emu] +%ds %s\n' $(( $(date +%s) - T0 )) "$*"; }
+head_() { printf '\n[emu] ===== %s ===== (+%ds)\n' "$*" $(( $(date +%s) - T0 )); }
 
 dump_diag() {
   if [ -z "$ADB" ]; then
@@ -90,24 +91,35 @@ head_ "建 AVD"
 
 head_ "启动模拟器"
 "$SDK/emulator/emulator" -avd "$AVD" \
-  -no-window -no-audio -no-boot-anim -no-snapshot -wipe-data \
+  -no-window -no-audio -no-boot-anim -no-snapshot \
   -gpu swiftshader_indirect -accel on -memory 2048 -cores 2 \
   -netdelay none -netspeed full -camera-back none -camera-front none \
+  -skip-adb-auth -no-metrics \
   > "$EMU_LOG" 2>&1 &
 EMU_PID=$!
 log "emulator pid=$EMU_PID"
-sleep 5
-kill -0 "$EMU_PID" 2>/dev/null || die "emulator 进程 5 秒内就退出了"
+sleep 10
+kill -0 "$EMU_PID" 2>/dev/null || { head_ "emulator 10 秒内退出，原始日志"; tail -40 "$EMU_LOG"; die "emulator 起不来"; }
+log "emulator 仍在运行，日志尾部："
+tail -5 "$EMU_LOG"
 
-head_ "等设备上线"
-"$ADB" wait-for-device || die "adb wait-for-device 失败"
+head_ "等设备上线（wait-for-device 最多 200 秒）"
+# 上一轮就是死在这里：wait-for-device 没有超时，emulator 起不来时它会一直等，
+# 40 分钟上限到点被 cancel，连一行现场都留不下来。
+timeout 200 "$ADB" wait-for-device || { head_ "wait-for-device 超时，emulator 日志"; tail -40 "$EMU_LOG"; die "设备一直没上线"; }
+log "设备已上线，开始等 boot_completed（最多 600 秒）"
 BOOTED=""
-for i in $(seq 1 100); do
+for i in $(seq 1 120); do
   b=$("$ADB" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r\n')
   if [ "$b" = "1" ]; then BOOTED=1; log "boot_completed 于第 ${i} 次轮询（约 $((i*5)) 秒）"; break; fi
+  if [ $((i % 12)) -eq 0 ]; then
+    log "第 $((i*5)) 秒仍未 boot（当前值='$b'），emulator 日志尾部："
+    tail -3 "$EMU_LOG"
+    kill -0 "$EMU_PID" 2>/dev/null || { tail -40 "$EMU_LOG"; die "boot 期间 emulator 退出了"; }
+  fi
   sleep 5
 done
-[ -n "$BOOTED" ] || die "等了 500 秒还没 boot_completed"
+[ -n "$BOOTED" ] || { tail -40 "$EMU_LOG"; die "等了 600 秒还没 boot_completed"; }
 "$ADB" shell getprop ro.build.version.release | sed 's/^/[emu] Android 版本 /'
 "$ADB" shell getprop ro.build.version.sdk | sed 's/^/[emu] API /'
 "$ADB" shell settings put global window_animation_scale 0 >/dev/null 2>&1
