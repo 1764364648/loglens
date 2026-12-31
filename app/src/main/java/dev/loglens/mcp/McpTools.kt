@@ -65,6 +65,12 @@ object McpTools {
 
     fun install(context: Context) {
         appContext = context.applicationContext
+        // pid → 包名表至少要有本应用这一条：自授权通道下 ps 只列得出自己，
+        // 表空着会让 `package:` / `process:` 恒为 false（实测 package:dev.loglens 0 命中，
+        // 而同一时刻 pid:20994 有 4 行）。
+        runCatching {
+            AppGraph.procs.bindSelf(android.os.Process.myPid(), context.packageName)
+        }
     }
 
     private fun ctx(): Context = appContext
@@ -133,7 +139,7 @@ object McpTools {
                 "拿到序号后可以用 get_crash 取完整堆栈与前因。",
             schema = schema(
                 "limit" to int("最多返回几组，默认 20", 1, 50, 20),
-                "since" to str("只看最近这段时间内发生的，形如 30s / 10m / 2h / 1d，不填表示不限")
+                "since" to str("只看这段时间内发生的：相对时长 30s / 10m / 2h / 1d，或绝对时间 2026-12-31 00:00:00；不填表示不限")
             )
         ),
         ToolDef(
@@ -479,15 +485,23 @@ object McpTools {
         // limit=0 原来静默给 1 组：调用方传 0 想「不列详情」，拿到 1 组还以为筛过。
         val limitNote = limitNoteOf(rawLimit, 1, 50, limit)
         val sinceRaw = a.optString("since", "").trim()
-        val sinceMs = if (sinceRaw.isEmpty()) null else parseAge(sinceRaw)
+        // since 原来只收「相对时长」。但 get_crash 的 time 收的是绝对时间点，
+        // 两个工具口径不一样，实测写 get_crash 里那套 `2026-12-31 00:00:00` 过来必然被拒，
+        // 而报错只教了 30s/10m/2h/1d——等于让调用方自己把两种时间写法记住。
+        // 现在两种都收：绝对时间点换算成「距今多久」，语义仍然是「最近这段时间内」。
+        val sinceAbsMs = if (sinceRaw.isEmpty()) null else absTimeOf(sinceRaw)
+        val sinceMs = when {
+            sinceRaw.isEmpty() -> null
+            sinceAbsMs != null -> (System.currentTimeMillis() - sinceAbsMs).coerceAtLeast(0L)
+            else -> parseAge(sinceRaw)
+        }
+        val sinceIsAbs = sinceAbsMs != null
         if (sinceRaw.isNotEmpty() && sinceMs == null) {
             // 静默忽略一个没解析出来的参数，等于把「最近 10 分钟」当成「全部」——
             // 调用方会以为筛过了。宁可回一句格式错。
-            // 这里还要说清 since 是**相对时长**：实测传 "2099-01-01 00:00:00" 这种
-            // 绝对时间点会被拒，而提示只说「写成 30s/10m」，没交代它压根不收时间点。
             return "since 解析不出来：收到 `$sinceRaw`。\n" + limitNote +
-                "since 的意思是「最近多久以内」，只收 30s / 10m / 2h / 1d 这种带单位的相对时长，" +
-                "不收绝对时间点。要按某个时刻筛，先 list_crashes 看时间，再用 get_crash({time:\"…\"}) 取那一组。"
+                "since 收两种写法：① 相对时长 30s / 10m / 2h / 1d；② 绝对时间 2026-12-31 00:00:00 或 2026-12-31。\n" +
+                "两种情况都是「只看这段时间内发生的」。要精确取某一组崩溃，用 get_crash({time:\"…\"})。"
         }
         val all = episodesNewestFirst()
         val filtered = if (sinceMs == null) all else all.filter { ep ->
@@ -508,8 +522,9 @@ object McpTools {
             } else {
                 // 原来把 sinceMs 原样吐出来，实测显示成 since=600000 ——
                 // 用户输入的是 10m，读到一个毫秒数只会以为哪里算错了。
-                return limitNote + "最近 $sinceRaw 内没有崩溃，但崩溃保留区里共有 ${all.size} 组。去掉 since 再看，" +
-                    "或调大 since（30s / 10m / 2h / 1d）。"
+                val what = if (sinceIsAbs) "since=`$sinceRaw` 之后" else "最近 $sinceRaw 内"
+                return limitNote + "$what 没有崩溃，但崩溃保留区里共有 ${all.size} 组。去掉 since 再看，" +
+                    "或把 since 往前推（30s / 10m / 2h / 1d，或 2026-12-01 00:00:00 这种绝对时间）。"
             }
         }
         val keep = filtered.take(limit)
@@ -583,6 +598,21 @@ object McpTools {
         val sigArg = a.optString("signature", "").trim().takeIf { it.isNotEmpty() }
         val timeArg = a.optString("time", "").trim().takeIf { it.isNotEmpty() }
         val noSelector = sigArg == null && timeArg == null && !a.has("index")
+        // 同时给了多个选择器时，原来按 signature → time → index 的优先级静默取第一个，
+        // 实测 get_crash({index:0, signature:"signal 11 (SIGSEGV)"}) 返回的是 SIGSEGV，
+        // index=0 那组（FGS 崩溃）被悄悄丢掉，输出里一个字都没提。
+        val selectorNote = run {
+            val given = ArrayList<String>(3)
+            if (a.has("index")) given.add("index=${a.optInt("index", 0)}")
+            if (sigArg != null) given.add("signature=`$sigArg`")
+            if (timeArg != null) given.add("time=`$timeArg`")
+            if (given.size < 2) ""
+            else {
+                val used = if (sigArg != null) "signature" else "time"
+                "注意：同时给了 ${given.joinToString("、")}，这里按 $used 取，其余的被忽略。" +
+                    "要按序号取就只传 index。\n"
+            }
+        }
         val picked: CrashEpisode? = if (sigArg != null) {
             val norm = if (sigArg.startsWith("c|")) sigArg else "c|$sigArg"
             episodes.firstOrNull { it.sig == norm }
@@ -606,7 +636,7 @@ object McpTools {
         if (picked == null) {
             val avail = episodes.map { it.sig.removePrefix("c|") }.distinct().take(15)
             val what = if (sigArg != null) "签名 `$sigArg`" else "时间 `$timeArg`"
-            return "找不到$what 对应的崩溃。内存里现有的签名：\n" +
+            return selectorNote + "找不到$what 对应的崩溃。内存里现有的签名：\n" +
                 avail.joinToString("\n") { " - $it" } +
                 "\n现有崩溃的时间：\n" + episodes.take(15).joinToString("\n") { " - ${it.time}  ${it.sig.removePrefix("c|")}" }
         }
@@ -618,7 +648,7 @@ object McpTools {
         // 实测「12-30 15:10 的 SIGABRT」下面挂着「12-29 10:00:58 的 at c1.i.m」就是这个。
         // 正确做法：lines 用崩溃列表（坐标系一致），证据池只当 contextPool 补前因。
         val kept = AppGraph.logs.crashKept()
-        if (kept.isEmpty()) return "崩溃保留区里没有崩溃段，先看 loglens_status 确认是否在采集。"
+        if (kept.isEmpty()) return selectorNote + "崩溃保留区里没有崩溃段，先看 loglens_status 确认是否在采集。"
         val pool = AppGraph.logs.analysisPool().ifEmpty { kept }
         val seg = LogSegment.buildEpisodes(
             lines = kept,
@@ -628,9 +658,10 @@ object McpTools {
             limit = 1,
             contextPool = pool
         )
-        if (seg.lines.isEmpty()) return "这段崩溃在内存里已经没有可用行了，可能已被环形缓冲淘汰。"
+        if (seg.lines.isEmpty()) return selectorNote + "这段崩溃在内存里已经没有可用行了，可能已被环形缓冲淘汰。"
 
         val sb = StringBuilder(seg.text.length + 256)
+        sb.append(selectorNote)
         if (noSelector) {
             // 一个选择器都没给就默认吐最近一组：说明里得说清这是默认行为，
             // 否则调用方会以为「我按当前状态精确取到的那一组」。
@@ -703,8 +734,16 @@ object McpTools {
         }
         val noteText = notes.toString()
 
+        // 本应用这一条 pid→包名不靠 ps：进程 pid 在本次运行内固定，每次现钉一次最省心。
+        runCatching {
+            appContext?.let { AppGraph.procs.bindSelf(android.os.Process.myPid(), it.packageName) }
+        }
+        val procMap = runCatching { AppGraph.procs.snapshot() }.getOrDefault(emptyMap())
+        // 除了本应用，pid→包名表里还有没有别人的进程。没有的话 `package:` 只能匹配本应用，
+        // 0 命中要按这个说清，不能让调用方读成「目标应用一条日志都没打」。
+        val foreignProcs = runCatching { AppGraph.procs.foreignCount() }.getOrDefault(0)
         val env = QuerySyntax.Env(
-            procNames = runCatching { AppGraph.procs.snapshot() }.getOrDefault(emptyMap()),
+            procNames = procMap,
             nowMs = System.currentTimeMillis(),
             caseSensitive = false
         )
@@ -760,8 +799,24 @@ object McpTools {
             } else {
                 "窗口里没有包含 `$raw` 的行。想直接看崩溃可以用 `is:crash`，或调 list_crashes 看有哪些崩溃组。"
             }
+            // `package:` / `process:` 的判据是 pid→包名表。这张表在自授权通道下只有本应用一条
+            // （ps 以本应用 uid 跑，列不出别人的进程），于是查别人的包名会 0 命中，
+            // 而输出只说「没有命中」——读起来就是「那个应用没打日志」，属于假否定。
+            val needsProcName = Regex("""(?:^|[\s&|(])-?(package|pkg|app|process|proc):""")
+                .containsMatchIn(raw)
+            val procNote = if (!needsProcName) "" else {
+                if (foreignProcs == 0) {
+                    "注意：当前通道的 pid→包名表里只有本应用自己（${procMap.size} 条），" +
+                        "别的应用的 pid 认不出包名，所以 `package:` / `process:` 查不到别人。" +
+                        "这不代表目标应用没打日志——要认别人的进程名得用 Shizuku 的 shell 身份或 root。" +
+                        "现在可以用 `pid:` 直接筛（pid 在每行行首括号里）。\n"
+                } else {
+                    "（pid→包名表里有 $foreignProcs 个非本应用进程，`package:` 按它匹配；" +
+                        "表每十几秒刷新一次，刚启动的进程可能还不在表里。）\n"
+                }
+            }
             return "窗口 ${window.size} 行 + 崩溃保留区 ${kept.size} 行里没有命中 `$raw`。\n" +
-                noteText + tail
+                noteText + procNote + tail
         }
 
         val page = hits.drop(offset).take(limit)
@@ -1605,7 +1660,11 @@ object McpTools {
         if (e.time.isNotEmpty()) append(e.time).append(' ')
         append(e.level.letter).append('/').append(e.tag)
         if (e.pid > 0) append('(').append(e.pid).append(')')
-        append(": ").append(e.message)
+        append(": ")
+        // RAW 行里有相当一部分正文本来就是空的（thermal-service 一路都是 `·/tag: `），
+        // 原样拼出来就是「原生 tag 后面一片空白」，看着像解析失败或丢内容。
+        // 显式标出「没有正文」，让调用方知道这是源数据如此，不是我们没抓到。
+        if (e.message.isEmpty()) append("(这一行没有正文，logcat 原样就是空)") else append(e.message)
     }
 
     private fun parseAge(raw: String): Long? {
@@ -1620,5 +1679,19 @@ object McpTools {
             else -> return null
         }
         return (num * factor).toLong()
+    }
+
+    /**
+     * 绝对时间点 → 毫秒。`since` 和 get_crash 的 `time` 现在共用同一套写法，
+     * 只给日期时补 00:00:00（否则「2026-12-31」会被当成解析失败）。
+     */
+    private fun absTimeOf(raw: String): Long? {
+        val v = raw.trim().replace('T', ' ')
+        if (v.isEmpty()) return null
+        LogTime.millisOf(v)?.let { return it }
+        if (Regex("""^\d{4}-\d{2}-\d{2}$""").matches(v)) {
+            return LogTime.millisOf("$v 00:00:00.000")
+        }
+        return null
     }
 }

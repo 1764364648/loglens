@@ -1,3 +1,63 @@
+## 1.6.53 — 1.6.52 全路径巡检：把「别人查不到 ≠ 没发生」的三处补上
+
+1.6.52 装机后按「空态 → 参数非法 → 有数据」重跑 13 个工具，
+空态 12 项、崩溃去重、`search_logs` 全语义、`start/control` 边界、翻页与脱敏全部通过；
+这一版只改巡检新撞到的四处。
+
+### 1. `package:` / `process:` 在自授权通道下恒 0 命中（假否定）
+
+实测同一时刻：`pid:20994` 命中 4 行，`package:dev.loglens` 命中 0 行，
+`package:com.android.systemui`、`package:com.smile.gifmaker` 也都是 0。
+
+根因是 `ProcNames` 的 pid→包名表只由 Shizuku shell 的 `ps` 生成；自授权通道下
+`ps` 以本应用 uid 运行，Android 10+ 只列得出自己那一个进程，表直接是空的，
+于是 `QuerySyntax` 里 `env.procNames[e.pid] ?: return false` 对每一行都返回 false。
+输出只说「没有命中」，读起来就是「那个应用一条日志都没打」。
+
+- `ProcNames` 增加 `bindSelf(pid, packageName)`：本应用的 pid 和包名不依赖任何权限，
+  `snapshot()` 里始终带上这一条；`clear()` 不清它（它跟 ps 无关）。
+- `McpTools.install()` 与每次 `search_logs` 取 env 前各钉一次。
+- 0 命中且查询里用了 `package:` / `process:` 时补一句：表里只有本应用
+  （`foreignCount()==0`）就说清「认不出别人是通道限制，不是目标没打日志，要 Shizuku/root」，
+  并指向 `pid:`；表里有别人的进程就如实报条数并提醒十几秒刷新一次。
+
+### 2. `list_crashes` 的 `since` 拒收绝对时间，和 `get_crash` 的 `time` 两套口径
+
+实测 `since:"2026-12-31 00:00:00"` / `"2026-12-31"` / `"2026-12-31T00:00:00"` 全被拒，
+而 `get_crash({time:"2026-12-31 00:00:00"})` 正常——同一份时间写法在两个工具里一个收一个不收。
+`since` 原来只收 `30s / 10m / 2h / 1d`。
+
+- 新增 `absTimeOf()`：绝对时间点（含只给日期、含 `T` 分隔）换算成「距今多久」，
+  语义仍是「只看这段时间内发生」；两种写法都收。
+- 空结果文案按写法区分：绝对时间说 `since=… 之后没有崩溃`，相对时长仍说 `最近 1h 内`。
+- schema 描述同步成两种写法。
+
+### 3. `get_crash` 同时给多个选择器时静默丢掉其余参数
+
+实测 `get_crash({index:0, signature:"signal 11 (SIGSEGV)"})` 返回 SIGSEGV 那组，
+`index=0`（FGS 崩溃）被悄悄丢掉，输出一个字都没提。
+
+- 加 `selectorNote`：同时给了 `index` / `signature` / `time` 里两个以上时，
+  说明实际按哪一个取、其余被忽略，并提示「要按序号取就只传 index」。
+  四个返回分支与正文都前置这句。
+
+### 4. 空正文的 RAW 行显示成一片空白
+
+`is:raw` 命中 433 行，打开是 `·/android.hardware.thermal-service.qti: ` 后面什么都没有——
+源数据（RAW 行）本来就没正文，但拼成「tag: 空格」看起来像解析失败或内容丢失。
+`format()` 里正文为空时显式写 `(这一行没有正文，logcat 原样就是空)`。
+
+### 本轮实测结论（1.6.52 上）
+
+- 崩溃保留区指纹去重生效：pause → resume → pause → resume 两轮，
+  `crash_rows_kept` 稳在 158、`crash_episodes` 稳在 10，不再翻倍。
+- `tag~:` 正则是好的（`tag~:ActivityManager` 13 = `tag:ActivityManager` 13，`^(Act)` 612），
+  之前的 0 命中是窗口里真的没有那个 tag。
+- `is:` 全 20 个取值语义自洽（v 4725 / d 2670 / i 1395 / w 349 / e 213 单调递减，
+  raw 433 = 5158 − 4725 正好是无 level 的那些行）。
+- 翻页 `offset` 0→5→超界、`redact=false` 提示、`after/before` 夹限与负数、
+  `limit` 上下限、`start/control` 全部非法值，均按要求报错或给提示。
+
 ## 1.6.46 — 1.6.45 真机复验后剩下的四处
 
 1.6.45 装上机跑了一遍，确认前一轮全部生效，又撞出四处口径问题。

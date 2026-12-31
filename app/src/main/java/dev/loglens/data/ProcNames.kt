@@ -21,13 +21,51 @@ class ProcNames(
     @Volatile
     private var table: Map<Int, String> = emptyMap()
 
+    /**
+     * 本应用自己的 pid → 包名。
+     *
+     * 自授权通道下 `ps` 以本应用 uid 跑，Android 10+ 只列得出自己那一个进程，
+     * 于是 `ps` 表要么只有自己、要么直接失败——`package:` / `process:` 这两个过滤项
+     * 就恒为 false。实测 `package:dev.loglens` 0 命中，而同一时刻 `pid:20994` 有 4 行，
+     * 属于「假否定」：查询条件本身是成立的，只是 pid→包名这张表是空的。
+     * 本应用的 pid 和包名一定是知道的（不依赖任何权限），所以至少要把这一条钉进表里。
+     */
+    @Volatile
+    private var selfPid: Int = 0
+
+    @Volatile
+    private var selfName: String = ""
+
     @Volatile
     var updatedAt: Long = 0L
         private set
 
-    fun snapshot(): Map<Int, String> = table
+    /** 钉住本应用这一条。pid 会随进程重建变化，所以每次取快照时用当前值。 */
+    fun bindSelf(pid: Int, packageName: String) {
+        if (pid <= 0 || packageName.isBlank()) return
+        selfPid = pid
+        selfName = packageName
+    }
 
-    fun nameOf(pid: Int): String? = table[pid]
+    /** ps 表加上本应用自己。表里有就不重复写。 */
+    fun snapshot(): Map<Int, String> {
+        val base = table
+        val sp = selfPid
+        val sn = selfName
+        if (sp <= 0 || sn.isEmpty() || base[sp] == sn) return base
+        val merged = HashMap<Int, String>(base.size + 1)
+        merged.putAll(base)
+        merged[sp] = sn
+        return merged
+    }
+
+    /** 表里到底有多少条「不是本应用自己」的进程名。0 就说明 `package:` 只能匹配本应用。 */
+    fun foreignCount(): Int {
+        val sp = selfPid
+        return table.count { (k, _) -> k != sp }
+    }
+
+    fun nameOf(pid: Int): String? = snapshot()[pid]
 
     fun isStale(ttlMs: Long = 15_000L): Boolean =
         table.isEmpty() || System.currentTimeMillis() - updatedAt > ttlMs
