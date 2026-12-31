@@ -729,30 +729,44 @@ object ShellRunner {
         // 后面退到 `permissionGranted(PERM_READ_LOGS)` —— 那条路的 logcat 是 app 自己的 uid，
         // 没有 READ_LOGS 会被 logd 直接拒掉，stdout 一条都没有，窗口只剩 App 自己的几行。
         // 实测（ATD / Android 13）：su -c 失败，但 `su 0 sh -c 'id -u'` = 0。所以直接试。
-        run {
-            val line = args.joinToString(" ") { quote(it) }
-            val su = rootSuPath ?: existingSuBinaries().firstOrNull() ?: "su"
-            val style = detectSuStyle(su)
-            if (style != 0) {
-                runCatching { ProcessBuilder(suArgv(su, line, style)).start() }
-                    .getOrNull()?.let { return it }
+        // 起 su 不等于能跑：toybox 的 su 在 argv[1] 不是数字时立刻退出（invalid uid/gid），
+        // 而面具接受 -c。所以这里不是「选一种写法就不管了」，而是**起一个验一个**：
+        // 给它 1500ms，能在 stdout 上吐出一个字节，才算这条通道真的通。
+        // 设备侧日志是一直在刷的，1500ms 内可用通道必然有输出；一个字节都没有，
+        // 说明它要么立刻退了（语法/授权），要么被 logd 拒了（app uid 没 READ_LOGS）。
+        val line = args.joinToString(" ") { quote(it) }
+        val su = rootSuPath ?: existingSuBinaries().firstOrNull() ?: "su"
+        val probeOrder = intArrayOf(detectSuStyle(su).takeIf { it != 0 } ?: 2, 1, 2, 3).distinct()
+        for (st in probeOrder) {
+            val proc = runCatching { ProcessBuilder(suArgv(su, line, st)).start() }.getOrNull()
+                ?: continue
+            if (spawnAlive(proc, 1500)) {
+                suStyle = st
+                return proc
             }
-            // 语法还没探出来：三种依次起，谁先起来用谁
-            for (s in intArrayOf(1, 2, 3)) {
-                val p = runCatching { ProcessBuilder(suArgv(su, line, s)).start() }.getOrNull() ?: continue
-                // 起得来不代表跑得通（invalid uid/gid 那句是立刻退出的），给它一点时间看一眼
-                Thread.sleep(120)
-                if (p.isAlive) {
-                    suStyle = s
-                    return p
-                }
-                runCatching { p.destroy() }
-            }
+            runCatching { proc.destroy() }
         }
         if (permissionGranted(PERM_READ_LOGS)) {
             runCatching { ProcessBuilder(*args).start() }.getOrNull()?.let { return it }
         }
         return ShizukuProcess.newProcess(args, null, null)
+    }
+
+    /**
+     * 刚起的进程是不是真的在干活：1500ms 内 stdout 有没有字节。
+     * 只看 isAlive 不够——toybox su 收到非法 uid 时是先打印错误再退出，
+     * 很短的一段窗口里 isAlive 也是 true，于是「起得来」被当成「能用」，
+     * 上层读不到任何数据，窗口永远停在 App 自己的几行。
+     */
+    private fun spawnAlive(proc: Process, ms: Int): Boolean {
+        val t0 = System.currentTimeMillis()
+        while (System.currentTimeMillis() - t0 < ms) {
+            val avail = runCatching { proc.inputStream.available() }.getOrDefault(0)
+            if (avail > 0) return true
+            if (!proc.isAlive) return false
+            try { Thread.sleep(50) } catch (t: InterruptedException) { return false }
+        }
+        return proc.isAlive
     }
 
     /** sh 单引号转义：logcat 的参数里只会出现逗号、等号、冒号、包名，包一层单引号足够 */
