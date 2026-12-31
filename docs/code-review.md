@@ -66,7 +66,7 @@
 - 修复：用 `Calendar` 把当前时间清零时分秒得到本地日界。
 
 ### 11. 离线导入：`logcat -v time` 格式实际不被支持
-- `app/src/main/java/dev/loglens/data/OfflineImport.kt:13-27`、`:42-96`
+- OfflineImport.kt（离线导入功能已在后续版本整体移除，该文件不存在；这里保留结论不复原路径）
 - 依据：KDoc 声称支持 threadtime / time / brief，但 `time` 格式（`MM-dd HH:mm:ss.SSS L/Tag( pid): message`）三条正则都不匹配，整行落到 RAW；日志页又会过滤 RAW，导入后出现“提示成功但列表为空”。
 - 修复：新增 `logcatTime` 正则与解析分支（日期、级别、tag、pid、message）。
 
@@ -397,7 +397,7 @@ README 的 R8 描述同步改成「自有类名与方法名会被重命名，只
 
 ### 18. 本轮四件事：导入不认崩溃、崩溃标记误报、首页四态引导、AI 分析
 
-**A. 离线导入把崩溃行全标成非崩溃。** `OfflineImport.kt` 的五个解析分支（threadTime / logcatTime / timeOnly / brief / RAW 兜底）都把 `isCrash` 写死成 `false`，只有续行分支是 `isCrash = prev.isCrash` 所以看起来「有一半是对的」。后果是「只看崩溃」对导入文件等于失效，崩溃统计也永远为 0——而这恰好是用户拿别人的日志来复盘时最常用的入口。五处全部改成 `LogcatParser.isCrash(raw)`，和实时采集走同一个判定。
+**A. 离线导入把崩溃行全标成非崩溃。** 已移除的 OfflineImport 的五个解析分支（threadTime / logcatTime / timeOnly / brief / RAW 兜底）都把 `isCrash` 写死成 `false`，只有续行分支是 `isCrash = prev.isCrash` 所以看起来「有一半是对的」。后果是「只看崩溃」对导入文件等于失效，崩溃统计也永远为 0——而这恰好是用户拿别人的日志来复盘时最常用的入口。五处全部改成 `LogcatParser.isCrash(raw)`，和实时采集走同一个判定。
 
 **B. 三个崩溃标记会造成误报。** 原 `CRASH_MARKERS` 12 项里有 `"Process: "`、`"Force stopping "`、`"backtrace:"`：第一项任何打印进程信息的行都含它（`dumpsys` 输出、应用自己 `Log.i("Process: ...")`）；第二项是用户手动划掉应用或省电策略停应用，是「应用被停」不是「应用崩了」；第三项大量第三方库当调试输出用。换成 tombstone 头 `*** *** ***` 与 native abort 的 `Abort message`，并删掉被 `FATAL EXCEPTION` 完全覆盖的冗余项 `*** FATAL EXCEPTION`。新列表 10 项，已核实 `CRASH_MARKERS` 只有 `LogcatParser` 内部在用——`DiagRepo` 自己判 `backtrace:`、自己解析 `Process: `，是独立路径、不受影响。
 
