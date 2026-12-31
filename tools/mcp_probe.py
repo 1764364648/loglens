@@ -306,6 +306,14 @@ def report(rows, json_path, fatal):
     print("%-4s %-26s %-46s %-7s %s" % ("", "工具", "参数", "耗时", "结果"))
     for name, desc, ok, ms, note in rows:
         print("%-4s %-26s %-46s %6dms %s" % ("PASS" if ok else "FAIL", name, desc[:45], ms, note))
+    # 上面是「按期望判定」的结论；这一段是原始返回，不看判定、只看工具到底答了什么。
+    # 用来区分「MCP 不通」和「MCP 通了但数据源里没内容」——这两件事必须分开看，
+    # 否则内容层缺数据会被误读成协议层故障。
+    print("")
+    print("=========== 13 个工具的原始返回（截断 320 字） ===========")
+    for name, desc, ok, ms, note in rows:
+        print("--- %s %s" % (name, desc[:30]))
+        print("    " + (note or "(空)").replace("\n", " ⏎ ")[:320])
     bad = [r[0] for r in rows if not r[2]]
     print("----------- 小结：%d 项，失败 %d -----------" % (len(rows), len(bad)))
     if bad:
