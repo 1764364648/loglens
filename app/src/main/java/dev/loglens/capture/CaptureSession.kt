@@ -142,7 +142,11 @@ internal class CaptureSession(private val deps: CaptureDeps) {
                 it.buffers == nextArgs.buffers
         } ?: false
         if (running && !upgrading && sameRun) return
-        val forcing = force && running && !upgrading && !sameRun
+        // 参数变了就必须重启。原来这里是 `force && running && !upgrading && !sameRun`，
+        // 于是 MCP 传了 global_mode:true 而没传 force 时，走下面那条 return 静默返回，
+        // 调用方收到「已经在采…没有重复启动」，status 里 mode 还是 package——
+        // 真机实测就撞上了：整机模式怎么点都是单应用。force 只用于「参数没变也强制重开」。
+        val forcing = running && !upgrading && (force || !sameRun)
         if (running && !upgrading && !forcing) return
         if (upgrading || forcing) {
             restarting = true
@@ -415,6 +419,17 @@ internal class CaptureSession(private val deps: CaptureDeps) {
 
                     override fun onLogChannelBlocked(hint: String) {
                         if (engine !== self) return
+                        // 引擎已经在持续读到大量行时，不能把「探针没读回来」解释成系统在丢日志：
+                        // 真被丢的时候 scanned 几乎不涨。真机实测（HONOR AAP-AN00 / Android 17）
+                        // 单应用模式 36 秒 scanned=146 万行，窗口却因 uid 过滤为空、探针被
+                        // 回读窗口冲掉，于是整机明明正常却报「通道被限制」，还让用户去拨号盘
+                        // 开 AP 日志 —— 这是错的方向。
+                        val scanned = LogcatEngine.Diag.scanned
+                        if (scanned >= 5000) {
+                            _notice.value = "通道自检没读回探针，但引擎已在正常收日志（已读 $scanned 行），按通道可用处理"
+                            SelfLog.w("capture", "探针自检失败但 scanned=$scanned，不判为通道被限制 hint=$hint")
+                            return
+                        }
                         _logChannelBlocked.value = true
                         _notice.value = "日志通道被系统限制，点日志页上方的提示条查看解决办法"
                         SelfLog.w("capture", "日志通道被限制 hint=$hint")

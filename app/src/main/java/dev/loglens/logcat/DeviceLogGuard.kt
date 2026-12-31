@@ -133,11 +133,14 @@ object DeviceLogGuard {
 
         runCatching { Thread.sleep(700) }
 
-        // 用 grep 服务端筛出探针那一行，避免高刷场景下 token 被最近 N 行冲掉造成误判
+        // 用 grep 服务端筛出探针那一行，避免高刷场景下 token 被最近 N 行冲掉造成误判。
+        // N 必须给足：真机（HONOR AAP-AN00）单应用采集时 36 秒读进 146 万行、约 40k 行/秒，
+        // 700ms 就有近 3 万行过去，原来 -t 8000 的回读窗口根本盖不住，探针早被冲掉，
+        // 于是「日志通道被限制」被误报——而同一时刻日志其实在大量下发。
         val text = runCatching {
             val r = ShellRunner.exec(
-                "logcat -d -b main,system,crash -t 8000 2>&1 | grep -F $token | head -n 3",
-                20_000
+                "logcat -d -b main,system,crash -t 120000 2>&1 | grep -F $token | head -n 3",
+                25_000
             )
             r.stdout + r.stderr
         }.getOrDefault("")

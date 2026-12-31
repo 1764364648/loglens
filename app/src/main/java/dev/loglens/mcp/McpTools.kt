@@ -1269,10 +1269,22 @@ object McpTools {
         // 等真的 stop 再 start 才发现要重整参数——先校验，再谈要不要重启。
         val running = currentTarget()
         if (running != null && running.packageName == pkg) {
-            return "已经在采 $pkg（${running.label}），没有重复启动。" +
-                "要重开一次就先 control_capture({action:\"stop\"})。"
-        }
-        if (running != null) {
+            // 只有「参数与当前会话完全一致」才算真正重复，才回这句话。
+            // 原来是只要包名相同就短路，于是 start_capture(global_mode:true) 被一句
+            // 「已经在采，没有重复启动」挡回去，status 里 mode 还是 package ——
+            // 真机实测整机模式怎么点都是单应用，看着像整机模式坏了。
+            val cur = CaptureController.currentArgs()
+            val unchanged = cur != null &&
+                cur.globalMode == globalMode &&
+                cur.saveToFile == saveToFile &&
+                cur.buffers == buffers &&
+                cur.includeEvents == includeEvents
+            if (unchanged) {
+                return "已经在采 $pkg（${running.label}），本次请求的参数和当前会话完全一致，没有重复启动。" +
+                    "要重开一次就先 control_capture({action:\"stop\"})，再 start_capture。"
+            }
+            // 参数变了：落到下面按 force 重启，不要静默沿用旧会话。
+        } else if (running != null) {
             return "现在正在采 ${running.packageName}（${running.label}），一个会话只能采一个应用。\n" +
                 "换目标要先 control_capture({action:\"stop\"})，再 start_capture。\n" +
                 "注意：停掉之后内存窗口会被新会话替换，旧数据没了——需要的话先 list_crashes / search_logs 取走。"
