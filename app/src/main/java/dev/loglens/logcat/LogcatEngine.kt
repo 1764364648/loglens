@@ -73,9 +73,11 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
         @Volatile var enter: Int = 0
         /** reader 退出的第一手原因（running/token/gen 的真实取值），空 = 还在跑 */
         @Volatile var exitWhy: String = ""
+        /** 单应用模式下当前锁定的目标进程数；0 = 目标没在运行，窗口必然空 */
+        @Volatile var pidCount: Int = -1
         fun line(): String =
             "channel=$channel gen=$generation scanned=$scanned empty=$empty " +
-                "ageMs=$ageMs native=$nativeHandle cmd=$cmd enter=$enter why=${exitWhy.ifBlank { "-" }}"
+                "ageMs=$ageMs native=$nativeHandle cmd=$cmd enter=$enter pids=$pidCount why=${exitWhy.ifBlank { "-" }}"
     }
 
 
@@ -137,6 +139,8 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
     /** 设备 logcat 接受 `--uid=` 时走服务端过滤（客户端仍按 pid 复核，双保险） */
     @Volatile
     private var serverUidFilter: Boolean = false
+    /** 当前读端是 liblog 直读：它没有服务端 uid 过滤能力，pidSet 空时不能据此全收 */
+    private var nativeMode: Boolean = false
 
     @Volatile
     private var pidSet: Set<Int> = emptySet()
@@ -325,6 +329,7 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
             runCatching { ShellRunner.pidsFor(packageName, targetUid) }.getOrDefault(emptyList())
         }
         pidSet = pids.toSet()
+        Diag.pidCount = pidSet.size
 
         diag(
             "开始捕获 $packageName（uid=${if (targetUid > 0) targetUid.toString() else "未知"}）" +
@@ -425,6 +430,7 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
                 lastFullScanAt = now
                 if (fresh != pidSet) {
                     pidSet = fresh
+                    Diag.pidCount = fresh.size
                     if (fresh.isNotEmpty()) {
                         if (!pidLockedLogged) {
                             pidLockedLogged = true
@@ -517,6 +523,7 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
 
     /** 拉起 logcat 进程及其读线程。返回 false 表示彻底失败。 */
     private fun spawn(gen: Int): Boolean {
+        nativeMode = false
         // 本进程自己直读只在「我们有 READ_LOGS 权限位」时成立；
         // root / Shizuku 换的是子进程的身份，换不到我们身上，所以它们走下面的 -B 二进制流，
         // 那同样省掉文本格式化这一层。
@@ -524,8 +531,19 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
             val permits = ShellRunner.readLogsGranted()
             val hasBetter = ShellRunner.rootAvailable() || ShellRunner.shizukuReady()
             if (permits && !hasBetter) {
-                if (LiblogReader.probe() && spawnNative(gen)) return true
-                if (!nativeSkipLogged) {
+                // 设备 logcat 支持 --uid 时优先走子进程 + 服务端 uid 过滤，放弃 liblog 直读：
+                // native 读的是 logd 原始流，没有任何 uid 过滤能力，只能客户端按 pid 筛；
+                // 而自授权通道下 ps 只看得见本应用，别的应用 pidSet 恒为空 ——
+                // 单应用模式就等于一条都抓不到。真机实测（HONOR AAP-AN00 / Android 16）：
+                // 抓 com.adguard.android 时 pids=0、窗口空；抓 dev.loglens 才有 pids=1。
+                if (serverUidFilter) {
+                    diag(
+                        "设备 logcat 支持 --uid：单应用模式改走子进程按 uid=$targetUid 服务端过滤" +
+                            "（liblog 直读没有 uid 过滤能力）"
+                    )
+                } else if (LiblogReader.probe() && spawnNative(gen)) {
+                    return true
+                } else if (!nativeSkipLogged) {
                     nativeSkipLogged = true
                     diag("本机 liblog 没有导出读日志的符号，改用 logcat -B 二进制条目（同样不做文本格式化）")
                 }
@@ -711,7 +729,7 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
             return
         }
 
-        val acceptAll = globalMode || (serverUidFilter && pidSet.isEmpty())
+        val acceptAll = globalMode || (serverUidFilter && !nativeMode && pidSet.isEmpty())
         val scan = runCatching {
             LogcatBinaryFrames.scan(f, HISTORY_TAIL) { pid -> acceptAll || pidSet.contains(pid) }
         }.getOrNull()
@@ -746,6 +764,16 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
 
     /** 用 logd 的二进制读接口直读：省掉 logcat 子进程与文本格式化两层 */
     private fun spawnNative(gen: Int): Boolean {
+        // liblog 直读拿到的是 logd 的原始流，没有任何服务端 uid 过滤能力
+        //（LiblogReader.open 只吃 buffer mask）。但 serverUidFilter 是按 `logcat --uid` 的能力
+        // 检测出来的，走 native 时它仍然为 true，于是 emitNative 里
+        //   acceptAll = globalMode || (serverUidFilter && pidSet.isEmpty())
+        // 在「目标应用当前没在运行、pidSet 为空」时成立，把整机日志全收进窗口。
+        // 真机实测：单应用 target=com.adguard.android（没在跑），窗口里塞满
+        // Advanced_Booster_Qoe(5629)、AdbDebuggingManager(3929) 的行，看起来像目标应用自己在打日志。
+        // native 一旦选定，服务端过滤就是假的：置 nativeMode，acceptAll 里短路掉
+        // 「服务端已过滤」这个假设，只走客户端 pid 复核。
+        nativeMode = true
         var mask = 0
         if (globalMode) {
             mask = (1 shl 0) or (1 shl 3) or (1 shl 4)
@@ -856,7 +884,7 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
         Diag.ageMs = System.currentTimeMillis() - lastDataAt
         if (Diag.channel != "NATIVE" && Diag.channel != "BIN") Diag.channel = "LOGCAT"
         Diag.generation = generation
-        val acceptAll = globalMode || (serverUidFilter && pidSet.isEmpty())
+        val acceptAll = globalMode || (serverUidFilter && !nativeMode && pidSet.isEmpty())
         if (!acceptAll && pid > 0 && !pidSet.contains(pid)) return
 
         lastEntryNanos = nanos
@@ -1020,7 +1048,7 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
                     val pid = fastPid(line)
                     // 服务端已按 uid 过滤、且拿不到进程表时不能再按 pid 掐掉，否则会把日志全丢；
                     // 全量模式同理：整机镜像，pid 过滤一律不生效
-                    val acceptAll = globalMode || (serverUidFilter && pidSet.isEmpty())
+                    val acceptAll = globalMode || (serverUidFilter && !nativeMode && pidSet.isEmpty())
                     if (pid > 0) {
                         val accept = acceptAll || pidSet.contains(pid)
                         lastAccepted = accept

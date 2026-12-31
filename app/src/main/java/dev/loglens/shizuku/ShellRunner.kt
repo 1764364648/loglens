@@ -930,11 +930,14 @@ object ShellRunner {
         if (uid <= 0) return false
         val r = exec("logcat -d --uid=$uid -t 1 2>&1", 15_000)
         val text = (r.stdout + "\n" + r.stderr).lowercase()
-        if (text.isBlank()) return false
         val rejected = listOf(
             "unknown option", "unrecognized option", "invalid option",
             "unexpected argument", "usage: logcat", "not supported"
         )
-        return rejected.none { text.contains(it) }
+        if (rejected.any { text.contains(it) }) return false
+        // 目标应用这段时间没打日志时，输出本来就是空的。原来把 blank 判成「不支持」——
+        // 这是假阴性：参数被接受了、只是没内容。空输出按返回码判，别按内容判。
+        if (text.isBlank()) return r.code == 0
+        return true
     }
 }

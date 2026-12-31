@@ -394,6 +394,16 @@ object McpTools {
             o.put("buffers", LogBuffer.encode(args.buffers))
             o.put("save_to_file", args.saveToFile)
             o.put("paused", CaptureController.isPaused())
+            // 单应用模式下窗口按目标进程 pid 过滤；目标没在运行就没有 pid，窗口必然是空的。
+            // 真机实测：target=com.adguard.android（未运行）时窗口 5000 行全是别人的日志，
+            // 修掉过滤漏洞后窗口会变空——这时必须说清是「应用没跑」，不是「采集失败」。
+            if (!args.globalMode && LogcatEngine.Diag.pidCount == 0) {
+                o.put(
+                    "filter_note",
+                    "目标应用当前没有进程（pids=0），单应用模式下窗口会是空的——不是采集失败，" +
+                        "它一启动就会自动锁定并开始输出。要连系统层一起抓，显式传 global_mode:true。"
+                )
+            }
         } ?: o.put("target_note", "当前没有会话（已停止或从未开始）")
         // preparing 超过 8 秒就说明「引擎拉起来了但一行都没来」——单应用目标这段时间不打日志时
         // 就是这个样子，实测卡了 33 秒还报 preparing + capturing=false，读起来像采集失败。
@@ -1052,7 +1062,7 @@ object McpTools {
                 (span?.let { String.format(java.util.Locale.US, "%.1f 秒", it) } ?: "极短一段") +
                 "（$oldestTime → $newestTime），整机模式下滚得很快，出了这个区间就查不到了。\n" +
                 "要前因就趁早查；崩溃本体在崩溃保留区里单独留了一份，不会被挤掉。\n" +
-                "想覆盖更长的时间，只能缩小目标（start_capture 不传 global_mode），" +
+                "想覆盖更长的时间，只能缩小目标（start_capture 显式传 global_mode:false，或干脆不传），" +
                 "整机模式的行密度就是这么高。"
         }
         val from = (idx - before).coerceAtLeast(0)
@@ -1175,6 +1185,24 @@ object McpTools {
         return sb.toString()
     }
 
+    /**
+     * 把 buffers 参数归一成逗号串。
+     * 接受三种写法："main,system"、["main","system"]、["main", "system"]；
+     * 也容忍调用方把整个数组再包成字符串（收到的就是 `["main","system"]` 这种字面量）。
+     * 认不出的词仍交给 parseStrict 报错 —— 归一化只负责去壳，不做取舍。
+     */
+    private fun bufferCsv(raw: Any?): String = when (raw) {
+        null -> ""
+        is org.json.JSONArray -> {
+            val parts = ArrayList<String>(raw.length())
+            for (i in 0 until raw.length()) parts.add(raw.optString(i).trim())
+            parts.joinToString(",").trim()
+        }
+        is String -> raw.trim().removeSurrounding("[", "]")
+            .replace("\"", "").replace("'", "").trim()
+        else -> raw.toString().trim()
+    }
+
     private fun startCapture(a: JSONObject): String {
         val ctx = ctx()
         val pkg = a.optString("package", "").trim()
@@ -1187,14 +1215,20 @@ object McpTools {
             )
 
         val prefs = Prefs(ctx)
-        // 没显式给的项沿用用户在 App 里设的值，避免「AI 开的采集和他自己开的行为不一样」
-        val globalMode = if (a.has("global_mode")) a.optBoolean("global_mode") else prefs.globalMode
+        // global_mode 不能沿用 App 界面的开关。原来不传就继承 prefs.globalMode，
+        // 真机实测：用户界面上把整机模式开着，AI 只写 start_capture({package})，
+        // 结果 quietly 变成整机 —— 窗口 5000 行只覆盖 0.1 秒，get_context 永远追不上，
+        // 调用方还以为自己在看这一个应用。MCP 是程序入口，不传就是「只抓这个包」。
+        val globalMode = a.optBoolean("global_mode", false)
         val saveToFile = if (a.has("save_to_file")) a.optBoolean("save_to_file") else prefs.saveToFile
-        val includeEvents = prefs.includeEvents || globalMode
-        val buffers = if (a.has("buffers") && a.optString("buffers").isNotBlank()) {
+        // buffers 的 schema 是逗号串，但 AI 调用方经常直接塞 JSON 数组（["main","system"]），
+        // optString 会把它转成字面量 ["main","system"]，再按逗号切就得到 `["main"` 这种词，
+        // 报错还把它原样吐出来。这里先把数组形态归一成逗号串。
+        val buffersArg = bufferCsv(a.opt("buffers"))
+        val buffers = if (buffersArg.isNotBlank()) {
             // 实测传 "events,zzz"：zzz 被静默吃掉，回的还是「缓冲区：events」，
             // 调用方以为要的缓冲都在采。手写入口认不出的词必须当场报错。
-            val parsed = LogBuffer.parseStrict(a.optString("buffers"))
+            val parsed = LogBuffer.parseStrict(buffersArg)
             if (parsed.unknown.isNotEmpty()) {
                 throw IllegalArgumentException(
                     "认不出的缓冲区：" + parsed.unknown.joinToString("、") +
@@ -1205,6 +1239,9 @@ object McpTools {
         } else {
             LogBuffer.parse(prefs.buffers)
         }
+        // 显式在 buffers 里点了 events，就必须真的起 events 流；原来只看 prefs.includeEvents，
+        // App 里那个开关关着的时候，传 buffers 含 events 会静默不起流，timeline 永远是空。
+        val includeEvents = prefs.includeEvents || globalMode || buffers.contains(LogBuffer.EVENTS)
 
         // 参数校验必须排在「已经在采」之前。
         // 实测：已在采 dev.loglens 时调 start_capture(buffers:["main","bogus"])，
@@ -1299,7 +1336,13 @@ object McpTools {
                 sb.append("已发起采集：").append(pkg).append("（").append(app.label).append("），还在准备中\n")
             }
         }
-        sb.append("模式：").append(if (globalMode) "整机（不按 uid 过滤，连系统层一起抓）" else "仅该应用 uid " + app.uid).append('\n')
+        sb.append("模式：").append(if (globalMode) "整机（不按 uid 过滤，连系统层一起抓）" else "仅该应用 uid " + app.uid)
+            .append(if (a.has("global_mode")) "［本次指定］" else "［未传 global_mode，按单应用；要整机请显式传 true］")
+            .append('\n')
+        if (!globalMode && LogcatEngine.Diag.pidCount == 0) {
+            sb.append("注意：目标应用现在没有进程，单应用模式下窗口会一直是空的（不是失败），" +
+                "等它启动会自动锁定。要连系统层一起抓，显式传 global_mode:true。\n")
+        }
         sb.append("缓冲区：").append(LogBuffer.encode(buffers)).append('\n')
         sb.append("落盘：").append(if (saveToFile) "开（追加到本地 .log）" else "关（只在内存窗口）").append('\n')
         sb.append("\n等 2~3 秒再 loglens_status 看 capturing 和 total_lines_read；" +
@@ -1500,7 +1543,7 @@ object McpTools {
                     "（当前 buffers = $cur）。\n" +
                     "timeline 看的就是 events 流，不开就一定是空——不是「这个应用没有启停记录」。\n" +
                     "要查生命周期先 control_capture({action:\"stop\"})，" +
-                    "再 start_capture 时把 events 加进 buffers（例如 buffers:[\"main\",\"system\",\"crash\",\"events\"]）。"
+                    "再 start_capture 时把 events 加进 buffers（例如 buffers:\"main,system,crash,events\"，逗号串）。"
             }
             return@withDiag limitNote + "events 日志里没有 $pkg 的记录（本次 buffers 含 events）。\n" +
                 "可能原因：① 事件发生在本次采集开始之前；② 这台机器的 events 缓冲已经被别的进程冲掉了；" +
