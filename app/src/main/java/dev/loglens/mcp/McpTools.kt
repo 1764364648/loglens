@@ -1219,6 +1219,35 @@ object McpTools {
 
 
 
+        // MCP 的 start_capture 是明确指令，不能被一道静默 return 吃掉。
+        // CaptureSession.start() 里有一句：
+        //   if ((state is Capturing || state is Preparing) && !upgrading) return
+        // 而 upgrading 要求 passive && saveToFile，MCP 传的是 save_to_file=false，
+        // 所以只要已有会话在跑（UI 的被动预录、或上一次用了别的模式），
+        // 这次请求就被整段丢掉：调用方拿到"已开始采集"，实际跑的还是旧参数。
+        // 真机实测的后果：请求 global_mode=true，窗口里却只有本应用 5 行 I/LogLens，
+        // 注入的 F/AndroidRuntime 一条都过不来 —— 旧的 globalMode=false 在按 pid 过滤
+        //（emitNative: acceptAll = globalMode || ...），别的进程的日志全被 return 掉。
+        val wantMode = if (globalMode) "global" else "package"
+        val curState = CaptureController.state.value
+        val needReset = when (curState) {
+            is CaptureController.State.Capturing ->
+                curState.mode != wantMode || curState.target.packageName != app.packageName
+            is CaptureController.State.Preparing -> true
+            else -> false
+        }
+        if (needReset) {
+            CaptureController.stop()
+            // stop 是异步收尾：状态要等会话自己落回 Idle。
+            // 不等就起，start() 里那道判断仍会命中，问题原样复现。
+            val deadline = System.currentTimeMillis() + 2000
+            while (System.currentTimeMillis() < deadline &&
+                CaptureController.state.value !is CaptureController.State.Idle
+            ) {
+                Thread.sleep(50)
+            }
+        }
+
         // 顺序不能反：先把会话状态置成 Preparing，再去拉前台服务。
         // 反过来有一个真实存在的竞态窗口——`startForegroundService` 之后服务在**主线程**排队
         // onCreate/onStartCommand，而本方法跑在 mcp-conn 线程上，中间随时可能被抢占；
