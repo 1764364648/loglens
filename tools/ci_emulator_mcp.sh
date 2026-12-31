@@ -155,10 +155,15 @@ AVD_LOG=/tmp/avd.log
 : > "$AVD_LOG"
 AVD_DIR="$HOME/.android/avd"
 clean_avd() { rm -rf "$AVD_DIR/$AVD.avd" "$AVD_DIR/$AVD.ini"; }
+# avdmanager 根本没有 --sdk_root 这个参数（那是 sdkmanager 的），
+# 传了它会直接 Error: Flag '--sdk_root=...' is not a valid global flag 然后退出 1 ——
+# 这就是前 4 轮一直死在这里的真正原因。它只认 ANDROID_SDK_ROOT / ANDROID_HOME 环境变量。
+export ANDROID_SDK_ROOT="$SDK"
+export ANDROID_HOME="$SDK"
 try_avd() {
   printf '\n--- 尝试: create avd %s\n' "$*" >> "$AVD_LOG"
   ( set +o pipefail
-    echo no | timeout 180 "$AM" --sdk_root="$SDK" create avd -n "$AVD" "$@" --force ) >> "$AVD_LOG" 2>&1
+    echo no | timeout 180 "$AM" create avd -n "$AVD" "$@" --force ) >> "$AVD_LOG" 2>&1
 }
 AVD_RC=1
 try_avd -k "$IMG" --abi x86_64 && AVD_RC=0
