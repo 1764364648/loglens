@@ -26,7 +26,7 @@ CASES = [
     # 采集必须先开：读类工具依赖内存窗口里有日志，反过来先查后开只会拿到空窗口，
     # 那是脚本自己的顺序错误，不该算成工具的 bug。
     ("start_capture", {"package": "dev.loglens", "global_mode": True, "save_to_file": False}),
-    ("search_logs", {"limit": 5, "query": "AndroidRuntime"}),
+    ("search_logs", {"limit": 5, "query": "tag:AndroidRuntime"}),
     ("get_context", {"id": "__from_search__", "before": 1, "after": 1}),
     ("list_crashes", {"limit": 5}),
     ("get_crash", {"index": 0}),
@@ -43,8 +43,8 @@ CASES = [
 # 内容断言：工具「返回了东西」不等于「返回的东西是对的」。
 # 这里只放能稳定断言的几条，且必须来自真运行时（不能靠假数据凑）。
 EXPECT = {
-    "loglens_status": ["通道"],
-    "list_crashes": ["ci fake"],
+    "loglens_status": ["total_lines_read"],
+    "list_crashes": ["IllegalStateException"],
     "search_logs": [],
     "list_apps": ["dev.loglens"],
 }
@@ -98,9 +98,9 @@ def text_of(result_obj):
 
 
 def find_id(text):
-    """从 search_logs 的正文里捞一个可用的行 id（形如 id=12345 或 id: 12345 或 #12345）"""
-    for pat in (r"\bid[=:]\s*(\d{2,})", r"#(\d{3,})\b"):
-        m = re.search(pat, text)
+    """从 search_logs 的正文里捞一个可用的行 id（正文行格式是 `L<id> | ...`，L 后面就是行 id）"""
+    for pat in (r"^L(\d+)\s*\|", r"\bid[=:]\s*(\d{2,})", r"#(\d{3,})\b"):
+        m = re.search(pat, text, re.MULTILINE)
         if m:
             return int(m.group(1))
     return None
