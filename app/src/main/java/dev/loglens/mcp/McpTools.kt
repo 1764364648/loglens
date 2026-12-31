@@ -14,6 +14,7 @@ import dev.loglens.data.QuerySyntax
 import dev.loglens.data.Redact
 import dev.loglens.diag.DiagRepo
 import dev.loglens.diag.ResourceRepo
+import dev.loglens.diag.SelfLog
 import dev.loglens.service.CaptureService
 import dev.loglens.shizuku.ShellRunner
 import dev.loglens.data.Prefs
