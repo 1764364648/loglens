@@ -260,7 +260,18 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
         running.set(true)
 
         // ① 先拿到目标进程集合（客户端过滤的唯一依据）
-        val pids = runCatching { ShellRunner.pidsFor(packageName, targetUid) }.getOrDefault(emptyList())
+        //
+        // 全量模式不需要它：下面明确把 serverUidFilter 置 false，客户端也不按 pid 过滤，
+        // 抓的就是整机镜像。但这里原来是无条件跑一次 `ps` —— 真机上 `ps` 是起一个
+        // app_process 冷启动，实测 12 秒才回（logd 里能看到 ps 那个进程的 avc 记录），
+        // 于是 start_capture 早就回了「已开始采集」，内存窗口却要再等十几秒才有第一行，
+        // 调用方看到的就是「窗口是空的」。真机实测就是这么复现的：04:59:13 报开始采集，
+        // 04:59:25 才在 logd 里开出真正的读句柄。全量模式下这一趟纯属白跑。
+        val pids: List<Int> = if (globalMode) {
+            emptyList()
+        } else {
+            runCatching { ShellRunner.pidsFor(packageName, targetUid) }.getOrDefault(emptyList())
+        }
         pidSet = pids.toSet()
 
         diag(
