@@ -436,7 +436,10 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
                     if (fresh.isNotEmpty()) {
                         if (!pidLockedLogged) {
                             pidLockedLogged = true
-                            diag("已锁定目标进程 ${fresh.sorted()}，开始输出该应用的日志")
+                            diag(
+                                if (serverUidFilter) "目标 uid=$targetUid 已由 logcat 服务端过滤；本地 pid 名单 ${fresh.sorted()} 仅供参考（不含也算正常）"
+                                else "已锁定目标进程 ${fresh.sorted()}，开始输出该应用的日志"
+                            )
                         }
                     } else if (pidLockedLogged) {
                         diag("目标进程已退出，继续监听等待其重新启动")
@@ -745,7 +748,7 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
             return
         }
 
-        val acceptAll = globalMode || (serverUidFilter && !nativeMode && pidSet.isEmpty())
+        val acceptAll = globalMode || (serverUidFilter && !nativeMode)
         val scan = runCatching {
             LogcatBinaryFrames.scan(f, HISTORY_TAIL) { pid -> acceptAll || pidSet.contains(pid) }
         }.getOrNull()
@@ -904,7 +907,13 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
         Diag.ageMs = System.currentTimeMillis() - lastDataAt
         if (Diag.channel != "NATIVE" && Diag.channel != "BIN") Diag.channel = "LOGCAT"
         Diag.generation = generation
-        val acceptAll = globalMode || (serverUidFilter && !nativeMode && pidSet.isEmpty())
+        // 服务端已经按 uid 过滤过，这里不能再叠一层本地 pid 名单：
+        // 自授权通道下 ps 只能看到本应用的进程，而 logcat 子进程本身也是本应用 uid，
+        // 于是 pidsFor 常给出一份「只有 shell/logcat 子进程、没有目标应用」的名单
+        // （真机实测：target=dev.loglens(pid 25545)，名单却是 [1697, 1902]）。
+        // 叠加过滤会把目标应用真正打出来的行全部丢掉——窗口里只剩 App 自己直插的诊断行，
+        // 看起来就是「单应用模式一条日志都抓不到」。
+        val acceptAll = globalMode || (serverUidFilter && !nativeMode)
         // pid<=0 的条目一律丢：pid 为 0 说明这条要么是内核侧写的、要么解析没拿到 pid，
         // 两种情况下都无法确认它属于目标应用。原来是 `pid > 0 && !contains` 才丢，
         // 于是 pid=0 的条目全部绕过过滤 —— 真机 ver1.6.72 抓未运行的应用时 pids=0、
@@ -1072,7 +1081,7 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
                     val pid = fastPid(line)
                     // 服务端已按 uid 过滤、且拿不到进程表时不能再按 pid 掐掉，否则会把日志全丢；
                     // 全量模式同理：整机镜像，pid 过滤一律不生效
-                    val acceptAll = globalMode || (serverUidFilter && !nativeMode && pidSet.isEmpty())
+                    val acceptAll = globalMode || (serverUidFilter && !nativeMode)
                     if (pid > 0) {
                         val accept = acceptAll || pidSet.contains(pid)
                         lastAccepted = accept
