@@ -293,6 +293,14 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
         this.targetUid = uid ?: 0
         this.buffers = buffers.ifEmpty { LogBuffer.DEFAULT }
         this.includeEvents = includeEvents && LogBuffer.hasEvents(this.buffers)
+        // 上一会话的 events 状态会残留：这次 buffers 里根本没写 events，
+        // status 却还报 state=running、raw 一大堆，调用方没法判断这一轮到底采没采。
+        // 每次 start 一律先清空，由 spawnEvents 重新置位。
+        Diag.eventsState = ""
+        Diag.eventsWhy = ""
+        Diag.eventsRaw = 0
+        Diag.eventsKept = 0
+        Diag.eventsBad = 0
         this.globalMode = globalMode
         this.restartCount.set(0)
         this.pidLockedLogged = false

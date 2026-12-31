@@ -414,8 +414,9 @@ object McpTools {
             // 子进程起不来时窗口里一条 evt 都没有，原来既不在 status 里，也不在任何提示里，
             // 看起来就像「events 缓冲本来就是空的」。这里把读线程状态、读到多少行、为什么停
             // 一并报出来；timeline 退回实时 dump 也不是假的，只是不是这条会话采的。
-            o.put("events_diag", LogcatEngine.Diag.eventsLine())
-            if (args.buffers.contains(LogBuffer.EVENTS)) {
+            val askedEvents = args.buffers.contains(LogBuffer.EVENTS)
+            if (askedEvents) o.put("events_diag", LogcatEngine.Diag.eventsLine())
+            if (askedEvents) {
                 val evState = LogcatEngine.Diag.eventsState
                 if (evState != "running") {
                     o.put(
@@ -424,6 +425,13 @@ object McpTools {
                             LogcatEngine.Diag.eventsWhy.ifBlank { "读线程没起来，也没留下原因" } +
                             "）。这期间窗口里不会有 evt/ 行，`tag:evt/...` 查不到不是被挤出去了；" +
                             "timeline 会退回实时 dump events 尾部，那份数据是真的，只是不属于本次采集窗口。"
+                    )
+                } else if (LogcatEngine.Diag.eventsRaw > 0 && LogcatEngine.Diag.eventsKept == 0L) {
+                    o.put(
+                        "events_note",
+                        "注意：events 读线程在跑，读了 " + LogcatEngine.Diag.eventsRaw +
+                            " 行 events，但一行都没进窗口——这些事件要么不属于 " + args.app.packageName +
+                            "，要么不在 am_/wm_/audit 白名单里。不是 events 没有数据。"
                     )
                 }
             }
@@ -840,6 +848,13 @@ object McpTools {
                     .append(hTags.entries.joinToString("、") { "${it.key}(${it.value}行)" })
                     .append("——同进程在这个时间窗里只写了这些，不是说崩溃前只有这些动作。\n")
             }
+        } else if (diskTail.skippedNoise > 0) {
+            // 磁盘里其实有同 pid 的更早行，只是全被判成界面噪声跳过了。
+            // 这时再说「磁盘里没有更早的同 pid 行」就是假陈述，必须照实说。
+            sb.append("前因：磁盘里有 ").append(diskTail.skippedNoise)
+                .append(" 行同进程的更早记录，但全是界面噪声（evt/input_focus 这类切前后台的焦点变化），")
+                .append("与崩溃无关，已跳过——所以下面没有 H 前缀的前因行。")
+                .append("要连它们一起看用 search_logs 按 pid 查。\n")
         } else {
             sb.append("前因：磁盘日志里没有更早的同 pid 行（没开启落盘，或那段已被滚动删除），")
             sb.append("下面只有还在内存窗口内的前因。\n")
@@ -944,7 +959,16 @@ object McpTools {
         // 「内存里 7 组崩溃、161 行保留区」的情况下照样回「没有命中」——这是假否定，
         // 而且是最坏的一种：它会让调用方以为「根本没崩」。候选集并上保留区。
         val kept = AppGraph.logs.crashKept()
-        val all = (kept + window).distinctBy { it.id }.sortedBy { it.id }
+        // evt 行同样单独留了一份：整机模式下主窗口只有几十毫秒的寿命，
+        // evt 进来就被冲掉，`tag:evt/...` 于是永远 0 命中（真机 16 秒 59 万行 evt 全被冲走）。
+        // 这里并上 evt 保留区，写清来源，别让调用方以为这些行还在滑动窗口里。
+        val evtKept = AppGraph.logs.evtKept()
+        val all = (kept + evtKept + window).distinctBy { it.id }.sortedBy { it.id }
+        val evtNote = if (evtKept.isNotEmpty()) {
+            if (window.any { it.tag.startsWith("evt/") }) ""
+            else "提示：本次候选集里 evt 行来自 events 保留区（${evtKept.size} 条），" +
+                "它们已经滚出滑动窗口——整机模式下窗口只有几十毫秒的寿命，不是 events 没采到。\n"
+        } else ""
         if (all.isEmpty()) {
             return noteText + "内存窗口是空的：还没开始采集，或者刚清空过缓冲。先调 loglens_status。"
         }
@@ -1034,8 +1058,8 @@ object McpTools {
                     "也不是 events 里没这条。要看生命周期事件先用 timeline（它退回实时 dump events 尾部）。\n"
             } else ""
             return fieldHint + pidHint + evtHint +
-                "窗口 ${window.size} 行 + 崩溃保留区 ${kept.size} 行里没有命中 `$raw`。\n" +
-                noteText + procNote + tail
+                "窗口 ${window.size} 行 + 崩溃保留区 ${kept.size} 行 + events 保留区 ${evtKept.size} 行里没有命中 `$raw`。\n" +
+                noteText + evtNote + procNote + tail
         }
 
         val page = hits.drop(offset).take(limit)
@@ -1052,6 +1076,7 @@ object McpTools {
 
         val sb = StringBuilder(1024)
         sb.append("窗口 ").append(window.size).append(" 行 + 崩溃保留区 ").append(kept.size)
+            .append(" 行 + events 保留区 ").append(evtKept.size)
             .append(" 行，命中 ").append(hits.size).append(" 行（按时间从近到远）")
         sb.append("；本次返回第 ").append(offset + 1).append("–").append(offset + page.size).append(" 条")
         if (offset + page.size < hits.size) {
@@ -1059,6 +1084,7 @@ object McpTools {
         }
         sb.append("：\n")
         sb.append(noteText)
+        if (evtNote.isNotEmpty()) sb.append(evtNote)
         if (offset > 0) {
             // 翻页的隐性坑：窗口每秒都在滚，新行不断从前面挤进来，
             // 同一个 offset 两次调用指到的不是同一批行。实测「命中 N 行」在一次翻页里
@@ -1789,8 +1815,12 @@ object McpTools {
         // timeline 却回「events 日志里没有这个包的记录」——两处对同一份数据给出相反结论。
         // 只有窗口里没有 evt 行（没开 events / 刚启动）时，才去重新 dump。
         val sessionPkg = CaptureController.currentArgs()?.app?.packageName
+        // 窗口 + evt 保留区一起取：整机模式下 evt 行在滑动窗口里活不过几十毫秒，
+        // 只看窗口的话这条分支永远进不去，每次都要退回实时 dump。
+        val evtPool = (AppGraph.logs.snapshot().filter { it.tag.startsWith("evt/") } +
+            AppGraph.logs.evtKept()).distinctBy { it.id }
         val fromWindow = if (sessionPkg != null && sessionPkg == pkg) {
-            AppGraph.logs.snapshot().filter { it.tag.startsWith("evt/") }.mapNotNull { e ->
+            evtPool.mapNotNull { e ->
                 val at = CrashEpisodes.parseTime(e.time).takeIf { it > 0L }
                 val tag = e.tag.removePrefix("evt/")
                 val lv = when (tag) {
@@ -1848,8 +1878,13 @@ object McpTools {
         sb.append(limitNote)
         sb.append(pkgNote)
         if (fromWindow.isNotEmpty()) {
-            sb.append("数据来源：当前采集窗口里已读到的 events 行（共 ").append(fromWindow.size)
-                .append(" 条），没有重新 dump events 缓冲——所以这里的结论和 search_logs 是一致的。\n")
+            sb.append("数据来源：当前会话已经读到的 events 行（共 ").append(fromWindow.size)
+                .append(" 条）")
+            if (AppGraph.logs.snapshot().none { it.tag.startsWith("evt/") }) {
+                sb.append("，其中大部分来自 events 保留区——整机模式下主缓冲每秒几十万行，")
+                sb.append("滑动窗口只有几十毫秒寿命，evt 行进来就被冲掉，所以留在保留区里")
+            }
+            sb.append("。没有重新 dump events 缓冲——这里的结论和 search_logs 是一致的。\n")
         } else {
             sb.append("数据来源：实时 dump events 缓冲尾部 4000 条（窗口里还没有 events 行）。")
             // 窗口里没有 evt 行有两种原因：刚开还没进来，或者 events 根本就没在读。

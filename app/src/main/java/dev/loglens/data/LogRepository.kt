@@ -28,6 +28,18 @@ class LogRepository(private val defaultCapacity: Int = 5000) {
     private val crashKeep = ArrayDeque<LogEntry>()
 
     /**
+     * events 缓冲单独留一份。
+     *
+     * 整机模式下主缓冲每秒几十万行，5000 行的滑动窗口只有几十毫秒的寿命：
+     * 真机实测 events 线程 16 秒读到 651497 行、放进窗口 595 行，
+     * 可窗口里一条 evt 都查不到——它们进来就被下一批 main 行冲掉了。
+     * 于是 timeline 的「优先用窗口里的 evt 行」这条分支永远走不到，
+     * 每次都退回实时 dump，`tag:evt/...` 也永远 0 命中。
+     * 这里像崩溃保留区一样给 evt 一个自己的环，与主窗口的吞吐无关。
+     */
+    private val evtKeep = ArrayDeque<LogEntry>()
+
+    /**
      * [crashKeep] 里已有行的**内容指纹**集合，用来挡住重复入队。
      *
      * 坑一：pause 再 resume、或者 stop 再 start 之后，logcat 会把同一段崩溃
@@ -94,6 +106,8 @@ class LogRepository(private val defaultCapacity: Int = 5000) {
 
     /** 崩溃段最多留多少行：按崩溃量存，正常会话远达不到这个数 */
     private val CRASH_KEEP_MAX = 6000
+    /** evt 保留区容量：events 已经过包名 + am_/wm_/audit 白名单，量很小，3000 条足够覆盖一段会话 */
+    private val EVT_KEEP_MAX = 3000
 
     /** 前因环：崩溃时最多回头捞这么多行 */
     private val PRE_RING_MAX = 200
@@ -157,6 +171,11 @@ class LogRepository(private val defaultCapacity: Int = 5000) {
             // 滚动前因环：与界面可见性无关，熄屏/后台也要能回头捞
             preRing.addLast(entry)
             while (preRing.size > PRE_RING_MAX) preRing.removeFirst()
+            // evt 行单独留：主窗口再快也冲不掉它
+            if (entry.tag.startsWith("evt/")) {
+                evtKeep.addLast(entry)
+                while (evtKeep.size > EVT_KEEP_MAX) evtKeep.removeFirst()
+            }
             // 崩溃头开启一段，后面的续行（堆栈体）跟着一起留；遇到普通行就收尾
             if (crash) {
                 tailLeft = TAIL_ROWS
@@ -254,6 +273,9 @@ class LogRepository(private val defaultCapacity: Int = 5000) {
     /** 内存里还留着的崩溃段（旧→新）。「只看崩溃」要能看到滚出主缓冲的那几次 */
     fun crashKept(): List<LogEntry> = synchronized(lock) { ArrayList(crashKeep) }
 
+    /** evt 保留区（旧→新）。窗口被主缓冲冲掉后，timeline / search_logs 还能从这里看到事件行 */
+    fun evtKept(): List<LogEntry> = synchronized(lock) { ArrayList(evtKeep) }
+
     /**
      * 给 AI 分析用的内存证据池（旧→新）：崩溃本体 + 崩溃前后上下文 + 系统侧关键行。
      *
@@ -296,6 +318,7 @@ class LogRepository(private val defaultCapacity: Int = 5000) {
     fun clear() {
         synchronized(lock) {
             buffer.clear()
+            evtKeep.clear()
             pending.clear()
             crashKeep.clear()
             crashKeepFp.clear()
