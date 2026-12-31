@@ -147,37 +147,81 @@ timeout 30 "$ADB" kill-server >/dev/null 2>&1
 
 # ---------- 2. 建 AVD 并启动 ----------
 head_ "建 AVD"
-# avdmanager 的输出必须自己单独落盘：上一版它和 sdkmanager 的下载进度挤在同一个
-# $SDK_LOG 里，失败时 tail 出来的全是 "[===  ] 34% Unzipping..."，真正的原因一个字看不见。
-# 参数组合做三次尝试：不同镜像/不同 cmdline-tools 版本对 --abi、-d 的接受度不一样，
-# 与其一轮一轮试，不如一次把三种都试完，一次 run 就能定位。
+# avdmanager 在非交互环境里很不靠谱：它会问你 "Do you wish to create a custom hardware
+# profile? [no]"，喂了 echo no 也照样可能「退出码 0 但什么都没建」（这一轮就是这样：
+# 退出码 0，$HOME/.android/avd/loglens_ci.avd 根本不存在）。
+# 所以策略改成：avdmanager 只当尝试，最终以「config.ini 真的在」为准，不认就直接手写。
+#
+# 另外 AVD 的落地目录不一定是 $HOME/.android/avd：avdmanager / emulator 都会先看
+# ANDROID_AVD_HOME，runner 上这个变量可能已被设走，硬编码 HOME 路径就是自找失败。
 AVD_LOG=/tmp/avd.log
 : > "$AVD_LOG"
-AVD_DIR="$HOME/.android/avd"
-clean_avd() { rm -rf "$AVD_DIR/$AVD.avd" "$AVD_DIR/$AVD.ini"; }
-# avdmanager 根本没有 --sdk_root 这个参数（那是 sdkmanager 的），
-# 传了它会直接 Error: Flag '--sdk_root=...' is not a valid global flag 然后退出 1 ——
-# 这就是前 4 轮一直死在这里的真正原因。它只认 ANDROID_SDK_ROOT / ANDROID_HOME 环境变量。
-export ANDROID_SDK_ROOT="$SDK"
-export ANDROID_HOME="$SDK"
+AVD_DIR="${ANDROID_AVD_HOME:-$HOME/.android/avd}"
+log "AVD 目录=$AVD_DIR（ANDROID_AVD_HOME=${ANDROID_AVD_HOME:-未设置}）"
+mkdir -p "$AVD_DIR"
+
+avd_ok() { [ -f "$AVD_DIR/$AVD.avd/config.ini" ]; }
+
 try_avd() {
   printf '\n--- 尝试: create avd %s\n' "$*" >> "$AVD_LOG"
   ( set +o pipefail
-    echo no | timeout 180 "$AM" create avd -n "$AVD" "$@" --force ) >> "$AVD_LOG" 2>&1
+    printf 'no\n' | timeout 180 "$AM" create avd -n "$AVD" "$@" --force ) >> "$AVD_LOG" 2>&1
 }
-AVD_RC=1
-try_avd -k "$IMG" --abi x86_64 && AVD_RC=0
-if [ "$AVD_RC" -ne 0 ]; then
-  clean_avd; try_avd -k "$IMG" && AVD_RC=0
+
+try_avd -k "$IMG" --abi x86_64
+avd_ok || { rm -rf "$AVD_DIR/$AVD.avd" "$AVD_DIR/$AVD.ini"; try_avd -k "$IMG"; }
+avd_ok || { rm -rf "$AVD_DIR/$AVD.avd" "$AVD_DIR/$AVD.ini"; try_avd -k "$IMG" -d pixel_5; }
+tail -20 "$AVD_LOG"
+
+# 兜底：手写 AVD（不依赖 avdmanager 的交互/版本差异）。
+# image.sysdir.1 是相对 ANDROID_SDK_ROOT 的路径，tag.id 决定系统按哪个镜像起。
+if ! avd_ok; then
+  log "avdmanager 三种组合都没留下 config.ini，改为手写 AVD 配置"
+  REL="${IMG#system-images;}"          # android-33;aosp_atd;x86_64
+  API="${REL%%;*}"; REST="${REL#*;}"; TAG="${REST%%;*}"; ABI="${REST##*;}"
+  mkdir -p "$AVD_DIR/$AVD.avd"
+  cat > "$AVD_DIR/$AVD.ini" <<INI
+avd.ini.encoding=UTF-8
+path=$AVD_DIR/$AVD.avd
+path.rel=avd/$AVD.avd
+target=$API
+INI
+  cat > "$AVD_DIR/$AVD.avd/config.ini" <<CFG
+AvdId=$AVD
+avd.ini.displayname=$AVD
+avd.ini.encoding=UTF-8
+abi.type=$ABI
+hw.cpu.arch=$ABI
+hw.cpu.ncore=2
+hw.ramSize=2048
+vm.heapSize=256
+disk.dataPartition.size=2G
+image.sysdir.1=system-images/$API/$TAG/$ABI/
+tag.id=$TAG
+tag.display=$TAG
+hw.gpu.enabled=no
+hw.gpu.mode=off
+hw.audioInput=no
+hw.audioOutput=no
+hw.keyboard=yes
+hw.lcd.density=160
+hw.lcd.width=1080
+hw.lcd.height=1920
+hw.mainKeys=no
+hw.sdCard=no
+hw.camera.back=none
+hw.camera.front=none
+skin.name=1080x1920
+skin.path=1080x1920
+runtime.network.latency=none
+runtime.network.speed=full
+showDeviceFrame=no
+CFG
+  log "手写完成：image.sysdir.1=system-images/$API/$TAG/$ABI/"
 fi
-if [ "$AVD_RC" -ne 0 ]; then
-  clean_avd; try_avd -k "$IMG" -d pixel_5 && AVD_RC=0
-fi
-log "avdmanager 退出码=$AVD_RC"
-tail -30 "$AVD_LOG"
-[ "$AVD_RC" -eq 0 ] || die "avdmanager 三种参数组合都没建成 AVD（原文见上）"
-[ -f "$AVD_DIR/$AVD.avd/config.ini" ] || die "AVD 目录没建出来：$AVD_DIR/$AVD.avd"
-log "AVD 已建：$(grep -E 'image.sysdir|abi.type|hw.cpu.arch' "$AVD_DIR/$AVD.avd/config.ini" | tr '\n' ' ')"
+
+avd_ok || die "AVD 最终还是没有 config.ini（$AVD_DIR/$AVD.avd），avdmanager 原文见 /tmp/avd.log"
+log "AVD 就绪：$(grep -E 'image.sysdir|abi.type|tag.id' "$AVD_DIR/$AVD.avd/config.ini" | tr '\n' ' ')"
 
 head_ "启动模拟器"
 nohup "$SDK/emulator/emulator" -avd "$AVD" \
