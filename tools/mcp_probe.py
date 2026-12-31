@@ -27,6 +27,7 @@ def inject_crash(adb):
     上一轮把崩溃注在 start_capture *之前*，结果 list_crashes 必然空——
     崩溃保留区只收采集开始之后的段。那是脚本顺序错，不是工具坏。
     """
+    print("[probe] 注入崩溃用的 adb=%r" % adb)
     lines = [
         "FATAL EXCEPTION: main",
         "Process: com.example.cifake, PID: 4321",
@@ -38,11 +39,13 @@ def inject_crash(adb):
         try:
             # 整条命令作为单个参数交给 adb，内部单引号保住空格和括号：
             # 拆成多个参数时远端 sh 会把 ( ) 当语法，上一轮就这么丢了两条栈帧。
-            subprocess.run([adb, "shell", "log -p F -t AndroidRuntime '%s'" % ln],
-                           check=False, timeout=30,
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        except Exception:
-            pass
+            r = subprocess.run([adb, "shell", "log -p F -t AndroidRuntime '%s'" % ln],
+                               check=False, timeout=30, capture_output=True, text=True)
+            # 静默吞掉返回值等于放弃取证：上一轮这里没输出，只能靠猜「到底注没注进去」。
+            print("[probe]   log %-46s rc=%s out=%r err=%r"
+                  % (ln[:46], r.returncode, (r.stdout or "")[:60], (r.stderr or "")[:90]))
+        except Exception as e:
+            print("[probe]   log %-46s 异常 %s: %s" % (ln[:46], type(e).__name__, e))
 
 # 13 个工具，按 tools/list 的顺序。value 是调用参数；
 # "__from_search__" 表示要把上一步 search_logs 结果里第一条的 id 填进来。
@@ -52,10 +55,10 @@ CASES = [
     # 那是脚本自己的顺序错误，不该算成工具的 bug。
     ("start_capture", {"package": "dev.loglens", "global_mode": True, "save_to_file": False}),
     ("search_logs", {"limit": 5, "query": "ci fake"}),
-    # 注入的正文查不到时，必须能看一眼窗口里到底躺着什么：
-    # 空 query 就是「把最新 5 行原样列出来」。没有这一步，只能猜是 tag 匹配坏了
-    # 还是行根本没进窗口 —— 真机上这两种表现一模一样。
-    ("search_logs", {"limit": 5, "query": ""}),
+    # 注入的正文查不到时，必须能看一眼窗口里到底躺着什么。
+    # 空 query 会被工具正确拒掉（"query 不能为空"），所以用一个必然有结果的宽条件：
+    # level:f 只按 FATAL 级别筛，注入的 5 行全是 F，一条都筛不出来就说明行真没进窗口。
+    ("search_logs", {"limit": 5, "query": "level:f"}),
     ("get_context", {"id": "__from_search__", "before": 1, "after": 1}),
     ("list_crashes", {"limit": 5}),
     ("get_crash", {"index": 0}),

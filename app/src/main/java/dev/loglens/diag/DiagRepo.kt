@@ -535,9 +535,9 @@ object DiagRepo {
     fun binderStats(onlyPid: Int? = null): Pair<List<Binder>, String> {
         // -t 15000 + 30s 超时在真机上实测不成立：真机（ATD 镜像）上这条命令硬是耗满 30 秒，
         // 工具看起来像卡死。这个工具只按 tag 聚前 12 名，2000 行完全够，超时收到 12 秒。
-        // -t 2000 在真机上仍然吃满 12 秒：logcat 是 app_process 冷启动，扫这么大一段就是要这么久。
-        // 这个工具只按 tag 聚前 12 名，400 行足够，超时再收到 6 秒。
-        val r = ShellRunner.exec("logcat -b main,system -d -v threadtime -t 400 2>&1", 6_000)
+        // 只读 main 一个 buffer：binder 的 tag 全在 main 里，system 只会让 logcat 多扫一遍
+        // ring buffer 索引。实测 ATD 镜像上 -b main,system -t 400 依然吃满 6 秒超时。
+        val r = ShellRunner.exec("logcat -b main -d -v threadtime -t 300 2>&1", 5_000)
         val lines = r.stdout.lineSequence().mapNotNull { line ->
             val t = line.trim()
             val m = MAIN_LINE.find(t) ?: return@mapNotNull null
