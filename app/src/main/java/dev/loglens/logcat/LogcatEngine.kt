@@ -523,8 +523,9 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
                         diag("日志通道被系统限制（AP 日志未开），打开后会自动恢复，无需重启本 App")
                     } else {
                         diag(
-                            "已 ${(now - lastDataAt) / 1000} 秒没有任何日志输出（进程存活，" +
-                                "已扫描 ${scanned.get()} 行 / 命中 ${matched.get()} 行）"
+                            "已 ${(now - lastDataAt) / 1000} 秒没有新的日志输出（logcat 进程存活）" +
+                                "——本次读流共收到 ${scanned.get()} 行，窗口里累计命中 ${matched.get()} 行" +
+                                "（累计值含更早的行，不是这一轮扫到的，两者不矛盾）"
                         )
                     }
                 }

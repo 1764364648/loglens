@@ -479,12 +479,34 @@ object McpTools {
             }
         }
         if (snap.isNotEmpty()) {
-            o.put("window_oldest_time", snap.last().time)
-            o.put("window_newest_time", snap.first().time)
+            // 首尾行不等于最早/最晚行：events 流会把目标应用在缓冲里存放的几天历史一次性回放，
+            // 与实时 main 行混在一份 5000 行窗口里。真机实测 oldest=02:31:13 反而比
+            // newest=02:27:04 更晚，lag 报 283 秒而实际最新行已落后 4 分多钟。
+            // 所以按整个窗口的真实最小/最大时间算，并说明窗口时间不连续。
+            var minMs = Long.MAX_VALUE
+            var maxMs = 0L
+            var minT = ""
+            var maxT = ""
+            for (e in snap) {
+                val ms = CrashEpisodes.parseTime(e.time)
+                if (ms <= 0L) continue
+                if (ms < minMs) { minMs = ms; minT = e.time }
+                if (ms > maxMs) { maxMs = ms; maxT = e.time }
+            }
+            val mixed = minMs != Long.MAX_VALUE && CrashEpisodes.parseTime(snap.first().time) != maxMs
+            o.put("window_oldest_time", if (minT.isNotEmpty()) minT else snap.last().time)
+            o.put("window_newest_time", if (maxT.isNotEmpty()) maxT else snap.first().time)
             // 实测：刚 start_capture 6 秒时，窗口最新一行是 8 分钟前的——采集正在补
             // 「采集启动之前」那段历史，窗口会一直往前追，追平后才滚到实时。
             // 不写这一条，调用方看到窗口时间和现在差 8 分钟，只会认为数据丢了/卡住了。
-            val newestMs = CrashEpisodes.parseTime(snap.first().time)
+            val newestMs = if (maxMs > 0L) maxMs else CrashEpisodes.parseTime(snap.first().time)
+            if (mixed) {
+                o.put(
+                    "window_order_note",
+                    "窗口里历史回填和实时行混在一起，时间不连续（events 流会把目标应用在缓冲里的旧事件一起读进来）。" +
+                        "oldest/newest 给的是窗口内真实的最早/最晚时间；要查某一段时间用 search_logs 的 age:10m 收窄。"
+                )
+            }
             if (newestMs > 0L) {
                 val lagSec = (System.currentTimeMillis() - newestMs) / 1000
                 o.put("window_lag_sec", lagSec)
@@ -823,6 +845,15 @@ object McpTools {
                     "0 命中不代表目标没打日志、没崩溃；结论与开法见 loglens_status 的 log_channel_note。\n"
             )
         }
+        // `level:i|w` 里的 `w` 是裸字面量（按正文匹配），不是 level:w。
+        // 真机实测 `level:i|w` 命中整窗 2483 行，而单独查 `level:w` 是 0 行——两者完全不是一回事。
+        val bareLevel = Regex("""(?:\||\(|\s|^)([vVdDiIwWeEfF])(?=$|[|)&])""").find(raw)
+        if (bareLevel != null && Regex("""(?:^|[\s&|(])-?level:""").containsMatchIn(raw)) {
+            notes.append("注意：查询里有单个级别字母 `").append(bareLevel.groupValues[1])
+                .append("`，它被当成普通关键词（按正文匹配）在搜，不是 `level:")
+                .append(bareLevel.groupValues[1].lowercase()).append("`。")
+                .append("要按级别或写成 level:i|level:w，或 (level:i|level:w)。\n")
+        }
         val noteText = notes.toString()
 
         // 本应用这一条 pid→包名不靠 ps：进程 pid 在本次运行内固定，每次现钉一次最省心。
@@ -906,7 +937,22 @@ object McpTools {
                         "表每十几秒刷新一次，刚启动的进程可能还不在表里。）\n"
                 }
             }
-            return "窗口 ${window.size} 行 + 崩溃保留区 ${kept.size} 行里没有命中 `$raw`。\n" +
+            // 写了冒号但一个字段都没认出来：解析器会把整串当普通关键词去匹配正文，
+            // 于是「乱写:::」这种回的是「没有命中」，读起来像「查过但没有」，
+            // 实际是「这句话根本没被当成条件」。
+            val fieldHint = if (raw.contains(":") && !Regex("""(?:^|[\s&|(])-?[A-Za-z~]+:""").containsMatchIn(raw)) {
+                "注意：这句里有冒号，但没认出任何过滤字段，整串被当成普通关键词去匹配正文了。" +
+                    "想按字段筛要写 tag: / tag~: / message: / level: / pid: / package: / is: / age:。\n"
+            } else ""
+            // `pid:` 在 events 行上永远命中 0：events 由 system_server 写出，行首括号里是系统 pid，
+            // 不是目标应用的 pid。真机实测 `pid:10461` 0 命中，而同一个包里 tag:evt 有 871 行。
+            val pidHint = if (Regex("""(?:^|[\s&|(])-?pid:""").containsMatchIn(raw) &&
+                window.any { it.tag.startsWith("evt/") }
+            ) {
+                "注意：窗口里有 evt/ 事件行，但它们的 pid 是写出事件的服务（system_server），" +
+                    "不是目标应用的 pid，所以 `pid:` 筛不到它们。要按包查事件用 tag:evt，或在 timeline 里按 package 看。\n"
+            } else ""
+            return fieldHint + pidHint + "窗口 ${window.size} 行 + 崩溃保留区 ${kept.size} 行里没有命中 `$raw`。\n" +
                 noteText + procNote + tail
         }
 
@@ -1122,11 +1168,31 @@ object McpTools {
         sb.append("窗口内第 ").append(idx + 1).append("/").append(all.size).append(" 行，")
             .append("下面是 ").append(all[from].time).append(" → ").append(all[to].time)
             .append(" 的 ").append(to - from + 1).append(" 行，命中行前标 `>>`：\n")
+        // 窗口把 events 回放的历史和实时 main 行混在一起，行号相邻不等于时间相邻：
+        // 真机实测 31 行「上下文」跨了 26 分钟。不标出来的话，读的人会当成同一段。
+        var prevMs = 0L
+        var gaps = 0
         for (i in from..to) {
             val e = all[i]
+            val ms = CrashEpisodes.parseTime(e.time)
+            if (prevMs > 0L && ms > 0L) {
+                val d = ms - prevMs
+                if (d > 60_000L || d < -1_000L) {
+                    sb.append("   ⋯ 与上一行相差 ")
+                        .append(if (d < 0) "倒退 " else "")
+                        .append(String.format(java.util.Locale.US, "%.0f 秒", kotlin.math.abs(d) / 1000.0))
+                        .append("（窗口混了历史回填，行号相邻不等于时间相邻）\n")
+                    gaps++
+                }
+            }
+            if (ms > 0L) prevMs = ms
             var line = if (redactOn) Redact.redact(format(e)) else format(e)
             if (line.length > MAX_LINE_CHARS) line = line.take(MAX_LINE_CHARS) + " …[截断]"
             sb.append(if (i == idx) ">> L" else "   L").append(e.id).append(" | ").append(line).append('\n')
+        }
+        if (gaps > 0) {
+            sb.append("说明：上面有 $gaps 处时间断点，说明这段不是连续时间流。")
+                .append("要真正的「同一时刻前后文」用 search_logs 加 age:30s 收窄，再逐条 get_context。\n")
         }
         return sb.toString()
     }
@@ -1292,6 +1358,19 @@ object McpTools {
             // events 侧已有包名边界 + am_/wm_/audit 白名单，不会把窗口灌满。
             LogBuffer.parse(prefs.buffers) + LogBuffer.EVENTS
         }
+        // buffers 传了空串（"" / []）时原来是静默走默认，调用方以为「一个缓冲都没开」。
+        // kernel / radio 在这类机器上常常根本没有或读不到，也要先说清，别让它看起来像采集失败。
+        val buffersNote = buildString {
+            if (a.has("buffers") && buffersArg.isBlank()) {
+                append("注意：buffers 传的是空值，已按默认 ${LogBuffer.encode(buffers)} 处理。\n")
+            }
+            val asked = buffers.map { it.id }
+            val weak = asked.filter { it == "kernel" || it == "radio" }
+            if (weak.isNotEmpty()) {
+                append("注意：${weak.joinToString("、")} 缓冲在多数手机上是空的或需要内核/root 支持，")
+                append("读不到就是 0 行——不是采集失败。精确定位问题一般只要 main,system,crash,events。\n")
+            }
+        }
         // 显式在 buffers 里点了 events，就必须真的起 events 流；原来只看 prefs.includeEvents，
         // App 里那个开关关着的时候，传 buffers 含 events 会静默不起流，timeline 永远是空。
         val includeEvents = prefs.includeEvents || globalMode || buffers.contains(LogBuffer.EVENTS)
@@ -1412,6 +1491,7 @@ object McpTools {
                 "窗口是否在涨，以 loglens_status 的 window_lines 为准。\n")
         }
         sb.append("缓冲区：").append(LogBuffer.encode(buffers)).append('\n')
+        if (buffersNote.isNotEmpty()) sb.append(buffersNote)
         sb.append("落盘：").append(if (saveToFile) "开（追加到本地 .log）" else "关（只在内存窗口）").append('\n')
         sb.append("\n等 2~3 秒再 loglens_status 看 capturing 和 total_lines_read；" +
             "如果 failed，status 里的 reason 会写清是哪一条通道没就位。")
@@ -1615,7 +1695,26 @@ object McpTools {
         val rawLimit = a.optInt("limit", 60)
         val limit = rawLimit.coerceIn(1, 300)
         val limitNote = limitNoteOf(rawLimit, 1, 300, limit)
-        val marks = DiagRepo.timeline(pkg, limit = 4000)
+        // 优先用会话里已经读到的 evt/ 行。DiagRepo.timeline 每次都重新 dump events 的
+        // 尾部 4000 行，真机实测同一时刻 search_logs 命中 345 条 evt/wm_，
+        // timeline 却回「events 日志里没有这个包的记录」——两处对同一份数据给出相反结论。
+        // 只有窗口里没有 evt 行（没开 events / 刚启动）时，才去重新 dump。
+        val sessionPkg = CaptureController.currentArgs()?.app?.packageName
+        val fromWindow = if (sessionPkg != null && sessionPkg == pkg) {
+            AppGraph.logs.snapshot().filter { it.tag.startsWith("evt/") }.mapNotNull { e ->
+                val at = CrashEpisodes.parseTime(e.time).takeIf { it > 0L }
+                val tag = e.tag.removePrefix("evt/")
+                val lv = when (tag) {
+                    "am_proc_start" -> 1
+                    "am_kill", "am_proc_died" -> 2
+                    "am_anr", "am_crash", "am_low_memory" -> 3
+                    else -> 0
+                }
+                DiagRepo.Mark(at, tag, e.message.take(200), lv)
+            }.sortedBy { it.at ?: 0L }
+        } else emptyList()
+        val marks = if (fromWindow.isNotEmpty()) fromWindow.takeLast(300)
+        else DiagRepo.timeline(pkg, limit = 4000)
         if (marks.isEmpty()) {
             // 包名根本不存在时，下面那三条「可能原因」全是假原因。
             // app_profile / resource_report 都会先报「找不到包」，timeline 原来不报：
@@ -1641,9 +1740,10 @@ object McpTools {
                     "再 start_capture 时把 events 加进 buffers（例如 buffers:\"main,system,crash,events\"，逗号串）。"
             }
             return@withDiag limitNote + "events 日志里没有 $pkg 的记录（本次 buffers 含 events）。\n" +
-                "可能原因：① 事件发生在本次采集开始之前；② 这台机器的 events 缓冲已经被别的进程冲掉了；" +
-                "③ 这个包这段时间确实没有启停。\n" +
-                "先用 search_logs 查 `tag:am_proc_start & package:$pkg` 交叉核对。"
+                "先说口径：timeline 每次都重新 dump events 缓冲的**最近 4000 条**，" +
+                "比这更早的事件看不到——所以它可能「刚才有、这次没有」，那是缓冲尾部滚过去了，不是采集坏了。\n" +
+                "其余可能原因：① 事件发生在本次采集开始之前且已被挤出尾部；② 这个包这段时间确实没有启停。\n" +
+                "要按时间范围查就用 search_logs，例如 `tag:am_proc_start & package:$pkg`，配 age:30m 收窄。"
         }
         // 只按时间取最近 N 条会让关键事件被噪声挤掉：实测 300 条 events 里
         // 启动/终止/异常只有 5 条，其余全是 input_focus（同一秒能刷七八条），
@@ -1658,6 +1758,12 @@ object McpTools {
         val sb = StringBuilder(512)
         sb.append(limitNote)
         sb.append(pkgNote)
+        if (fromWindow.isNotEmpty()) {
+            sb.append("数据来源：当前采集窗口里已读到的 events 行（共 ").append(fromWindow.size)
+                .append(" 条），没有重新 dump events 缓冲——所以这里的结论和 search_logs 是一致的。\n")
+        } else {
+            sb.append("数据来源：实时 dump events 缓冲尾部 4000 条（窗口里还没有 events 行）。\n")
+        }
         sb.append(pkg).append(" 与会话相关的 events 共 ").append(marks.size).append(" 条，")
             .append("其中进程级启停与异常（启动/强制停止/ANR/崩溃）").append(core.size).append(" 条")
         if (core.size > keepCore.size) sb.append("，只列最近 ").append(keepCore.size)
@@ -1846,10 +1952,18 @@ object McpTools {
      */
     private fun spanSecondsOf(list: List<LogEntry>): Double? {
         if (list.size < 2) return null
-        val a = CrashEpisodes.parseTime(list.first().time)
-        val b = CrashEpisodes.parseTime(list.last().time)
-        if (a <= 0L || b <= 0L) return null
-        return kotlin.math.abs(a - b) / 1000.0
+        // 首尾相减只在「窗口按时间有序」时才对。events 回放会把几天前的行混进来，
+        // 实测首尾相减算出 248 秒，而窗口真正的跨度是 33827 秒。这里取真实 min/max。
+        var minMs = Long.MAX_VALUE
+        var maxMs = 0L
+        for (e in list) {
+            val ms = CrashEpisodes.parseTime(e.time)
+            if (ms <= 0L) continue
+            if (ms < minMs) minMs = ms
+            if (ms > maxMs) maxMs = ms
+        }
+        if (minMs == Long.MAX_VALUE || maxMs <= 0L) return null
+        return (maxMs - minMs) / 1000.0
     }
 
     /** 与界面列表、AI 弹窗完全相同的行格式，用户能用同一串文本在两处对着看 */

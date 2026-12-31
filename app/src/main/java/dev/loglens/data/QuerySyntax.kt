@@ -106,16 +106,46 @@ object QuerySyntax {
         val sb = StringBuilder()
         var i = 0
         var quoted = false
+        var rgxDepth = 0
 
         fun flush() {
             if (sb.isNotEmpty()) {
                 out.add(Tok.Word(sb.toString()))
                 sb.setLength(0)
             }
+            rgxDepth = 0
         }
 
         while (i < raw.length) {
             val c = raw[i]
+            // 正则字段（tag~: / message~: / line~:）的值里括号、| 都是正则自己的语法。
+            // 原来一律按分组符切，真机实测 `tag~:wm_(x|y)` 的结果与 `tag~:wm_` 一模一样
+            // （括号里的内容被当成独立分组丢掉），`tag~:(?i)wm_` 直接报「后面缺少值」。
+            val w = sb.toString()
+            val inRegexField = rgxDepth > 0 ||
+                w.startsWith("tag~:") || w.startsWith("message~:") || w.startsWith("line~:")
+            if (!quoted && inRegexField && (c == '(' || c == ')' || c == '&' || c == '|')) {
+                when (c) {
+                    '(' -> {
+                        sb.append('(')
+                        rgxDepth++
+                    }
+                    ')' -> if (rgxDepth > 0) {
+                        sb.append(')')
+                        rgxDepth--
+                    } else {
+                        flush(); out.add(Tok.RParen)
+                    }
+                    '&' -> if (rgxDepth > 0) sb.append('&') else {
+                        flush(); out.add(Tok.And)
+                    }
+                    else -> if (rgxDepth > 0) sb.append('|') else {
+                        flush(); out.add(Tok.Or)
+                    }
+                }
+                i++
+                continue
+            }
             when {
                 c == '"' -> {
                     quoted = !quoted
