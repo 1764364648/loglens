@@ -76,24 +76,26 @@ object LiblogReader {
 
     /**
      * 解码一批。格式与 native 侧写入严格对应：
-     * u8 prio | i32 pid | i32 tid | u32 sec | u32 nsec | u16 tagLen | tag | u16 msgLen | msg
+     * 1.6.100 起中间多了 i32 uid（logged uid，v1 帧为 -1）：
+     * u8 prio | i32 pid | i32 tid | u32 sec | u32 nsec | i32 uid | u16 tagLen | tag | u16 msgLen | msg
      *
      * 复用一块 scratch 字节数组给 tag / msg 用，避免每行再分两次小数组。
      */
     fun decode(
         buf: ByteBuffer,
         byteCount: Int,
-        sink: (prio: Int, pid: Int, tid: Int, nanos: Long, tag: String, msg: String) -> Unit
+        sink: (prio: Int, pid: Int, tid: Int, nanos: Long, tag: String, msg: String, uid: Int) -> Unit
     ) {
         if (buf.order() != java.nio.ByteOrder.LITTLE_ENDIAN) buf.order(java.nio.ByteOrder.LITTLE_ENDIAN)
         var i = 0
-        while (i + 21 <= byteCount) {
+        while (i + 25 <= byteCount) {
             val prio = buf.get(i).toInt() and 0xFF
             i += 1
             val pid = buf.getInt(i); i += 4
             val tid = buf.getInt(i); i += 4
             val sec = buf.getInt(i).toLong() and 0xFFFFFFFFL; i += 4
             val nsec = buf.getInt(i).toLong() and 0xFFFFFFFFL; i += 4
+            val uid = buf.getInt(i); i += 4
             val tagLen = buf.getShort(i).toInt() and 0xFFFF; i += 2
             if (i + tagLen + 2 > byteCount) return
             val tag = if (tagLen == 0) "" else {
@@ -112,7 +114,7 @@ object LiblogReader {
                 String(scratch, 0, msgLen, Charsets.UTF_8)
             }
             i += msgLen
-            sink(prio, pid, tid, sec * 1_000_000_000L + nsec, tag, msg)
+            sink(prio, pid, tid, sec * 1_000_000_000L + nsec, tag, msg, uid)
         }
     }
 

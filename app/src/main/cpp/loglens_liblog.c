@@ -59,7 +59,12 @@ static int ensure_symbols(void) {
 }
 
 // 一批的编码格式（小端，逐条）：
-//   u8 prio | i32 pid | i32 tid | u32 sec | u32 nsec | u16 tagLen | tag | u16 msgLen | msg
+//   1.6.100 起在 nsec 后面多给 4 字节 logged uid：
+//   u8 prio | i32 pid | i32 tid | u32 sec | u32 nsec | i32 uid | u16 tagLen | tag | u16 msgLen | msg
+//   为什么要 uid：自授权（只有本进程的 READ_LOGS 权限位）时 `ps` 只看得见自己，
+//   pidSet 恒空，单应用模式按 pid 就永远筛不出目标行——真机实测 liblog 直读 2 秒扫了
+//   104 万行、窗口却一条没有。uid 就在 logger_entry 头里（hdr>=24 时 offset 20），
+//   拿到它就能直接按 uid 筛，不需要知道目标进程号。
 // 字节序与 Android 上的 ARM 一致，Kotlin 侧按同样的顺序读。
 static inline void put_u16(uint8_t *p, uint16_t v) { memcpy(p, &v, 2); }
 static inline void put_i32(uint8_t *p, int32_t v) { memcpy(p, &v, 4); }
@@ -227,6 +232,8 @@ Java_dev_loglens_logcat_LiblogReader_nativeReadBatch(
         int32_t tid = (int32_t) get_u32(entry + 8);
         uint32_t sec = get_u32(entry + 12);
         uint32_t nsec = get_u32(entry + 16);
+        // logger_entry v2/v3/v4 在 offset 20 起带 euid；v1（hdr=20）没有，给 -1
+        int32_t uid = (hdr >= 24) ? (int32_t) get_u32(entry + 20) : -1;
 
         if ((int) hdr + (int) len > got) {
             if (written > 0) break;
@@ -243,7 +250,7 @@ Java_dev_loglens_logcat_LiblogReader_nativeReadBatch(
         if (msgOff > (int) len) continue;
         int msgLen = (int) len - msgOff;
 
-        int need = 1 + 4 + 4 + 4 + 4 + 2 + tagLen + 2 + msgLen;
+        int need = 1 + 4 + 4 + 4 + 4 + 4 + 2 + tagLen + 2 + msgLen;
         if (written + need > capacity) {
             if (written > 0) break;
             pthread_mutex_unlock(&s->mu);
@@ -259,6 +266,8 @@ Java_dev_loglens_logcat_LiblogReader_nativeReadBatch(
         put_u32(w, sec);
         w += 4;
         put_u32(w, nsec);
+        w += 4;
+        put_i32(w, uid);
         w += 4;
         put_u16(w, (uint16_t) tagLen);
         w += 2;

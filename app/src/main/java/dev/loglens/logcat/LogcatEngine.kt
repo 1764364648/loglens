@@ -618,16 +618,16 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
                 // 而自授权通道下 ps 只看得见本应用，别的应用 pidSet 恒为空 ——
                 // 单应用模式就等于一条都抓不到。真机实测（HONOR AAP-AN00 / Android 16）：
                 // 抓 com.adguard.android 时 pids=0、窗口空；抓 dev.loglens 才有 pids=1。
-                if (serverUidFilter) {
-                    diag(
-                        "设备 logcat 支持 --uid：单应用模式改走子进程按 uid=$targetUid 服务端过滤" +
-                            "（liblog 直读没有 uid 过滤能力）"
-                    )
-                } else if (LiblogReader.probe() && spawnNative(gen)) {
+                // liblog 直读优先，而且现在它自己就能按 uid 筛（1.6.100 起 native 把
+                // logger_entry 头里的 euid 一起交上来）。原来这里是「设备支持 --uid 就
+                // 让给 logcat 子进程」，真机实测两头都空：`--uid` 子进程在这台荣耀上
+                // 一条都不吐（历史落盘零字节），而直读其实在 2 秒里扫了 104 万行、
+                // 只因 pidSet 空被全丢掉。既然直读能拿到 uid，就别再去求 logcat 了。
+                if (LiblogReader.probe() && spawnNative(gen)) {
                     return true
                 } else if (!nativeSkipLogged) {
                     nativeSkipLogged = true
-                    diag("本机 liblog 没有导出读日志的符号，改用 logcat -B 二进制条目（同样不做文本格式化）")
+                    diag("本机 liblog 没有导出读日志的符号，改用 logcat 子进程（文本流，按 uid/pid 过滤）")
                 }
             } else if (!permits && !hasBetter && !nativeSkipLogged) {
                 nativeSkipLogged = true
@@ -1005,8 +1005,8 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
                     break
                 }
                 lastDataAt = System.currentTimeMillis()
-                LiblogReader.decode(buf, n) { prio, pid, tid, nanos, tag, msg ->
-                    emitNative(prio, pid, tid, nanos, tag, msg)
+                LiblogReader.decode(buf, n) { prio, pid, tid, nanos, tag, msg, uid ->
+                    emitNative(prio, pid, tid, nanos, tag, msg, uid)
                 }
             }
         } catch (t: Throwable) {
@@ -1036,6 +1036,7 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
         nanos: Long,
         tag: String,
         msg: String,
+        uid: Int = -1,
         historical: Boolean = false
     ) {
         scanned.incrementAndGet()
@@ -1052,11 +1053,16 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
         // 叠加过滤会把目标应用真正打出来的行全部丢掉——窗口里只剩 App 自己直插的诊断行，
         // 看起来就是「单应用模式一条日志都抓不到」。
         val acceptAll = globalMode || (serverUidFilter && !nativeMode)
+        // liblog 直读拿得到条目的 logged uid（v2+ 帧头的 euid），所以在单应用模式下
+        // 不必知道目标进程号也能筛：uid 对上就收。这是自授权通道能工作的唯一判据——
+        // 真机实测（HONOR AAP-AN00 / Android 17）只有本进程 READ_LOGS 时 `ps` 看不见别的应用，
+        // pidSet 恒空，于是直读 2 秒扫了 104 万行、窗口里一条目标行都没有。
+        val uidMatch = targetUid > 0 && uid == targetUid
         // pid<=0 的条目一律丢：pid 为 0 说明这条要么是内核侧写的、要么解析没拿到 pid，
         // 两种情况下都无法确认它属于目标应用。原来是 `pid > 0 && !contains` 才丢，
         // 于是 pid=0 的条目全部绕过过滤 —— 真机 ver1.6.72 抓未运行的应用时 pids=0、
         // 窗口却残留 8 行 I/LogLens，就是这个漏洞漏进来的。
-        if (!acceptAll && !pidSet.contains(pid)) return
+        if (!acceptAll && !uidMatch && !pidSet.contains(pid)) return
 
         lastEntryNanos = nanos
         val level = when (prio) {
