@@ -127,18 +127,39 @@ install_pkgs() {
 [ -x "$SDK/emulator/emulator" ] || install_pkgs emulator || die "emulator 装不上"
 [ -x "$SDK/platform-tools/adb" ] || install_pkgs platform-tools || die "platform-tools 装不上"
 
-IMG=$(pick_image) || IMG=""
-if [ -z "$IMG" ]; then
-  log "runner 上没有任何系统镜像，先装 ATD（小镜像）"
-  if install_pkgs "system-images;android-33;aosp_atd;x86_64"; then
-    IMG="system-images;android-33;aosp_atd;x86_64"
+# 镜像优先级改过了，原因是实测结论，不是偏好：
+#   ATD（aosp_atd / google_atd）是给「不读日志的 UI 测试」裁的镜像，logd 被裁得很薄，
+#   本 App 装上以后 recheck_channel 一律回「READ_LOGS 已授予 · 实际读取：读不到 · logcat 退出码 -1」，
+#   采集窗口 5 秒只进 20 来行，崩溃保留区永远空 —— 于是 list_crashes / get_context 必然失败，
+#   整个巡检在数据源那一层就判不下来（不是 App 的缺陷，是镜像给不了日志）。
+# 所以现在优先用完整镜像（google_apis > default），ATD 只当最后兜底。
+# 每个候选逐个试，装不上/装完没有就换下一个，谁先成算谁。
+IMG=""
+for cand in \
+  "system-images;android-33;google_apis;x86_64" \
+  "system-images;android-34;google_apis;x86_64" \
+  "system-images;android-35;google_apis;x86_64" \
+  "system-images;android-33;default;x86_64" \
+  "system-images;android-34;default;x86_64" \
+  "system-images;android-33;aosp_atd;x86_64"; do
+  have=$(pick_image 2>/dev/null || true)
+  if [ "$have" = "$cand" ]; then IMG="$cand"; log "runner 上已有镜像 $IMG，直接用"; break; fi
+  log "试装镜像 $cand"
+  if install_pkgs "$cand"; then
+    REL="${cand#system-images;}"; API="${REL%%;*}"; REST="${REL#*;}"; TAG="${REST%%;*}"; ABI="${REST##*;}"
+    if [ -d "$SDK/system-images/$API/$TAG/$ABI" ]; then
+      IMG="$cand"; log "镜像就绪：$IMG"; break
+    fi
+    log "$cand 装完但目录不存在，换下一个"
   else
-    log "ATD 装不上，退回 google_apis"
-    install_pkgs "system-images;android-33;google_apis;x86_64" || die "系统镜像装不上"
-    IMG="system-images;android-33;google_apis;x86_64"
+    log "$cand 装不上（可能这个 API/标签没有 x86_64 包），换下一个"
   fi
-fi
-log "使用镜像：$IMG"
+done
+[ -n "$IMG" ] || die "没有任何可用的系统镜像（google_apis / default / ATD 全试过了）"
+case "$IMG" in
+  *aosp_atd*|*google_atd*) log "警告：只能拿到 ATD 镜像，日志很可能读不到，巡检会在数据源层失败" ;;
+esac
+log "最终使用镜像：$IMG"
 [ -x "$SDK/emulator/emulator" ] || die "emulator 可执行文件仍不存在"
 ADB="$SDK/platform-tools/adb"
 [ -x "$ADB" ] || die "adb 不存在"
@@ -193,7 +214,7 @@ avd.ini.encoding=UTF-8
 abi.type=$ABI
 hw.cpu.arch=$ABI
 hw.cpu.ncore=2
-hw.ramSize=2048
+hw.ramSize=3072
 vm.heapSize=256
 disk.dataPartition.size=2G
 image.sysdir.1=system-images/$API/$TAG/$ABI/
@@ -226,7 +247,7 @@ log "AVD 就绪：$(grep -E 'image.sysdir|abi.type|tag.id' "$AVD_DIR/$AVD.avd/co
 head_ "启动模拟器"
 nohup "$SDK/emulator/emulator" -avd "$AVD" \
   -no-window -no-audio -no-boot-anim -no-snapshot \
-  -gpu swiftshader_indirect -accel on -memory 2048 -cores 2 \
+  -gpu swiftshader_indirect -accel on -memory 3072 -cores 2 \
   -netdelay none -netspeed full -camera-back none -camera-front none \
   -skip-adb-auth -no-metrics \
   > "$EMU_LOG" 2>&1 &
@@ -356,6 +377,29 @@ code=$(curl -s -o /tmp/noauth.txt -w '%{http_code}' -m 5 \
   "http://127.0.0.1:$PORT/mcp")
 log "无 token 的 HTTP 状态=$code body=$(head -c 160 /tmp/noauth.txt)"
 [ "$code" = "401" ] || die "无 token 居然不是 401（是 $code），鉴权边界破了"
+
+# ---------- 6.5 日志通道自检（镜像选对没有，在这里就见分晓） ----------
+#
+# 这一段是给「镜像」把关的：换了镜像之后第一件事不是跑 13 个工具，而是先确认
+# 这台模拟器到底能不能把日志喂给 App。喂不进来就去修镜像，别让后面 13 个工具
+# 的一半用例替镜像背锅（上一版 ATD 镜像就是这样连续红了十几轮）。
+head_ "日志通道自检（镜像能不能真给日志）"
+NONCE="cimark-$(date +%s)-$$"
+mcp_call control_capture '{"action":"stop"}' >/dev/null 2>&1 || true
+mcp_call start_capture '{"package":"dev.loglens","global_mode":true,"save_to_file":false}' >/dev/null 2>&1
+sleep 2
+adbt 20 shell "log -p I -t CiMark '$NONCE'" >/dev/null 2>&1
+adbt 20 shell "log -b crash -p F -t CiMark 'ci fake crash $NONCE'" >/dev/null 2>&1
+sleep 5
+HIT=$(mcp_call search_logs "{\"query\":\"$NONCE\",\"limit\":3}" | head -c 400)
+log "marker=$NONCE 回包：$HIT"
+if printf '%s' "$HIT" | grep -q "$NONCE"; then
+  log "日志通道 OK：注入的 marker 被试采集读到了"
+else
+  CH=$(mcp_call recheck_channel '{}' | head -c 500)
+  log "recheck_channel：$CH"
+  die "日志通道不通：注入的 marker 没被读到（镜像 $IMG 给不了日志，或 READ_LOGS 在这镜像上不生效）。这跟 App 逻辑无关，换镜像。"
+fi
 
 # ---------- 8. UI 可见性：AI 换应用时主页那张「目标应用」卡必须跟着变 ----------
 #
