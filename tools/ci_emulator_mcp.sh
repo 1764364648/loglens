@@ -369,6 +369,75 @@ if [ "$PROBE" -ne 0 ]; then
   exit "$PROBE"
 fi
 
+# ---------- 8. UI 可见性：AI 换应用时主页那张「目标应用」卡必须跟着变 ----------
+#
+# 这一段测的是用户反复抱怨的那件事：
+#   「下面 AI 面板说在操作 X，上面目标卡还挂着京东，自相矛盾」。
+# 上一版卡只认手动选的应用，AI 通过 MCP 换应用时界面纹丝不动；现在优先级是
+#   正在采集的目标 > AI 正在/最近处理过的 > 手动选的
+# 这里用真 uiautomator 读真界面节点来判定，不靠日志猜。
+head_ "UI 可见性：目标卡跟随 AI + 跳页默认关"
+
+mcp_call() {  # mcp_call <tool> <json-args>
+  curl -s -m 25 -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+    -d "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":{\"name\":\"$1\",\"arguments\":$2}}" \
+    "http://127.0.0.1:$PORT/mcp"
+}
+
+ui_dump() {  # 把当前界面节点树抓成文本
+  adbt 20 shell input keyevent KEYCODE_WAKEUP >/dev/null 2>&1
+  adbt 20 shell wm dismiss-keyguard >/dev/null 2>&1
+  adbt 60 shell uiautomator dump --compressed /sdcard/ui.xml >/dev/null 2>&1
+  adbt 30 shell cat /sdcard/ui.xml 2>/dev/null | tr '>' '\n' | grep -o 'text="[^"]*"' | sed 's/^text="//; s/"$//'
+}
+
+resumed_activity() { adbt 20 shell dumpsys activity activities 2>/dev/null | grep -m1 -E 'topResumedActivity|mResumedActivity'; }
+
+# 先把状态清干净：停采集、确保停在主页。
+mcp_call control_capture '{"action":"stop"}' >/dev/null 2>&1
+adbt 60 shell am start -W -n "$PKG/.MainActivity" >/dev/null 2>&1
+sleep 4
+
+U0=$(ui_dump)
+log "首页节点文本（前 12 条）：$(printf '%s' "$U0" | head -12 | tr '\n' '|')"
+printf '%s' "$U0" | grep -q "AI 操作时自动跳页" || die "首页没渲染出 AI 面板（找不到「AI 操作时自动跳页」），UI 改动没生效"
+log "AI 面板在：找到「AI 操作时自动跳页」"
+
+# A. 只读工具碰另一个应用 → 卡片必须换成它，并带「AI 在用/用过」小标
+log "A: MCP app_profile package=com.android.systemui"
+mcp_call app_profile '{"package":"com.android.systemui","exit_limit":5}' | head -c 220; echo
+sleep 5
+UA=$(ui_dump)
+printf '%s' "$UA" | grep -q "com.android.systemui" \
+  || { printf '%s\n' "$UA"; die "AI 处理了 com.android.systemui，但目标卡上没出现这个包名（卡片没跟随）"; }
+printf '%s' "$UA" | grep -qE "AI 在用|AI 用过" \
+  || { printf '%s\n' "$UA"; die "卡片换了应用但没打「AI 在用/用过」标，用户分不清这是谁选的"; }
+log "A 通过：目标卡已显示 com.android.systemui，并带 AI 标"
+
+# B. AI 起采集 → 卡片必须是这个被采集的应用（采集对象优先）
+log "B: MCP start_capture package=com.android.settings"
+mcp_call start_capture '{"package":"com.android.settings","global_mode":false,"save_to_file":false}' | head -c 220; echo
+sleep 6
+UB=$(ui_dump)
+printf '%s' "$UB" | grep -q "com.android.settings" \
+  || { printf '%s\n' "$UB"; die "AI 在采 com.android.settings，目标卡却没变（采集目标没优先）"; }
+log "B 通过：目标卡跟着采集目标变成 com.android.settings"
+
+# C. 自动跳页必须默认关：AI 干了这么多事，界面还得停在主页
+R=$(resumed_activity)
+log "当前前台：$R"
+printf '%s' "$R" | grep -q "$PKG/.MainActivity" \
+  || die "自动跳页默认是关的，界面却跳到别处去了：$R"
+log "C 通过：没跳页，还停在 MainActivity"
+
+# D. 面板要有活计时/最近记录，不能空壳
+printf '%s' "$UB" | grep -qE "AI 正在操作 · |AI 最近的操作" || die "AI 面板标题不对（既不是「AI 正在操作」也不是「AI 最近的操作」）"
+printf '%s' "$UB" | grep -q "参数：" || log "提示：这一步的面板没显示「参数：」行（工具参数为空时正常）"
+log "D 通过：AI 面板有内容"
+
+# 还原：把采集停掉，别影响后面的收尾
+mcp_call control_capture '{"action":"stop"}' >/dev/null 2>&1
+
 head_ "全部通过"
 log "13 个工具 + 鉴权边界 + 真设备启动流程，全绿，总耗时 $(el) 秒"
 exit 0
