@@ -1,6 +1,7 @@
 package dev.loglens.mcp
 
 import android.content.Context
+import dev.loglens.BuildConfig
 import dev.loglens.capture.CaptureController
 import dev.loglens.data.AppGraph
 import dev.loglens.data.AppRepository
@@ -467,6 +468,13 @@ object McpTools {
         val state = CaptureController.state.value
 
         val o = JSONObject()
+        // 「手机上到底装的是哪一版」必须能直接从 MCP 问出来。
+        // 上一轮就是照着最新代码推理了半天，手机里装的还是上一版，结论全跑偏——
+        // 版本号放进 status，第一轮就能核对，不用靠问人。
+        runCatching {
+            o.put("app_version", BuildConfig.VERSION_NAME)
+            o.put("version_code", BuildConfig.VERSION_CODE)
+        }
         // 暂停时 state 仍是 Capturing，于是 capturing=true 和 phase="paused"、paused=true
         // 同时出现在一份 status 里——实测调用方读到「正在采集」就不会去看 paused 了。
         // capturing 的语义定死为「现在正在往窗口里收新行」，引擎是否活着另给 engine_running。
@@ -689,6 +697,24 @@ object McpTools {
                 if (ms > maxMs) { maxMs = ms; maxT = e.time }
             }
             val mixed = minMs != Long.MAX_VALUE && CrashEpisodes.parseTime(snap.first().time) != maxMs
+            // 会话起点之前的行不该出现在窗口里（那是「历史回放闸门」的职责）。
+            // 以前这个失败只能从 window_span_sec≈32000 这种数字里猜；
+            // 现在给一个布尔加一句结论：看到 true，先核对 app_version 是不是这一版。
+            val startedAtMs = (state as? CaptureController.State.Capturing)?.startedAt ?: 0L
+            if (minMs != Long.MAX_VALUE && startedAtMs > 0L) {
+                o.put("window_oldest_age_sec", (System.currentTimeMillis() - minMs) / 1000L)
+                if (minMs < startedAtMs - 120_000L) {
+                    o.put("window_history_leak", true)
+                    o.put(
+                        "window_history_leak_note",
+                        "窗口里最早一行比本次采集启动还早 " + ((startedAtMs - minMs) / 1000L) +
+                            " 秒——历史回放没有被拦住。先核对 app_version/version_code 是不是最新版，" +
+                            "再谈采集或过滤的问题。"
+                    )
+                } else {
+                    o.put("window_history_leak", false)
+                }
+            }
             o.put("window_oldest_time", if (minT.isNotEmpty()) minT else snap.last().time)
             o.put("window_newest_time", if (maxT.isNotEmpty()) maxT else snap.first().time)
             // 实测：刚 start_capture 6 秒时，窗口最新一行是 8 分钟前的——采集正在补
