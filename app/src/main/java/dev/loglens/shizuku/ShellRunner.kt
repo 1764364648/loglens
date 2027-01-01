@@ -468,6 +468,37 @@ object ShellRunner {
     fun canRunLocally(): Boolean = rootAvailable() || hasSelfReadLogs()
 
     /**
+     * 按身份分别跑一条命令，回报「谁跑的、退出码、首行输出」。
+     *
+     * 为什么需要它：`exec()` 是「本地先试、失败再退到 Shizuku」的合并结果，
+     * 上层只看得到最终 Result，于是出现「通道明明写着 Shizuku 的 shell 身份，
+     * 数据却全标成未取到，还劝你去用 Shizuku」这种自相矛盾的话——
+     * 真机实测 1.6.111 就是这样。要定位必须把两侧拆开看：
+     * 有可能本地身份那条直接返回了「Permission Denial 文本 + 退出码 0」，
+     * exec 就当成成功不再退到 Shizuku；也可能是 Shizuku 起进程本身报错。
+     */
+    fun probeAs(command: String, timeoutMs: Long = 8_000L): List<String> {
+        val rows = ArrayList<String>(3)
+        fun describe(who: String, r: Result) {
+            val txt = r.stdout.ifBlank { r.stderr }
+            val head = txt.lineSequence().firstOrNull { it.isNotBlank() }?.trim()?.take(140).orEmpty()
+            rows += "$who → 退出码 ${r.code}，stdout ${r.stdout.length} 字节" +
+                (if (head.isBlank()) "，无输出" else "，首行：$head")
+        }
+        if (rootAvailable()) {
+            describe("root", runSu(rootSuPath ?: "su", command, timeoutMs))
+            return rows
+        }
+        describe("本地身份（App 自己）", runProcess(listOf("sh", "-c", command), timeoutMs))
+        if (shizukuReady()) {
+            describe("Shizuku shell 身份", shizukuExec(command, timeoutMs))
+        } else {
+            rows += "Shizuku shell 身份 → 不可用（binder 没起，或本包没在 Shizuku 里授权）"
+        }
+        return rows
+    }
+
+    /**
      * 把 READ_LOGS 永久授给本包：先试 root，再试 Shizuku 的 shell 身份。
      *
      * 前提（缺一不可，网上踩坑都踩在这三条）：

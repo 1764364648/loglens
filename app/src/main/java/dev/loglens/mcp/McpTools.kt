@@ -2100,6 +2100,12 @@ object McpTools {
                     ShellRunner.Health.UNKNOWN -> "没授过，或没法判断"
                 }
             ).append('\n')
+            // dumpsys 分身份探针：resource_report 只会说「未取到」，
+            // 通道写着 Shizuku 却全未取到时会自相矛盾。这里把两侧的退出码与首行报错摊开。
+            val probe = runCatching { ShellRunner.probeAs("dumpsys power", 8_000) }.getOrDefault(emptyList())
+            append("dumpsys 探针（dumpsys power）：\n")
+            if (probe.isEmpty()) append("  （没跑起来）\n")
+            else probe.forEach { append("  · ").append(it).append('\n') }
             append("\nShizuku 能起进程但 READ_LOGS 没授予的话，采集要靠 shizuku 的 shell 身份转发；")
             append("两者都没有就只能启动失败——先看 loglens_status 的 phase，再决定让用户去授权哪一条。")
             // 权限位和实读结论打架的时候，必须先说清「这不是你关了 AP 日志」，
@@ -2453,9 +2459,17 @@ object McpTools {
         val allBlocked = sections.isNotEmpty() && sections.all { it.blocked }
         if (allBlocked) {
             // 原来这里是「（自授权（App 自己的身份）只能读日志）」，括号套括号读起来别扭。
-            sb.append("下面 ").append(sections.size).append(" 项全部未取到：当前通道 [")
-                .append(channel).append("] 读不了 dumpsys，只能读日志。")
-                .append("要这些数据需要 Shizuku 的 shell 身份或 root。\n")
+            // 更糟的是：通道是 Shizuku 的 shell 身份时，这句话会变成
+            // 「当前通道 [Shizuku 的 shell 身份] 读不了 dumpsys……要这些数据需要 Shizuku 的 shell 身份」，
+            // 自相矛盾（真机 1.6.111 实测）。所以这里把每一侧的真实退出码与首行报错直接摆出来。
+            sb.append("下面 ").append(sections.size).append(" 项全部未取到。当前通道：").append(channel).append('\n')
+            val probe = runCatching { ShellRunner.probeAs("dumpsys power", 8_000) }.getOrDefault(emptyList())
+            if (probe.isNotEmpty()) {
+                sb.append("dumpsys 分身份探针（dumpsys power）：\n")
+                probe.forEach { sb.append("  · ").append(it).append('\n') }
+            }
+            sb.append("按上面探针判断该修哪一侧：本地身份被 Permission Denial 挡属正常；\n")
+            sb.append("Shizuku shell 身份也报错，则说明 Shizuku 没真正给到 shell（先在 Shizuku 里授权本应用、确认服务在跑）。\n")
         }
         sections.forEach { s ->
             sb.append("\n【").append(s.title).append("】")
