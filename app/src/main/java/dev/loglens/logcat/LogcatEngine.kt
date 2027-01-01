@@ -550,11 +550,14 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
                 if (apBlocked && now - lastProbeAt > 30_000) {
                     lastProbeAt = now
                     val retest = runCatching { DeviceLogGuard.selfTest() }.getOrNull()
-                    if (retest != null && retest.ok) {
+                    // 复检失败时也要看证据：只要引擎还在收日志，就不能继续挂着「被系统限制」
+                    // 那块提示条——它会一直把人往工程菜单上带，而通道其实是好的。
+                    val stillFlowing = matched.get() >= 50 || Diag.scanned >= 5_000
+                    if (retest != null && retest.ok || stillFlowing) {
                         apBlocked = false
                         dev.loglens.data.AppGraph.logChannelBlockHint = null
                         lastDataAt = now
-                        diag("日志通道已恢复（${retest.detail}），继续输出目标应用日志")
+                        diag("日志通道已恢复（${retest?.detail ?: "引擎已在收日志"}），继续输出目标应用日志")
                         listener.onNotice("日志通道已恢复，继续输出日志")
                     }
                 }
@@ -1316,6 +1319,18 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
     /** 判定日志通路被封：把结论写进日志列表并通知界面给引导 */
     private fun markBlocked(honorHuawei: Boolean) {
         if (apBlocked) return
+        // 先看引擎自己有没有在真的收日志。真机实测（HONOR AAP-AN00 / Android 17）：
+        // 单应用模式下窗口按 uid 过滤、目标不打日志，窗口里只剩本应用写的几行诊断，
+        // 此时「探针没读回来」根本不能推出「系统在丢日志」——同一时刻整机模式
+        // 12 秒读了 96 万行。真被丢的时候 scanned 几乎不涨、matched 也不涨。
+        val flowing = matched.get() >= 50 || Diag.scanned >= 5_000
+        if (flowing) {
+            diag(
+                "通路自检没读回探针，但引擎已在正常收日志（已读 ${Diag.scanned} 行 / 入库 ${matched.get()} 行），" +
+                    "按通道可用处理，不判为被系统限制"
+            )
+            return
+        }
         apBlocked = true
         val hint = if (honorHuawei) {
             "检测到本机为荣耀/华为机型且日志通道被系统限制：请拨号输入 ${DeviceLogGuard.ENGINEER_CODE}" +

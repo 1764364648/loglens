@@ -697,6 +697,18 @@ object McpTools {
                 "窗口是空的：要么还没开始采集，要么刚被新会话替换/清空过。此时没有任何行可供 search_logs / get_context 查询。"
             )
         }
+        // 真机实测（HONOR AAP-AN00）：单应用模式按 uid 过滤，目标没打日志时窗口里
+        // 只剩本应用自己写的十几行诊断，看起来和「通道被系统丢弃」一模一样。
+        // 这里把两种情况的说法分开，别让十几行自家诊断被读成「日志通道坏了」。
+        val selfOnly = snap.isNotEmpty() && snap.none { it.tag != "LogLens" }
+        if (selfOnly) {
+            o.put(
+                "window_note",
+                "窗口里现在只有本应用自己写的诊断行（${snap.size} 行）：单应用模式按 uid 过滤，" +
+                    "目标这段时间没打日志时就是这样。要判断日志通道是否被系统丢弃，看 log_channel_blocked / " +
+                    "recheck_channel，不要拿这十几行当证据。"
+            )
+        }
         // 通道被封的结论必须出现在 status 里。
         // 实测现场：MagicOS 的「AP 日志」开关被关掉，logcat 只吐本应用自己写的 10 行诊断，
         // 而 status 照报 capturing=true +「采集还在补启动前的历史，这不是数据丢了」——

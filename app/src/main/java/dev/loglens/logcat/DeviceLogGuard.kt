@@ -137,9 +137,14 @@ object DeviceLogGuard {
         // N 必须给足：真机（HONOR AAP-AN00）单应用采集时 36 秒读进 146 万行、约 40k 行/秒，
         // 700ms 就有近 3 万行过去，原来 -t 8000 的回读窗口根本盖不住，探针早被冲掉，
         // 于是「日志通道被限制」被误报——而同一时刻日志其实在大量下发。
+        // 先按 tag 服务端筛。上一版是「取最近 12 万行再 grep」，在荣耀这种高刷机上
+        // 12 万行只值 1 秒多（实测整机模式 12 秒 96 万行，约 8 万行/秒），700ms 后这条
+        // 探针早就被冲出去了，于是真机明明在大量下发日志、探针却读不回来，被误判成
+        // 「系统在丢弃日志」。按 tag 筛的代价是有序扫描整个 main 缓冲，但只剩我们自己的行，
+        // 判定不受刷屏速度影响。
         val text = runCatching {
             val r = ShellRunner.exec(
-                "logcat -d -b main,system,crash -t 120000 2>&1 | grep -F $token | head -n 3",
+                "logcat -d -b main -s LogLens:V 2>&1 | grep -F $token | head -n 3",
                 25_000
             )
             r.stdout + r.stderr
