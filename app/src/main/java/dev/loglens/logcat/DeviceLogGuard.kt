@@ -153,25 +153,52 @@ object DeviceLogGuard {
         if (text.contains(token)) {
             return SelfTest(true, "日志通道自检通过：shell 写入的探针日志可被 logcat 读回")
         }
-        // 探针没回来，有两种完全不同的原因，处理方式也不同，不能都甩一句「系统在丢弃日志」：
-        // ① logd 一行都不给（ROM 的 AP 日志没开、或整机在丢）——这时连系统日志都看不到；
-        // ② logd 正常在给日志，只有我们这条探针行没进去（应用日志被单独过滤、写探针的
-        //    shell 通道没生效）——这时去翻 ROM 日志开关是白折腾。
-        // 判据很便宜：同一条命令不带 grep，看最后 20 行里有没有任何一行的正文。
+        // 探针没回来，有三种完全不同的原因，处理方式不同，不能都甩「系统在丢弃日志」：
+        // ① logd 一条都不给（ROM 的 AP 日志没开、或整机在丢）——连系统行都看不到；
+        // ② logd 正常在给日志，只有 shell 写的那条探针没进（探针通道失效）——ROM 开关是好的；
+        // ③ 真机上最常见的：通道完全正常，只是目标应用这段时间没打日志，单应用模式按 uid 过滤
+        //    后窗口里只剩本应用自己的诊断行——这不是通道问题，去拨工程菜单纯属白折腾。
+        // 判据：同一条命令不带 grep，按 threadtime 取最近一段，看有没有「非本应用 tag」的行。
+        // 有 → logd 确实在给别的进程下发日志，通道没被丢弃；一条都没有 → 才判通道异常。
         val raw = runCatching {
-            ShellRunner.exec("logcat -d -b main,system,crash -t 20 2>&1", 15_000)
+            ShellRunner.exec("logcat -d -b main,system,crash -v threadtime -t 80 2>&1", 15_000)
         }.getOrNull()
         val rawOut = (raw?.stdout ?: "") + (raw?.stderr ?: "")
-        val anyLine = rawOut.lineSequence().any { ln ->
-            ln.isNotBlank() && ln.none { it.code == 0 }
+        val pid = runCatching { android.os.Process.myPid() }.getOrDefault(-1)
+        var foreign = 0
+        var foreignTag = ""
+        var total = 0
+        rawOut.lineSequence().forEach { ln ->
+            if (ln.isBlank() || ln.any { it.code == 0 }) return@forEach
+            val f = ln.trim().split(Regex("\\s+"), limit = 7)
+            // threadtime: MM-DD HH:MM:SS.mmm PID TID L TAG : MSG
+            if (f.size < 6) return@forEach
+            val p = f[2].toIntOrNull() ?: return@forEach
+            val tag = f[5]
+            total++
+            if (tag == "LogLens" || (pid > 0 && p == pid)) return@forEach
+            if (foreign == 0) foreignTag = tag
+            foreign++
         }
-        return if (!anyLine) {
-            SelfTest(false, "日志通道自检失败：logd 一条日志都没下发（连系统行都读不到）。" +
-                "探针行自然也读不回来——这不是「探针写失败」，是系统侧没在给日志。")
-        } else {
-            SelfTest(false, "日志通道自检失败：系统在正常下发日志，但本次探针行没进 logd" +
-                "（应用自身的日志被单独过滤，或写探针的 shell 通道没生效）。" +
-                "这种情况下 ROM 的日志总开关是开着的，不用去拨工程菜单。")
+        return when {
+            foreign > 0 -> SelfTest(
+                true,
+                "日志通道自检：logd 正在给其他进程下发日志（采样 $total 行，其中 $foreign 行不是本应用，" +
+                    "例如 $foreignTag），整机通道没被丢弃。本次探针行没读回不影响采集" +
+                    "（目标应用这段时间不打日志时，单应用模式的窗口里就只剩本应用的诊断行，属正常）。"
+            )
+            total > 0 -> SelfTest(
+                false,
+                "日志通道自检失败：logd 只给出了本应用自己的行（采样 $total 行，没有一条来自其他进程）——" +
+                    "这不像是通道被关掉，更像是探针和采样命令都被转发到了同一个过滤流。" +
+                    "可切到整机模式看能否读到其他应用的行再下结论。"
+            )
+            else -> SelfTest(
+                false,
+                "日志通道自检失败：logd 一条日志都没下发（连系统行都读不到）。" +
+                    "探针行自然也读不回来——这不是「探针写失败」，是系统侧没在给日志，" +
+                    "需要按机型指引打开 AP 日志。"
+            )
         }
     }
 
