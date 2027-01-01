@@ -100,8 +100,11 @@ def inject_synth(adb, pkg="dev.loglens"):
     """
     lines = [
         ("F", "FATAL EXCEPTION: main", False),
-        ("F", "Process: com.example.cifake, PID: 4321", False),
-        ("F", "java.lang.IllegalStateException: ci fake crash marker", False),
+        # 崩头之后的全是「续行」：LogRepository 只把崩溃头之后的 isContinuation 行并进
+        # 崩溃保留区，Process/异常类行漏标 cont 的话，那一组就只剩崩头一行——
+        # 上一轮 list_crashes 明明有组却断言不到 IllegalStateException，就是这个漏标。
+        ("F", "Process: com.example.cifake, PID: 4321", True),
+        ("F", "java.lang.IllegalStateException: ci fake crash marker", True),
         ("F", "\tat com.example.cifake.MainActivity.onCreate(MainActivity.kt:17)", True),
         ("F", "\tat android.app.Activity.performCreate(Activity.java:8051)", True),
         # 再补一条普通行：给 get_context 当「崩溃前一行」，也验窗口里非崩溃行照样能进
@@ -128,6 +131,15 @@ def inject_synth(adb, pkg="dev.loglens"):
             print("[probe]   合成注入没有回执，多半是 receiver 没装上（release 包？）或 -n 写错")
     except Exception as e:
         print("[probe]   合成注入异常 %s: %s" % (type(e).__name__, e))
+    # 注入完立刻自查：接收器被认成什么、保留区留下几行
+    try:
+        q = subprocess.run([adb, "shell", "logcat -d -b main -s LogLens:V | tail -12"],
+                           check=False, timeout=40, capture_output=True, text=True)
+        print("[probe]   --- 注入自查（LogLens inject）---")
+        for ln in (q.stdout or "").splitlines()[-12:]:
+            print("[probe]   | " + ln[:220])
+    except Exception as e:
+        print("[probe]   注入自查异常 %s: %s" % (type(e).__name__, e))
 
 
 # 13 个工具，按 tools/list 的顺序。value 是调用参数；

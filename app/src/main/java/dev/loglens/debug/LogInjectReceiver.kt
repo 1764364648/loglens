@@ -7,6 +7,7 @@ import dev.loglens.BuildConfig
 import dev.loglens.data.AppGraph
 import dev.loglens.data.LogEntry
 import dev.loglens.data.LogLevel
+import dev.loglens.diag.SelfLog
 import dev.loglens.logcat.EpochClock
 import dev.loglens.logcat.LogcatParser
 
@@ -46,13 +47,14 @@ class LogInjectReceiver : BroadcastReceiver() {
             "D" -> LogLevel.DEBUG
             else -> LogLevel.VERBOSE
         }
+        val tag = intent.getStringExtra("tag") ?: "Injected"
         val entry = LogEntry(
             id = AppGraph.logs.nextId(),
             time = EpochClock.format(System.currentTimeMillis() * 1_000_000L),
             pid = intent.getIntExtra("pid", 4321),
             tid = 0,
             level = level,
-            tag = intent.getStringExtra("tag") ?: "Injected",
+            tag = tag,
             message = text,
             // 崩溃判定走产品自己那套：注入方不声明「这是崩溃」，让引擎自己认
             isCrash = LogcatParser.isCrash(level, text),
@@ -60,5 +62,13 @@ class LogInjectReceiver : BroadcastReceiver() {
             isHistorical = false
         )
         AppGraph.logs.add(entry, uiVisible = true)
+        // 自查一行：注入到底被认成什么、留没留下来。CI 会把 LogLens 自诊断日志打出来，
+        // 免得「广播回执成功」被当成「内容进了保留区」——这两件事根本不是一回事。
+        SelfLog.i(
+            "inject",
+            "lvl=$level isCrash=${entry.isCrash} cont=${entry.isContinuation} " +
+                "pid=${entry.pid} tag=$tag kept=${AppGraph.logs.crashKept().size} " +
+                "total=${AppGraph.logs.statsSnapshot().total} msg=${text.take(48)}"
+        )
     }
 }
