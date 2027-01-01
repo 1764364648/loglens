@@ -6,7 +6,15 @@ import android.content.ClipboardManager
 import android.content.Intent
 import android.os.PowerManager
 import android.widget.Toast
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -33,6 +41,7 @@ import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import dev.loglens.ui.theme.AppType
 import androidx.compose.runtime.DisposableEffect
@@ -56,6 +65,7 @@ import dev.loglens.capture.CaptureController
 import dev.loglens.data.AppRepository
 import dev.loglens.data.Foreground
 import dev.loglens.data.Prefs
+import dev.loglens.mcp.AiActivity
 import dev.loglens.shizuku.ShizukuHelper
 import dev.loglens.ui.mx.Button
 import dev.loglens.ui.mx.ButtonDefaults
@@ -390,6 +400,10 @@ private fun HomeContent(
     val context = LocalContext.current
     val colors = MiuixTheme.colorScheme
     val palette = LocalLogPalette.current
+    // AI 通过 MCP 动手时的实时看板：现在在干什么、动了谁、刚才干过什么
+    val aiNow by AiActivity.now.collectAsState()
+    val aiRecent by AiActivity.recent.collectAsState()
+    var aiFollow by remember { mutableStateOf(AiActivity.follow) }
 
     Column(
         modifier = Modifier
@@ -497,6 +511,97 @@ private fun HomeContent(
                         color = palette.warn,
                         fontSize = 12.sp,
                         lineHeight = 17.sp
+                    )
+                }
+            }
+        }
+
+        // ── 1.5 AI 正在操作（MCP 看板）─────────────────────────
+        // 原来 MCP 是个纯后台口子：AI 在那边换应用、开采集、搜日志，这页一动不动，
+        // 用户只看到一个「空闲」和一个不是 AI 选的那个应用。这条看板就是补上「看得见」。
+        if (aiNow != null || aiRecent.isNotEmpty()) {
+            val pulse = rememberInfiniteTransition(label = "ai")
+            val dotAlpha by pulse.animateFloat(
+                initialValue = 1f,
+                targetValue = 0.25f,
+                animationSpec = infiniteRepeatable(tween(700), RepeatMode.Reverse),
+                label = "dot"
+            )
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = colors.surfaceVariant)
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (aiNow != null) {
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .alpha(dotAlpha)
+                                    .background(palette.info, CircleShape)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                        }
+                        Text(
+                            text = aiNow?.let { "AI 正在操作 · " + AiActivity.titleOf(it.tool) }
+                                ?: "AI 最近的操作",
+                            style = AppType.titleMedium,
+                            color = colors.onSurface,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (aiNow != null) {
+                            Text("进行中", style = AppType.labelSmall, color = palette.info)
+                        }
+                    }
+                    aiNow?.let { step ->
+                        Text(
+                            text = (step.pkg.ifBlank { "未指定应用（用当前目标）" }) + " · " + step.text,
+                            style = AppType.bodySmall,
+                            color = colors.onSurfaceSecondary
+                        )
+                    }
+                    if (aiNow == null) {
+                        aiRecent.take(3).forEach { step ->
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    text = hhmmOf(step.at),
+                                    style = AppType.labelSmall,
+                                    color = colors.onSurfaceSecondary,
+                                    fontFamily = FontFamily.Monospace
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = AiActivity.titleOf(step.tool) +
+                                        (if (step.pkg.isNotBlank()) " · " + step.pkg.substringAfterLast('.') else ""),
+                                    style = AppType.labelSmall,
+                                    color = colors.onSurface,
+                                    modifier = Modifier.weight(1f),
+                                    maxLines = 1
+                                )
+                            }
+                            Text(
+                                text = step.text,
+                                style = AppType.labelSmall,
+                                color = colors.onSurfaceSecondary,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                    HorizontalDivider(color = colors.dividerLine)
+                    SettingRow(
+                        title = "跟随 AI 跳页",
+                        subtitle = "AI 换应用 / 搜日志 / 看诊断时，自动切到对应页面（不跳的话也能在这张卡上看到）",
+                        checked = aiFollow,
+                        onCheckedChange = {
+                            aiFollow = it
+                            AiActivity.follow = it
+                            context.getSharedPreferences("shizuku_logger", android.content.Context.MODE_PRIVATE)
+                                .edit().putBoolean("ai_follow", it).apply()
+                        }
                     )
                 }
             }
@@ -976,3 +1081,7 @@ private fun HomeActionBar(
         }
     }
 }
+
+/** AI 看板用的时间戳：只到分钟，别把这一行撑满 */
+private fun hhmmOf(at: Long): String =
+    java.text.SimpleDateFormat("HH:mm", java.util.Locale.CHINA).format(java.util.Date(at))

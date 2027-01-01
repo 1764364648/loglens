@@ -325,22 +325,35 @@ object McpTools {
         // `limit` 写成 `limt`、把 `package` 写成 `packge` 时，参数被静默丢掉，
         // 工具照默认值跑完还回一段像模像样的结果——比报错坏得多。
         val argNote = argNoteOf(def, a)
-        val out = when (name) {
-            "loglens_status" -> status()
-            "list_crashes" -> listCrashes(a)
-            "get_crash" -> getCrash(a)
-            "search_logs" -> searchLogs(a)
-            "get_context" -> getContext(a)
-            "list_apps" -> listApps(a)
-            "start_capture" -> startCapture(a)
-            "control_capture" -> controlCapture(a)
-            "recheck_channel" -> recheckChannel()
-            "app_profile" -> appProfile(a)
-            "timeline" -> timeline(a)
-            "binder_stats" -> binderStats(a)
-            "resource_report" -> resourceReport(a)
-            else -> throw IllegalArgumentException("未知工具：$name")
+        // 界面上要看得见 AI 在干什么：先把这一步挂到看板上再干活。
+        // 包名取参数里的 package，没传就落到当前采集目标——和工具本身的语义一致。
+        val uiPkg = runCatching {
+            strArg(a, "package", "").trim().ifBlank { currentTarget()?.packageName.orEmpty() }
+        }.getOrDefault("")
+        AiActivity.begin(name, uiPkg)
+        val out = try {
+            when (name) {
+                "loglens_status" -> status()
+                "list_crashes" -> listCrashes(a)
+                "get_crash" -> getCrash(a)
+                "search_logs" -> searchLogs(a)
+                "get_context" -> getContext(a)
+                "list_apps" -> listApps(a)
+                "start_capture" -> startCapture(a)
+                "control_capture" -> controlCapture(a)
+                "recheck_channel" -> recheckChannel()
+                "app_profile" -> appProfile(a)
+                "timeline" -> timeline(a)
+                "binder_stats" -> binderStats(a)
+                "resource_report" -> resourceReport(a)
+                else -> throw IllegalArgumentException("未知工具：$name")
+            }
+        } catch (e: Throwable) {
+            AiActivity.fail(name, uiPkg, e.message ?: e.javaClass.simpleName)
+            throw e
         }
+        AiActivity.end(name, uiPkg, out)
+        AiActivity.jumpFor(name)
         return if (argNote.isEmpty()) out else argNote + out
     }
 
@@ -1747,6 +1760,15 @@ object McpTools {
         }
         if (!svcStarted) {
             sb.append("注意：前台服务没能拉起（后台启动受限），采集可能撑不住后台回收。\n")
+        }
+        // 把「AI 选的那个应用」记成这台手机上的当前选择。
+        // 原来 MCP 起采集不写 prefs：AI 换了应用，主页卡片还是上一次手动选的那个，
+        // 用户看到的就是「不管 AI 选什么，主页永远是同一个应用」。
+        runCatching {
+            if (CaptureController.state.value !is CaptureController.State.Failed) {
+                prefs.lastPackage = pkg
+                prefs.lastLabel = app.label
+            }
         }
         when (val s = CaptureController.state.value) {
             is CaptureController.State.Failed -> {

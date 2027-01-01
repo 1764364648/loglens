@@ -31,6 +31,7 @@ import dev.loglens.service.CaptureService
 import dev.loglens.service.McpService
 import dev.loglens.shizuku.ShellRunner
 import dev.loglens.shizuku.ShizukuHelper
+import dev.loglens.mcp.AiActivity
 import dev.loglens.ui.AppPickerScreen
 import dev.loglens.ui.DiagScreen
 import dev.loglens.ui.FeedbackScreen
@@ -149,6 +150,40 @@ private fun AppRoot(host: LogApp) {
             }
 
             else -> Unit
+        }
+    }
+
+    // 采集目标一变（包括 AI 通过 MCP 换的应用），首页那张「目标应用」卡片跟着换。
+    // 原来它只认启动时 resolve 出来的 selected：AI 换了应用，卡片还停在老应用上，
+    // 看上去就是「不管 AI 选什么，主页永远是同一个」。
+    LaunchedEffect(state) {
+        val s = state
+        if (s is CaptureController.State.Capturing) {
+            val pkg = s.target.packageName
+            if (selected?.packageName != pkg) {
+                selected = withContext(Dispatchers.IO) { AppRepository.resolve(context, pkg) }
+            }
+        }
+    }
+
+    // AI 通过 MCP 动了手，就把人带到对应的页面去——「AI 在干什么」得让人看得见。
+    // 只在 AI 真操作时跳，用户自己点来点去不受影响。
+    LaunchedEffect(Unit) {
+        AiActivity.nav.collect { where ->
+            when (where) {
+                AiActivity.Where.Logs -> screen = Screen.Logs
+                AiActivity.Where.Diag -> {
+                    // 诊断页的包名是「采集目标 > 当前选择 > 上次选择」，AI 换过应用就得先把选择跟上，
+                    // 否则跳过去看到的是上一个应用，比不跳更让人糊涂
+                    val pkg = prefs.lastPackage
+                    if (pkg.isNotBlank()) {
+                        val app = withContext(Dispatchers.IO) { AppRepository.resolve(context, pkg) }
+                        if (app != null) selected = app
+                    }
+                    screen = Screen.Diag
+                }
+                else -> Unit
+            }
         }
     }
 
