@@ -445,6 +445,22 @@ object McpTools {
         }
     }
 
+    /**
+     * 行 id 参数。schema 里声明的是整数，调用方（包括 MCP 客户端）自然会直接传数字，
+     * 而实现里原来是 strArg，传数字直接回「id 必须是字符串」——工具自己声明整数、
+     * 自己拒绝整数，真机实测就是这么被挡住的。数字与 `L123` 两种写法都收。
+     */
+    private fun idArg(a: JSONObject, key: String): String {
+        if (!a.has(key) || a.isNull(key)) return ""
+        return when (val v = a.opt(key)) {
+            is String -> v.trim()
+            is Number -> v.toLong().toString()
+            else -> throw IllegalArgumentException(
+                "$key 必须是行号：数字或 `L123` 这样的字符串，收到的是 ${v.javaClass.simpleName}。"
+            )
+        }
+    }
+
     /** 字符串参数：传成对象/数组时报错，别再被 optString 转成一段 JSON 文本拿去匹配 */
     private fun strArg(a: JSONObject, key: String, def: String): String {
         if (!a.has(key) || a.isNull(key)) return def
@@ -766,11 +782,22 @@ object McpTools {
         // 这里把两种情况的说法分开，别让十几行自家诊断被读成「日志通道坏了」。
         val selfOnly = snap.isNotEmpty() && snap.none { it.tag != "LogLens" }
         if (selfOnly) {
+            // 以前不管什么模式都写「单应用模式按 uid 过滤」。
+            // 真机实测整机模式（mode=global）下窗口只有 9 行自家诊断，回的却是「单应用模式」，
+            // 照着这句话去排查等于走错方向。
+            val globalNow = runCatching { CaptureController.currentArgs()?.globalMode }.getOrNull() == true
             o.put(
                 "window_note",
-                "窗口里现在只有本应用自己写的诊断行（${snap.size} 行）：单应用模式按 uid 过滤，" +
-                    "目标这段时间没打日志时就是这样。要判断日志通道是否被系统丢弃，看 log_channel_blocked / " +
-                    "recheck_channel，不要拿这十几行当证据。"
+                if (globalNow) {
+                    "窗口里现在只有本应用自己写的诊断行（${snap.size} 行）。当前是整机模式、不按 uid 过滤，" +
+                        "所以这不是过滤造成的：是 logd 这段时间几乎没往 main/system/crash 里写" +
+                        "（熄屏、或被系统限流时就是这样）。先看 read_diag 的 scanned 有没有涨、" +
+                        "log_channel_blocked 是否为 true，再判断通道是不是被丢日志。"
+                } else {
+                    "窗口里现在只有本应用自己写的诊断行（${snap.size} 行）：单应用模式按 uid 过滤，" +
+                        "目标这段时间没打日志时就是这样。要判断日志通道是否被系统丢弃，看 log_channel_blocked / " +
+                        "recheck_channel，不要拿这十几行当证据。"
+                }
             )
         }
         // 通道被封的结论必须出现在 status 里。
@@ -1184,10 +1211,26 @@ object McpTools {
         // 除了本应用，pid→包名表里还有没有别人的进程。没有的话 `package:` 只能匹配本应用，
         // 0 命中要按这个说清，不能让调用方读成「目标应用一条日志都没打」。
         val foreignProcs = runCatching { AppGraph.procs.foreignCount() }.getOrDefault(0)
+        // `package:` 在自授权通道下一直是假否定：pid→包名表里只有本应用自己，
+        // 而窗口里明明全是目标应用的行走。日志行自带 uid（liblog 帧头），
+        // 这里按查询里点名的包名向 PackageManager 要 uid，反查表交给过滤器，
+        // 不再依赖 ps —— 实测这就把「498 行 SystemUI，package:com.android.systemui 却 0 命中」修掉。
+        val uidToPkg = HashMap<Int, String>(4)
+        runCatching {
+            val pm = ctx().packageManager
+            Regex("""(?:^|[\s&|(])-?(?:package|pkg|app|process|proc):([^\s&|()]+)""")
+                .findAll(raw).map { it.groupValues[1].trim('"', '\'', ',') }.toSet()
+                .forEach { n ->
+                    runCatching { pm.getPackageUid(n, 0) }.getOrNull()?.let { u ->
+                        if (u > 0) uidToPkg[u] = n
+                    }
+                }
+        }
         val env = QuerySyntax.Env(
             procNames = procMap,
             nowMs = System.currentTimeMillis(),
-            caseSensitive = false
+            caseSensitive = false,
+            uidToPkg = uidToPkg
         )
         // snapshot 是新→旧；过滤按时间正序更符合「从头往后看」的直觉
         val window = AppGraph.logs.snapshot().asReversed()
@@ -1315,7 +1358,21 @@ object McpTools {
             // 写了冒号但一个字段都没认出来：解析器会把整串当普通关键词去匹配正文，
             // 于是「乱写:::」这种回的是「没有命中」，读起来像「查过但没有」，
             // 实际是「这句话根本没被当成条件」。
-            val fieldHint = if (raw.contains(":") && !Regex("""(?:^|[\s&|(])-?[A-Za-z~]+:""").containsMatchIn(raw)) {
+            val KNOWN_KEYS = setOf(
+                "tag", "tag~", "tag=", "message", "level", "pid", "tid",
+                "package", "pkg", "app", "process", "proc", "is", "age", "time"
+            )
+            val tokenKeys = Regex("""(?:^|[\s&|(])-?([A-Za-z~=]+):""").findAll(raw)
+                .map { it.groupValues[1] }.toList()
+            val unknownKeys = tokenKeys.filter { it !in KNOWN_KEYS }
+            val fieldHint = if (unknownKeys.isNotEmpty()) {
+                // 以前只有「冒号前面不是字母」才会提示（`14:24` 会提示），
+                // 而把字段名拼错成 `pakcage:xxx` 这种反而一声不响地当普通关键词搜，
+                // 0 命中读起来就是「查过、确实没有」。拼错要明说。
+                "注意：没认出 `" + unknownKeys.joinToString("`, `") +
+                    ":` 这个过滤项，整串被当成普通关键词去匹配正文了。" +
+                    "支持的是：tag: / tag~: / message: / level: / pid: / package: / is: / age:。\n"
+            } else if (raw.contains(":") && tokenKeys.isEmpty()) {
                 "注意：这句里有冒号，但没认出任何过滤字段，整串被当成普通关键词去匹配正文了。" +
                     "想按字段筛要写 tag: / tag~: / message: / level: / pid: / package: / is: / age:。\n"
             } else ""
@@ -1416,7 +1473,7 @@ object McpTools {
         // search_logs / get_crash 打印出来的是「L1418901」，而这里原样 optLong 只会得到 0，
         // 于是调用方把工具自己生成的 id 复制回来却被告知「id 必须是 Lnn 里的 nn」——
         // 实测就是这么撞上的：格式不是用户写错，是我们自己的输出口径和输入口径不一致。
-        val rawId = a.optString("id", "").trim()
+        val rawId = idArg(a, "id")
         val id = rawId.removePrefix("L").removePrefix("l").removePrefix("#")
             .toLongOrNull() ?: 0L
         if (id <= 0L) {
@@ -1557,9 +1614,9 @@ object McpTools {
             // 窗口里根本没有 L0，这句话是凭空造出来的方向判断。
             if (all.isEmpty()) {
                 return rangeNote + "内存窗口和崩溃保留区都是空的：还没开始采集，或者刚清空过缓冲，" +
-                    "所以没有 id=${strArg(a, "id", "").trim().ifEmpty { id.toString() }} 这一行。先调 loglens_status 看 capturing。"
+                    "所以没有 id=${idArg(a, "id").ifEmpty { id.toString() }} 这一行。先调 loglens_status 看 capturing。"
             }
-            val rawId = strArg(a, "id", "").trim()
+            val rawId = idArg(a, "id")
             val shown = if (rawId.isNotEmpty()) rawId else "L$id"
             val where = when {
                 id < oldest -> "它比窗口最老的一行（L$oldest）还早，已经被挤出去了"

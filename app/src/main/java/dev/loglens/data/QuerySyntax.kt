@@ -41,6 +41,11 @@ object QuerySyntax {
         val procNames: Map<Int, String> = emptyMap(),
         val nowMs: Long = System.currentTimeMillis(),
         /**
+         * uid→包名 反查表。自授权通道下 ps 看不见别人的进程（procNames 里几乎没有目标），
+         * 但日志行自带 uid，于是 `package:` 可以按 uid 命中。只在查询里点名的包名上现查。
+         */
+        val uidToPkg: Map<Int, String> = emptyMap(),
+        /**
          * 是否区分大小写。默认 false（和 Android Studio 的查询一致）；
          * 界面上的「区分大小写」开关会把它传进来，字面量匹配才真的区分大小写。
          */
@@ -48,7 +53,8 @@ object QuerySyntax {
     ) {
         /** 换成另一套大小写策略，进程表/时钟不变 */
         fun withCase(sensitive: Boolean): Env =
-            if (sensitive == caseSensitive) this else Env(procNames, nowMs, sensitive)
+            if (sensitive == caseSensitive) this
+            else Env(procNames = procNames, uidToPkg = uidToPkg, caseSensitive = sensitive)
     }
 
     fun interface Node {
@@ -316,7 +322,11 @@ object QuerySyntax {
                     // 从过滤循环里抛到 Compose，直接崩界面
                     val re = if (mode == Mode.REGEX) compileOrThrow(value) else null
                     return Node { e, env ->
-                        val name = env.procNames[e.pid] ?: return@Node false
+                        // 先按 pid 查进程表；查不到（自授权通道下别人一律查不到）再按行自带 uid 反查。
+                        // 两处都查不到才是真的没法判断，不能直接判 false —— 那就是假否定。
+                        val name = env.procNames[e.pid]
+                            ?: (if (e.uid > 0) env.uidToPkg[e.uid] else null)
+                            ?: return@Node false
                         matchField(name, value, mode, re, env.caseSensitive)
                     }
                 }

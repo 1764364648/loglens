@@ -47,7 +47,15 @@ data class LogEntry(
      * （上次运行留下的 FATAL EXCEPTION），照样要染色、照样能被 is:crash 筛出来，
      * 但绝不能算进「本次会话崩溃」、不能触发崩溃通知与归档——那是过去发生的事。
      */
-    val isHistorical: Boolean = false
+    val isHistorical: Boolean = false,
+    /**
+     * 这一行是从 logd 帧头里读到的 logged uid（liblog 直读才有，子进程通道一律 -1）。
+     *
+     * 自授权通道下 `ps` 只能看见本应用，pid→包名表几乎是空的，于是 `package:` 过滤
+     * 对别人的应用永远 0 命中——真机实测窗口 498 行全是 SystemUI 的，`package:com.android.systemui`
+     * 却一条都不匹配。日志行自己带着 uid，配合 PackageManager 反查包名就能绕开 ps。
+     */
+    val uid: Int = -1
 ) {
     /** 本次会话里真的发生的崩溃：历史回放的不算 */
     val isLiveCrash: Boolean get() = isCrash && !isHistorical

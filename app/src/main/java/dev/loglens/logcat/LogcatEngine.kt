@@ -1130,7 +1130,7 @@ object Diag {
         run {
             uidHist[uid]?.incrementAndGet() ?: runCatching { uidHist[uid] = java.util.concurrent.atomic.AtomicInteger(1) }
             val n = scanned.get()
-            if (n % 2000L == 0L) Diag.uidDiag = uidHistLine()
+            if (n % 200L == 0L || n == 1L) Diag.uidDiag = uidHistLine()
         }
 
         // 时间戳值域闸门：sec 落在 2020 之前或比现在还晚一天以上，就是解码错位/别的缓冲结构混进来的行，
@@ -1189,7 +1189,8 @@ object Diag {
                         tag = tag,
                         message = line,
                         isCrash = LogcatParser.isCrash(level, line),
-                        isHistorical = historical
+                        isHistorical = historical,
+                        uid = uid
                     )
                 )
             } else {
@@ -1206,7 +1207,8 @@ object Diag {
                         message = line,
                         isCrash = LogcatParser.isCrash(line),
                         isContinuation = true,
-                        isHistorical = historical
+                        isHistorical = historical,
+                        uid = uid
                     )
                 )
             }
