@@ -910,6 +910,7 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
         // 原来这里用 generation != gen，而 stop() 也会 ++generation，
         // 于是任何一次 stop 都会让刚起来的 reader 立刻退出且不回退。
         Diag.enter++
+        val spawnAtMs = System.currentTimeMillis()
         fun stale() = !running.get() || spawnToken.get() != mySpawn
         try {
             while (true) {
@@ -919,6 +920,20 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
                 }
                 val n = LiblogReader.readBatch(handle, buf)
                 if (n == 0) {
+                    // 静默看门狗：native 直读「一次都没读到过，且已经空转 6 秒」时，
+                    // 不再当它是「恰好没日志」，直接判这条通道不可用、切回 logcat 子进程。
+                    //
+                    // 为什么必须有这条：CI 的真模拟器上（aosp_atd 和 google_apis 都一样）实测
+                    // channel=NATIVE、native=1、engine 在跑，可 Diag.scanned 一直是 -1、
+                    // 窗口十几秒只涨了几行、崩溃保留区永远空；而同一台机器上
+                    // recheck_channel 用 logcat 子进程探针却能「实读通过」。
+                    // 也就是说 native 这条路会「安静地空转」——它不是报错，所以原来的
+                    // `n < 0 才回退` 永远不触发，采集看起来在跑、实际没数据。
+                    if (lastDataAt == 0L && System.currentTimeMillis() - spawnAtMs > 6000L) {
+                        Diag.exitWhy = "native-silent:6s 无任何条目"
+                        diag("liblog 直读 6 秒零条目（通道静默），切回 logcat 子进程")
+                        break
+                    }
                     // logd 暂时没有新条目：短睡等下一轮，别空转烧 CPU
                     Diag.empty++
                     Diag.scanned = scanned.get()
