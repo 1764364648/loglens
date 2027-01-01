@@ -325,10 +325,14 @@ adbt 30 shell run-as "$PKG" cat shared_prefs/loglens_mcp.xml | head -8
 # search_logs / get_context / list_crashes 全查不到东西 —— 真机实测就是这么表现的
 # （total_lines_read=50，memory_window_lines=0，engine 明明在跑）。
 # 这个 job 要验的是 13 个工具本身，不是省电档，所以在设备上把这一档关掉。
+# native_off=true：这台模拟器上 liblog 直读会「静默空转」（不报错、不给条目，
+# Diag.scanned 恒 -1），而 logcat 子进程能实读。CI 的目的是验 MCP 的 13 个工具，
+# 不是验直读通道，所以这里把通路锁死成子进程；直读那条路在真机上单独看。
 cat > /tmp/loglens_logger.xml <<XML
 <?xml version='1.0' encoding='utf-8' standalone='yes' ?>
 <map>
     <boolean name="power_quiet" value="false" />
+    <boolean name="native_off" value="true" />
 </map>
 XML
 timeout 60 "$ADB" push /tmp/loglens_logger.xml /data/local/tmp/loglens_logger.xml >/dev/null || die "push logger prefs 失败"

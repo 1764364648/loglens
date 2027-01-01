@@ -176,6 +176,18 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
     @Volatile
     private var nativeDisabled: Boolean = false
 
+    /**
+     * 全局开关：强制不启用 liblog 直读。
+     *
+     * 为什么需要它：真模拟器（android-33 google_apis）实测，直读通道会「静默空转」——
+     * channel=NATIVE、native=1、engine 在跑，但 Diag.scanned 恒为 -1、窗口十几秒只涨十几行、
+     * 崩溃保留区永远空；同一台机器上 recheck_channel 用 logcat 子进程却能实读通过。
+     * 这种「不报错的空转」原来的 `readBatch<0 才回退` 抓不到，所以留一个显式开关，
+     * 既能在 CI 里把通道锁死成子进程（验证 MCP 内容层），也能在真机上做对照。
+     */
+    // 进程级策略在 NativeReadPolicy 里；这里只读不写
+    private val disableNative: Boolean get() = NativeReadPolicy.disabled
+
     /** 「为什么没走直读」只提示一次，不跟着看门狗重启刷屏 */
     private var nativeSkipLogged: Boolean = false
 
@@ -569,7 +581,7 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
         // 本进程自己直读只在「我们有 READ_LOGS 权限位」时成立；
         // root / Shizuku 换的是子进程的身份，换不到我们身上，所以它们走下面的 -B 二进制流，
         // 那同样省掉文本格式化这一层。
-        if (!nativeDisabled) {
+        if (!nativeDisabled && !disableNative) {
             val permits = ShellRunner.readLogsGranted()
             val hasBetter = ShellRunner.rootAvailable() || ShellRunner.shizukuReady()
             if (permits && !hasBetter) {

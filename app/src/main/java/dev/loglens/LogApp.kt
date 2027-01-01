@@ -30,6 +30,7 @@ class LogApp : Application() {
         // AI 操作看板是内存对象，跟随开关要在这里灌一次，否则重启后永远是默认值
         dev.loglens.mcp.AiActivity.follow = prefs.aiFollow
         UiPresence.enabled = prefs.powerSaveQuiet
+        dev.loglens.logcat.NativeReadPolicy.disabled = prefs.nativeOff
         UiPresence.install(this)
         CaptureController.init(this)
         CaptureService.ensureChannel(this)

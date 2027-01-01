@@ -30,6 +30,11 @@ class Prefs(context: Context) {
         get() = sp.getBoolean(KEY_POWER_QUIET, true)
         set(value) = sp.edit().putBoolean(KEY_POWER_QUIET, value).apply()
 
+    /** 强制走 logcat 子进程（不启用 liblog 直读）；排查/CI 用，默认关 */
+    var nativeOff: Boolean
+        get() = sp.getBoolean(KEY_NATIVE_OFF, false)
+        set(value) = sp.edit().putBoolean(KEY_NATIVE_OFF, value).apply()
+
     /** AI 通过 MCP 操作时，界面是否跟着跳到对应页面 */
     var aiFollow: Boolean
         get() = sp.getBoolean(KEY_AI_FOLLOW, false)
@@ -246,6 +251,10 @@ class Prefs(context: Context) {
 
     private companion object {
         const val KEY_POWER_QUIET = "power_quiet"
+        // 排查用：强制不启用 liblog 直读、一律走 logcat 子进程。
+        // 存在的理由：有些系统上直读会「安静地空转」（不报错、也不给条目），
+        // 只有把通道切成子进程才能判断「是直读不行」还是「读日志本身不行」。
+        const val KEY_NATIVE_OFF = "native_off"
         const val KEY_QUERY_HISTORY = "query_history"
         const val KEY_PKG = "last_pkg"
         const val KEY_HIGHLIGHT_RULES = "highlight_rules"
