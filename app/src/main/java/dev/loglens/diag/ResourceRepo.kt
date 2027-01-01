@@ -32,26 +32,9 @@ object ResourceRepo {
      * `dumpsys deviceidle whitelist` 读不到，代码就断言「目标不在 Doze 白名单里
      * （息屏后会被限制后台）」，一个纯属编造的结论。
      */
-    private fun blocked(r: ShellRunner.Result): Boolean {
-        if (r.stdout.isBlank()) return true
-        val t = r.stdout + "\n" + r.stderr
-        return DENIED.any { t.contains(it, ignoreCase = true) }
-    }
+    private fun blocked(r: ShellRunner.Result): Boolean = ShellRunner.looksDenied(r)
 
-    private val DENIED = listOf(
-        "Permission Denial", "can't dump", "not allowed to",
-        "requires android.permission", "SecurityException",
-        // SELinux 直接把 service_manager 的 find 掐掉时，dumpsys 打的是这两句，
-        // 既不是 SecurityException 也不是 Permission Denial。实测（Android 13 ATD，
-        // 自授权身份，pm grant DUMP 之后依然如此）：
-        //   avc:  denied  { find } for name=meminfo ... tclass=service_manager
-        //   Can't find service: meminfo
-        // 漏掉它们，`blocked()` 就返回 false，于是把「拿不到」渲染成
-        // 「唤醒锁 命中 0 条 · 当前没有目标的唤醒锁」——纯属编出来的结论。
-        "Can't find service", "avc:  denied", "avc: denied", "denied {"
-    )
-
-    private const val BLOCKED_NOTE = "拿不到——当前通道没有 dumpsys 权限（自授权只能读日志），要这些数据需要 Shizuku 的 shell 身份或 root"
+    private const val BLOCKED_NOTE = "拿不到——连 Shizuku 的 shell 身份都被拒（或 Shizuku 没开、也没有 root）。本地 App 身份读 dumpsys 一定会被 Permission Denial 挡，正常"
 
     fun snapshot(packageName: String, uid: Int): List<Section> {
         val appId = if (uid > 0) uid % 100_000 else -1

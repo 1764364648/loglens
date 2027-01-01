@@ -601,11 +601,34 @@ object ShellRunner {
         // 而 exec 是高频路径，绝不能让它顺带弹窗。真被挡了由命令自己的返回码说话。
         if (permissionGranted(PERM_READ_LOGS)) {
             val local = runProcess(listOf("sh", "-c", command), timeoutMs)
-            if (local.code == 0 || !shizukuReady()) return local
+            // 只看退出码会被「退出码 0 + 拒绝文本」骗过去：真机 1.6.112 实测
+            // `dumpsys power` 以 App 身份跑，stdout 只有 131 字节
+            // `Permission Denial: can't dump PowerManagerService ... missing DUMP`，
+            // 但退出码是 0 —— 于是这里判「本地成功」直接返回，**永远退不到 Shizuku**，
+            // 上层看到通道写着 Shizuku 却五项全未取到。拒绝文本必须当成失败。
+            if ((local.code == 0 && !looksDenied(local)) || !shizukuReady()) return local
             return shizukuExec(command, timeoutMs)
         }
         return shizukuExec(command, timeoutMs)
     }
+
+    /**
+     * 输出里是不是「权限被拒」的错误文本（而不是真实数据）。
+     *
+     * 与 ResourceRepo 里那份判定同源：dumpsys 被拒时退出码可能是 0，
+     * 唯一可靠的信号是这几句错误文案。
+     */
+    fun looksDenied(r: Result): Boolean {
+        if (r.stdout.isBlank() && r.stderr.isBlank()) return true
+        val t = r.stdout + "\n" + r.stderr
+        return DENIED_MARKS.any { t.contains(it, ignoreCase = true) }
+    }
+
+    private val DENIED_MARKS = listOf(
+        "Permission Denial", "can't dump", "not allowed to",
+        "requires android.permission", "SecurityException",
+        "Can't find service", "avc:  denied", "avc: denied", "denied {"
+    )
 
     /** 本地普通 shell（非 root）：只在已有 READ_LOGS 时可用 */
     private fun localExec(command: String, timeoutMs: Long): Result =
@@ -767,6 +790,13 @@ object ShellRunner {
         runCatching { outThread.join(200) }
         runCatching { errThread.join(200) }
 
+        // Shizuku 的 ShizukuRemoteProcess.waitFor 常常拿不到退出码（拿到 -1），
+        // 但数据是完整读到的：真机 1.6.112 实测 `dumpsys power` 以 shell 身份跑出
+        // 195609 字节、首行就是 `POWER MANAGER (dumpsys power)`，退出码却是 -1。
+        // 上层拿 -1 会当成失败，于是「数据其实有、结论写成未取到」。有输出就算成功。
+        if (code == -1 && out.isNotEmpty() && !looksDenied(Result(code, out.toString(), err.toString()))) {
+            code = 0
+        }
         return Result(code, out.toString(), err.toString())
     }
 
