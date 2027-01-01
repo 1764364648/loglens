@@ -105,6 +105,10 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
         @Volatile var eventsWhite: Long = 0
         /** 白名单行里提到目标包名的数量 */
         @Volatile var eventsPkg: Long = 0
+        /** 本次采集有没有读到过一条「目标 uid 自己写的」条目（单应用模式的唯一硬证据） */
+        @Volatile var targetUidSeen: Boolean = false
+        /** 历史回填（开始捕获前的旧行）跳过了多少条：这些不进主窗口，只进前因环与落盘 */
+        @Volatile var historicalRows: Long = 0
         fun eventsLine(): String =
             "state=${eventsState.ifBlank { "-" }} raw=$eventsRaw white=$eventsWhite pkg=$eventsPkg kept=$eventsKept bad=$eventsBad " +
                 "why=${eventsWhy.ifBlank { "-" }}"
@@ -344,6 +348,8 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
         Diag.eventsBad = 0
         Diag.eventsWhite = 0
         Diag.eventsPkg = 0
+        Diag.targetUidSeen = false
+        Diag.historicalRows = 0
         // 上一次会话的 exitWhy 不能留到下一次：timeline / status 会把它当成本次会话的原因
         Diag.exitWhy = ""
         this.globalMode = globalMode
@@ -1082,6 +1088,8 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
         // 真机实测（HONOR AAP-AN00 / Android 17）只有本进程 READ_LOGS 时 `ps` 看不见别的应用，
         // pidSet 恒空，于是直读 2 秒扫了 104 万行、窗口里一条目标行都没有。
         val uidMatch = targetUid > 0 && uid == targetUid
+        if (historical) Diag.historicalRows++
+        if (uidMatch && !historical) Diag.targetUidSeen = true
         // uid 分布采样：只统计、不参与过滤，状态里能直接读出「读到的 uid 长什么样」
         if (!globalMode) {
             uidHist[uid]?.incrementAndGet() ?: runCatching { uidHist[uid] = java.util.concurrent.atomic.AtomicInteger(1) }

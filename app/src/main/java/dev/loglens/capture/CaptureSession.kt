@@ -346,11 +346,18 @@ internal class CaptureSession(private val deps: CaptureDeps) {
                     override fun onEntry(entry: LogEntry) {
                         if (engine !== self) return
                         val c = ctx
-                        // 熄屏 / 退到后台：只落盘、不喂 UI（省电）。
-                        // 崩溃和它的堆栈例外——该进内存、该进保留区、该发通知的照旧。
-                        val quiet = c != null && !entry.isCrash && !entry.isContinuation &&
-                            UiPresence.quiet(c)
-                        deps.logs().add(entry, uiVisible = !quiet)
+                        // 内存窗口是 MCP 的全部数据来源：手机揣兜里（熄屏 / 本应用在后台）时
+                        // 照样得喂，否则 search_logs / get_context 拿到的是上一段冻结的窗口，
+                        // 而 read_diag 显示 scanned 还在涨——两边打架，看起来就是"采集坏了"。
+                        // 真机 1.6.103 实测：熄屏采集 85 秒，scanned 583184→595406，窗口最新一行
+                        // 却停在 22:03（滞后 1344 秒）。省电档现在只影响界面刷新（UI 自己按
+                        // UiPresence.visible() 决定要不要每 160ms 重组），不再影响采集内容。
+                        //
+                        // 历史回填（开始捕获之前就躺在 logd 缓冲里的行）不进主窗口：
+                        // 它们会把 5000 行窗口整段占满（实测窗口被 20:53–22:03 的旧行填死），
+                        // 还会把别人的进程行一起带进来（实测单应用采京东时窗口里出现
+                        // GamesAware(28188) 的小时前旧行）。历史仍进滚动前因环与落盘，可回溯。
+                        deps.logs().add(entry, uiVisible = !entry.isHistorical)
                         writer?.enqueue(entry)
                         c ?: return
                         // 历史回放里的崩溃不通知、不写现场快照：那是开始捕获之前的事

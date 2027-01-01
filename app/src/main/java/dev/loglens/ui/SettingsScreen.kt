@@ -356,8 +356,8 @@ fun SettingsScreen(
                     }
                     HorizontalDivider(color = colors.dividerLine)
                     SettingRow(
-                        title = "熄屏 / 后台只落盘",
-                        subtitle = "不往列表里塞，内存和界面都不动；日志照样写进文件，回来在历史文件里看",
+                        title = "熄屏 / 后台省电（界面不刷新）",
+                        subtitle = "只停界面刷新：日志照常读、照常进内存、照常落盘，拖 MCP 查也不受影响",
                         checked = powerSaveQuiet
                     ) {
                         powerSaveQuiet = it

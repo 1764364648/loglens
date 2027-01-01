@@ -565,18 +565,22 @@ object McpTools {
                 // 交给 logcat 的 --uid 过滤时窗口照样有行（实测 7 秒 26533 行），
                 // 只有在本地 pid 名单过滤时窗口才会真的空——原来一律说「会是空的」，
                 // 与真机数据直接矛盾。
-                o.put(
-                    "filter_note",
-                    if (LogcatEngine.Diag.channel == "NATIVE")
-                        // liblog 直读：过滤在本地做，按条目头里的 uid（1.6.100 起）。pid 名单为空不影响判定。
-                        "ps 看不到目标应用的进程（自授权通道只能看到本应用自己的进程），" +
-                            "但直读模式是按条目 uid=${args.app.uid} 在本地筛的，目标一打日志就会进窗口——" +
-                            "窗口为空说明它这一刻没打日志，不是采集失败。" +
-                            "uid_diag 里能看到实际读到的 uid 分布，可据此核对过滤条件对不对。"
-                    else
+                val uidSeen = LogcatEngine.Diag.targetUidSeen
+                val filterNote = when {
+                    // liblog 直读：过滤在本地按条目 uid 做。pid 名单为空不影响判定。
+                    // 关键是把「一条都没读到目标 uid」和「读到了但被筛掉」分开说。
+                    LogcatEngine.Diag.channel == "NATIVE" && uidSeen ->
+                        "直读通道按条目 uid=" + args.app.uid + " 在本地筛，本次已经读到过该 uid 的行，" +
+                            "过滤是通的；窗口此刻没内容就是它这段时间没写 main 缓冲。"
+                    LogcatEngine.Diag.channel == "NATIVE" ->
+                        "本次采集一条 uid=" + args.app.uid + " 的条目都没读到（uid_diag 里没有它）：" +
+                            "说明这个应用此刻没在写 main 缓冲——最常见的原因是没有进程在跑（没打开 / 被系统冻结），" +
+                            "不是过滤判据错了。用 app_profile({package:\"" + args.app.packageName + "\"}) 看它有没有活进程。"
+                    else ->
                         "目标应用当前没有进程（pids=0），且这条通道没有可用的 uid 过滤，窗口会是空的——" +
                             "不是采集失败，它一启动就会自动锁定并开始输出。要连系统层一起抓，显式传 global_mode:true。"
-                )
+                }
+                o.put("filter_note", filterNote)
             }
         } ?: o.put("target_note", "当前没有会话（已停止或从未开始）")
         // preparing 超过 8 秒就说明「引擎拉起来了但一行都没来」——单应用目标这段时间不打日志时
@@ -612,6 +616,19 @@ object McpTools {
         o.put("crash_episodes_note", "含采集启动前就读进缓冲的历史崩溃；session_crashes 只算本次采集之后")
         o.put("distinct_crash_signatures", sigs)
         o.put("memory_window_lines", snap.size)
+        // 「目标自己有没有写过一行」是单应用模式唯一能拿实证的判据：
+        // 以前只有 filter_note 一句「窗口为空说明它这一刻没打日志」，把举证责任推给调用方，
+        // 而真机上最常见的原因其实是目标根本没在跑（实测京东 app_profile 显示 0 个活进程）。
+        o.put("target_uid_seen", LogcatEngine.Diag.targetUidSeen)
+        o.put("historical_rows_skipped", LogcatEngine.Diag.historicalRows)
+        if (LogcatEngine.Diag.historicalRows > 0L) {
+            o.put(
+                "historical_note",
+                "本次采集在 logd 缓冲里回读到 " + LogcatEngine.Diag.historicalRows +
+                    " 行「开始采集之前」的历史，已跳过、不进主窗口（它们仍在前因环与落盘里）。" +
+                    "所以窗口最新一行接近现在才是正常的；窗口里出现过小时前的旧行就是这条没生效。"
+            )
+        }
         // 窗口里到底都是些什么级别的行 —— 真机实测窗口 49 行，level:e 和 level:f 一条都筛不出来，
         // 而模拟器上 E 级的 avc: denied 是满屏刷的。要么 E/F 没被读进来，要么级别被解成了别的。
         // 这两种在 search_logs 的返回里长得一模一样，必须把级别分布直接摆出来。
@@ -634,11 +651,14 @@ object McpTools {
             val q = dev.loglens.data.UiPresence.quiet(ctx())
             o.put("quiet_now", q)
             if (q) {
+                // 1.6.103 之前这里是假的：说「新行只落盘、不进内存窗口」，而 1.6.103 真机上
+                // 熄屏采集 85 秒 scanned 涨了 1.2 万行、窗口最新一行却停在 22:03（滞后 1344 秒）。
+                // 现在内存窗口无条件喂（MCP 全靠它），省电档只省界面刷新。
                 o.put(
                     "quiet_note",
-                    "现在处于熄屏/后台省电档：新行只落盘、不进内存窗口，" +
-                        "所以 memory_window_lines 不涨是设计行为，不是采集坏了。" +
-                        "想在后台也能查，去设置里关掉「熄屏/后台只落盘」。"
+                    "现在处于熄屏/后台（省电档只影响界面刷新）：日志照常读、照常进内存窗口、照常落盘，" +
+                        "MCP 的 search_logs / get_context 不受影响。" +
+                        "如果 memory_window_lines 不涨，看 read_diag 的 scanned 是否在涨，再按 target_uid_seen 判断。"
                 )
             }
         }
@@ -1159,10 +1179,17 @@ object McpTools {
         // 在「窗口 5000 行 + 崩溃保留区 168 行」的情况下先吐 12-29 的旧崩溃，
         // 调用方要的「最近的 W」一条都看不到。id 是全局单调递增的，
         // 倒序遍历就等于按发生时间从近到远。
+        // 不能按 id 倒序当时间倒序：all 是「窗口 + 崩溃保留区 + events 保留区 + 前因环」拼起来的，
+        // 历史回填/events 回放的旧行拿到的是更大的 id。实测单应用采京东时，「最新一行」返回的是
+        // 14:24 的旧行（id 最大），而窗口最新一行其实是 22:23——文案却写着「按时间从近到远」。
         val hits = ArrayList<LogEntry>()
-        for (e in all.asReversed()) {
+        for (e in all) {
             if (prog.eval(e, env)) hits.add(e)
         }
+        hits.sortWith(
+            compareByDescending<LogEntry> { CrashEpisodes.parseTime(it.time) ?: 0L }
+                .thenByDescending { it.id }
+        )
         // events 没在读时，`tag:evt/...` 必然 0 命中，而原来的文案把原因归到
         // 「窗口已满、旧行被挤出去了」，让调用方去改查询条件——方向完全错了。
         // 真机现场：buffers 明明写了 events，read_diag 的 -b 里没有 events，
@@ -1472,11 +1499,13 @@ object McpTools {
             // 窗口里根本没有 L0，这句话是凭空造出来的方向判断。
             if (all.isEmpty()) {
                 return rangeNote + "内存窗口和崩溃保留区都是空的：还没开始采集，或者刚清空过缓冲，" +
-                    "所以没有 id=$id 这一行。先调 loglens_status 看 capturing。"
+                    "所以没有 id=${strArg(a, "id", "").trim().ifEmpty { id.toString() }} 这一行。先调 loglens_status 看 capturing。"
             }
+            val rawId = strArg(a, "id", "").trim()
+            val shown = if (rawId.isNotEmpty()) rawId else "L$id"
             val where = when {
                 id < oldest -> "它比窗口最老的一行（L$oldest）还早，已经被挤出去了"
-                id > newest -> "它比窗口最新的一行（L$newest）还新，可能是不属于这个服务的 id"
+                id > newest -> "它比窗口最新的一行（L$newest）还新——可能不属于这个服务（别的设备/别的会话的 id）"
                 else -> "当前窗口是 L$oldest ~ L$newest，没有这个 id"
             }
             val span = spanSecondsOf(all)
@@ -1835,9 +1864,13 @@ object McpTools {
         if (!globalMode && LogcatEngine.Diag.pidCount == 0) {
             // 这句原来是「窗口会一直是空的」——真机打脸：按 uid 交给 logcat 过滤时，
             // ps 名单空着照样 7 秒读到 26533 行。ps 看不到别的应用进程只是自授权通道的限制。
+            val how = if (LogcatEngine.Diag.channel == "NATIVE" || LogcatEngine.Diag.nativeHandle > 0L)
+                "过滤是 liblog 直读拿到条目后按 uid " + app.uid + " 在本地做的（不经过 logcat 子进程）"
+            else
+                "过滤是按 uid " + app.uid + " 交给 logcat 做的"
             sb.append("注意：ps 看不到目标应用的进程（自授权通道只能看到本应用自己的进程），" +
-                "这不等于窗口会空——过滤是按 uid " + app.uid + " 交给 logcat 做的。" +
-                "窗口是否在涨，以 loglens_status 的 window_lines 为准。\n")
+                "这不等于窗口会空——" + how + "。" +
+                "窗口是否在涨，以 loglens_status 的 window_lines 与 target_uid_seen 为准。\n")
         }
         sb.append("缓冲区：").append(LogBuffer.encode(buffers)).append('\n')
         if (buffersNote.isNotEmpty()) sb.append(buffersNote)
@@ -2145,8 +2178,12 @@ object McpTools {
             sb.append("数据来源：当前会话已经读到的 events 行（共 ").append(fromWindow.size)
                 .append(" 条）")
             if (AppGraph.logs.snapshot().none { it.tag.startsWith("evt/") }) {
-                sb.append("，其中大部分来自 events 保留区——整机模式下主缓冲每秒几十万行，")
-                sb.append("滑动窗口只有几十毫秒寿命，evt 行进来就被冲掉，所以留在保留区里")
+                val isGlobal = runCatching { CaptureController.currentArgs()?.globalMode }.getOrNull() == true
+                sb.append("，其中大部分来自 events 保留区——")
+                sb.append(
+                    if (isGlobal) "整机模式下主缓冲每秒几十万行，滑动窗口只有几十毫秒寿命，evt 行进来就被冲掉，所以留在保留区里"
+                    else "单应用模式下 evt 行同样容易被主缓冲的新行挤出去，留下的都进了 events 保留区"
+                )
             }
             sb.append("。没有重新 dump events 缓冲——这里的结论和 search_logs 是一致的。\n")
         } else {
