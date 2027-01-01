@@ -2076,8 +2076,12 @@ object McpTools {
         // 只看窗口的话这条分支永远进不去，每次都要退回实时 dump。
         val evtPool = (AppGraph.logs.snapshot().filter { it.tag.startsWith("evt/") } +
             AppGraph.logs.evtKept()).distinctBy { it.id }
+        // 整机模式下 events 现在不再按包名筛（1.6.101 起：整机就是整机的语义），
+        // 于是 evt 池里混着所有应用的事件。timeline(package) 必须自己按包名再挑一遍，
+        // 否则实测会拿 totemweather / msdp 的 am_proc_start 冒充「京东的启停」。
+        val pkgHit = Regex("(?<![A-Za-z0-9_.])" + Regex.escape(pkg) + "(?![A-Za-z0-9_.])")
         val fromWindow = if (sessionPkg != null && sessionPkg == pkg) {
-            evtPool.mapNotNull { e ->
+            evtPool.filter { pkgHit.containsMatchIn(it.message) }.mapNotNull { e ->
                 val at = CrashEpisodes.parseTime(e.time).takeIf { it > 0L }
                 val tag = e.tag.removePrefix("evt/")
                 val lv = when (tag) {
