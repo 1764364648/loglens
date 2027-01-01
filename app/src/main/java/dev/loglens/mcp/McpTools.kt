@@ -1734,7 +1734,11 @@ object McpTools {
         // 原来夹到 200 不说，尾巴还固定写「缩小 query 或调大 limit」——
         // 实测传 limit=9999，读到的建议是「调大 limit」，而它已经是上限了。
         val limitNote = limitNoteOf(rawLimit, 1, 200, limit)
-        val withSystem = boolArg(a, "include_system", false)
+        // 原来默认只给非系统应用：真机上 list_apps("systemui") 只回 com.hihonor.desktop.systemui，
+        // com.android.systemui 被悄悄滤掉，调用方据此断言「这机器没 SystemUI」。
+        // 点名 query 时默认连系统应用一起查；只有显式传 include_system=false 才排除。
+        val systemArg = if (a.has("include_system")) boolArg(a, "include_system", false) else null
+        val withSystem = systemArg ?: query.isNotEmpty()
 
         val all = runBlocking { AppRepository.loadInstalled(ctx) }
         val scope = if (withSystem) all else all.filterNot { it.isSystem }

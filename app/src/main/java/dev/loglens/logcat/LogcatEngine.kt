@@ -1172,7 +1172,10 @@ object Diag {
                     tag = tag,
                     message = msg,
                     isCrash = LogcatParser.isCrash(level, msg),
-                    isHistorical = historical
+                    isHistorical = historical,
+                    // 单行是最常见的一支：原来这里漏了 uid，窗口里 99% 的行 uid 恒为 -1，
+                    // 于是 `package:` 按 uid 反查包名永远查不到 → 又是假否定。必须带上。
+                    uid = uid
                 )
             )
             return
