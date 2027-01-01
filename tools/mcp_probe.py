@@ -131,15 +131,9 @@ def inject_synth(adb, pkg="dev.loglens"):
             print("[probe]   合成注入没有回执，多半是 receiver 没装上（release 包？）或 -n 写错")
     except Exception as e:
         print("[probe]   合成注入异常 %s: %s" % (type(e).__name__, e))
-    # 注入完立刻自查：接收器被认成什么、保留区留下几行
-    try:
-        q = subprocess.run([adb, "shell", "logcat -d -b main -s LogLens:V | tail -12"],
-                           check=False, timeout=40, capture_output=True, text=True)
-        print("[probe]   --- 注入自查（LogLens inject）---")
-        for ln in (q.stdout or "").splitlines()[-12:]:
-            print("[probe]   | " + ln[:220])
-    except Exception as e:
-        print("[probe]   注入自查异常 %s: %s" % (type(e).__name__, e))
+    # 不再在这里「自查」保留区：接收器写的 SelfLog 走的是 App 自己的日志文件，
+    # logcat 里根本看不到，上一版把它当证据打出来等于自己骗自己。
+    # 内容到底进没进保留区，交给紧跟其后的 search_logs / list_crashes 断言去判。
 
 
 # 13 个工具，按 tools/list 的顺序。value 是调用参数；
