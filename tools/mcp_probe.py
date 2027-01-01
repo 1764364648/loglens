@@ -85,6 +85,50 @@ def inject_crash(adb):
               % ((v.stdout or "").strip(), (s2.stdout or "")[:300]))
     except Exception as e:
         print("[probe]   复核 logd 异常 %s: %s" % (type(e).__name__, e))
+    inject_synth(adb)
+
+def inject_synth(adb, pkg="dev.loglens"):
+    """走 debug 包自带的 LogInjectReceiver 把同样 5 行喂进「解析入库」链路。
+
+    为什么必须两条腿一起走：`log` 那条验的是真 logd 通道（设备侧能力），
+    但在模拟器上 logd 给 App 的流稀到 20 秒 30 行，注入的行进不了窗口、
+    进不了崩溃保留区，于是 list_crashes / get_context 长期判不了。
+    这条走 App 内部的 LogRepository.add()，崩溃判定仍用产品自己的
+    LogcatParser.isCrash()，所以验的还是产品代码，只是不再受 logd 抽风影响。
+
+    release 包里没有这个 receiver，所以线上不存在这条注入路径。
+    """
+    lines = [
+        ("F", "FATAL EXCEPTION: main", False),
+        ("F", "Process: com.example.cifake, PID: 4321", False),
+        ("F", "java.lang.IllegalStateException: ci fake crash marker", False),
+        ("F", "\tat com.example.cifake.MainActivity.onCreate(MainActivity.kt:17)", True),
+        ("F", "\tat android.app.Activity.performCreate(Activity.java:8051)", True),
+        # 再补一条普通行：给 get_context 当「崩溃前一行」，也验窗口里非崩溃行照样能进
+        ("I", "ci fake context line before crash", False),
+    ]
+    cmds = []
+    for lvl, text, cont in lines:
+        c = ("am broadcast -a dev.loglens.DEBUG_INJECT "
+             "-n %s/%s.debug.LogInjectReceiver --es level %s --es tag AndroidRuntime --es text \"%s\""
+             % (pkg, pkg, lvl, text))
+        if cont:
+            c += " --ez cont true"
+        cmds.append(c)
+    # 一次 adb shell 里连着发：am 每次都要起一个 app_process，分开调会拖十几秒
+    script = ";".join(cmds)
+    try:
+        r = subprocess.run([adb, "shell", script], check=False, timeout=120,
+                           capture_output=True, text=True)
+        out = r.stdout or ""
+        ok = out.count("Broadcast completed") + out.count("Broadcast queued")
+        print("[probe] 合成注入 6 条 rc=%s 完成回执=%d err=%r"
+              % (r.returncode, ok, (r.stderr or "")[:200]))
+        if ok == 0:
+            print("[probe]   合成注入没有回执，多半是 receiver 没装上（release 包？）或 -n 写错")
+    except Exception as e:
+        print("[probe]   合成注入异常 %s: %s" % (type(e).__name__, e))
+
 
 # 13 个工具，按 tools/list 的顺序。value 是调用参数；
 # "__from_search__" 表示要把上一步 search_logs 结果里第一条的 id 填进来。

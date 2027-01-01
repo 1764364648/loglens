@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  只有 debug 构建包含这个 receiver：CI 用它往日志链路里注入合成行。
+  release 包里没有它，所以线上不存在「外部广播往日志里塞内容」这条路径。
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <receiver
+            android:name="dev.loglens.debug.LogInjectReceiver"
+            android:exported="true" />
+    </application>
+</manifest>
