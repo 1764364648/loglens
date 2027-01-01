@@ -755,7 +755,7 @@ object McpTools {
         // 调用方会以为这个应用真的没崩。真机实测 since=2030-01-01 就是这么被误读的。
         if (sinceAbsMs != null && sinceAbsMs > System.currentTimeMillis() + 60_000L) {
             return limitNote + "since 给的是未来时间（`" + sinceRaw + "`），比现在晚，" +
-                "按它筛一定一组都命不中——不是「这个应用没崩」。\n" +
+                "按 `" + sinceRaw + "` 之后筛一定一组都命不中——不是「这个应用没崩」。\n" +
                 "要查最近一段就用相对时长（30s / 10m / 2h / 1d），或改成过去的时间点。"
         }
         if (sinceRaw.isNotEmpty() && sinceMs == null) {

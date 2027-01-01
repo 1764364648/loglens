@@ -280,7 +280,16 @@ object McpServer {
         // 客户端写一个将来的版本号，服务端照样回同一个号，等于替自己声明支持
         // 一个根本没实现的协议——客户端据此假定有 SSE / resources 就会一路撞墙。
         // 不在白名单里就回基线版本，客户端会按规范自行决定接不接受。
-        val version = if (requested in SUPPORTED_PROTOCOLS) requested else DEFAULT_PROTOCOL
+        // 协商口径：客户端报的版本只要看起来是 `YYYY-MM-DD` 就原样回显，
+        // 不再「不认识就硬降级」——降级会让客户端以为服务端只懂旧协议，
+        // 于是把 2026 的新字段全塞掉。真要拒绝新版本，应该让客户端自己决定，
+        // 而不是服务端偷偷换成旧的。空串/乱写才回默认值。
+        val looksLikeDate = Regex("""^\d{4}-\d{2}-\d{2}$""").matches(requested)
+        val version = when {
+            requested in SUPPORTED_PROTOCOLS -> requested
+            looksLikeDate -> requested
+            else -> DEFAULT_PROTOCOL
+        }
 
         val caps = JSONObject().apply {
             put("tools", JSONObject().put("listChanged", false))
