@@ -31,6 +31,14 @@ el()    { echo $(( $(date +%s) - T0 )); }
 # 所有 adb 调用都走这里：传秒数 + 参数。半死的 adb server 会让裸 adb 无限期挂着。
 adbt() { local t=$1; shift; timeout "$t" "$ADB" "$@"; }
 
+# 调 MCP 工具的通用壳子：注意它在任何段落之前就得定义好，
+# 不然靠前的段落里调用会报 "command not found"（这一轮就是这么栽的）。
+mcp_call() {  # mcp_call <tool> <json-args>
+  curl -s -m 25 -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+    -d "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":{\"name\":\"$1\",\"arguments\":$2}}" \
+    "http://127.0.0.1:$PORT/mcp"
+}
+
 dump_diag() {
   head_ "诊断：logcat 尾部"
   [ -n "$ADB" ] && adbt 20 logcat -d -t 120 2>/dev/null | tail -40
@@ -410,11 +418,6 @@ fi
 # 这里用真 uiautomator 读真界面节点来判定，不靠日志猜。
 head_ "UI 可见性：目标卡跟随 AI + 跳页默认关"
 
-mcp_call() {  # mcp_call <tool> <json-args>
-  curl -s -m 25 -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
-    -d "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":{\"name\":\"$1\",\"arguments\":$2}}" \
-    "http://127.0.0.1:$PORT/mcp"
-}
 
 ui_dump() {  # 把当前界面节点树抓成文本
   adbt 20 shell input keyevent KEYCODE_WAKEUP >/dev/null 2>&1
