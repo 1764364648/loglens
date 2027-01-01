@@ -357,18 +357,6 @@ code=$(curl -s -o /tmp/noauth.txt -w '%{http_code}' -m 5 \
 log "无 token 的 HTTP 状态=$code body=$(head -c 160 /tmp/noauth.txt)"
 [ "$code" = "401" ] || die "无 token 居然不是 401（是 $code），鉴权边界破了"
 
-# ---------- 7. 13 个工具 ----------
-head_ "跑 13 个工具"
-timeout 300 python3 tools/mcp_probe.py --base "http://127.0.0.1:$PORT" --token "$TOKEN" \
-  --inject "$ADB" --json /tmp/mcp_probe.json
-PROBE=$?
-log "probe 退出码=$PROBE"
-
-if [ "$PROBE" -ne 0 ]; then
-  dump_diag
-  exit "$PROBE"
-fi
-
 # ---------- 8. UI 可见性：AI 换应用时主页那张「目标应用」卡必须跟着变 ----------
 #
 # 这一段测的是用户反复抱怨的那件事：
@@ -437,6 +425,18 @@ log "D 通过：AI 面板有内容"
 
 # 还原：把采集停掉，别影响后面的收尾
 mcp_call control_capture '{"action":"stop"}' >/dev/null 2>&1
+
+# ---------- 7. 13 个工具 ----------
+head_ "跑 13 个工具"
+timeout 300 python3 tools/mcp_probe.py --base "http://127.0.0.1:$PORT" --token "$TOKEN" \
+  --inject "$ADB" --json /tmp/mcp_probe.json
+PROBE=$?
+log "probe 退出码=$PROBE"
+
+if [ "$PROBE" -ne 0 ]; then
+  dump_diag
+  exit "$PROBE"
+fi
 
 head_ "全部通过"
 log "13 个工具 + 鉴权边界 + 真设备启动流程，全绿，总耗时 $(el) 秒"
