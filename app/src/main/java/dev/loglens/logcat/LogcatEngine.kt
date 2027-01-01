@@ -1009,7 +1009,7 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
                     // recheck_channel 用 logcat 子进程探针却能「实读通过」。
                     // 也就是说 native 这条路会「安静地空转」——它不是报错，所以原来的
                     // `n < 0 才回退` 永远不触发，采集看起来在跑、实际没数据。
-                    if (lastDataAt == 0L && System.currentTimeMillis() - spawnAtMs > 6000L) {
+                    if (lastDataAt == 0L && scanned.get() == 0L && System.currentTimeMillis() - spawnAtMs > 6000L) {
                         Diag.exitWhy = "native-silent:6s 无任何条目"
                         diag("liblog 直读 6 秒零条目（通道静默），切回 logcat 子进程")
                         break
