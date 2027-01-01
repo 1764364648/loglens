@@ -396,10 +396,12 @@ NONCE="cimark-$(date +%s)-$$"
 mcp_call control_capture '{"action":"stop"}' >/dev/null 2>&1 || true
 mcp_call start_capture '{"package":"dev.loglens","global_mode":true,"save_to_file":false}' >/dev/null 2>&1
 sleep 2
-adbt 20 shell "log -p I -t CiMark '$NONCE'" >/dev/null 2>&1
-sleep 5
-HIT=$(mcp_call search_logs "{\"query\":\"$NONCE\",\"limit\":3}" | head -c 400)
-log "marker=$NONCE 回包：$HIT"
+# 注入要看回显：上一轮把 stderr 吞了，marker 没进去都不知道
+INJ=$(adbt 20 shell "log -p I -t CiMark '$NONCE'"; echo "rc=$?")
+log "注入 marker 回显：$INJ"
+sleep 1
+log "宿主 logcat 里找 marker（-t 200 再过滤，不能反过来用 -t 3）：$(adbt 20 shell "logcat -d -t 200 -s CiMark" 2>&1 | tr '\n' '|' | head -c 300)"
+sleep 4
 STATUS=$(mcp_call loglens_status '{}' | head -c 1200)
 log "status：$STATUS"
 # 这段不再 die：镜像这一层的结论要靠下面这组探针说清楚（权限到底生效没生效、
