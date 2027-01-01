@@ -1339,22 +1339,34 @@ object McpTools {
             } else {
                 "窗口里没有包含 `$raw` 的行。想直接看崩溃可以用 `is:crash`，或调 list_crashes 看有哪些崩溃组。"
             }
-            // `package:` / `process:` 的判据是 pid→包名表。这张表在自授权通道下只有本应用一条
+            // `package:` / `process:` 的判据原来是 pid→包名表。这张表在自授权通道下只有本应用一条
             // （ps 以本应用 uid 跑，列不出别人的进程），于是查别人的包名会 0 命中，
             // 而输出只说「没有命中」——读起来就是「那个应用没打日志」，属于假否定。
-            val needsProcName = Regex("""(?:^|[\s&|(])-?(package|pkg|app|process|proc):""")
-                .containsMatchIn(raw)
-            val procNote = if (!needsProcName) "" else {
-                if (foreignProcs == 0) {
-                    "注意：当前通道的 pid→包名表里只有本应用自己（${procMap.size} 条），" +
-                        "别的应用的 pid 认不出包名，所以 `package:` / `process:` 查不到别人。" +
-                        "这不代表目标应用没打日志——要认别人的进程名得用 Shizuku 的 shell 身份或 root。" +
-                        "现在可以用 `pid:` 直接筛（pid 在每行行首括号里）。\n"
+            // 1.6.110 起 `package:` 多了一条路：行自带 uid → 包名（查 UID 时现问 PackageManager）。
+            // 所以文案必须分开说，否则「按 pid 表匹配」这句会把真正的原因指错。
+            val needsPkgKey = Regex("""(?:^|[\s&|(])-?(package|pkg|app):""").containsMatchIn(raw)
+            val needsProcKey = Regex("""(?:^|[\s&|(])-?(process|proc):""").containsMatchIn(raw)
+            val uidResolved = uidToPkg.keys.toList()
+            val pkgNote = if (!needsPkgKey) "" else {
+                if (uidResolved.isEmpty()) {
+                    "注意：`package:` 这次没把包名解析成 uid（PackageManager 不认这个包名，或者被包可见性挡住了），" +
+                        "只能退回 pid→包名表，而当前通道的表里只有本应用自己（${procMap.size} 条）。" +
+                        "这不代表目标应用没打日志。\n"
                 } else {
-                    "（pid→包名表里有 $foreignProcs 个非本应用进程，`package:` 按它匹配；" +
-                        "表每十几秒刷新一次，刚启动的进程可能还不在表里。）\n"
+                    "说明：`package:` 是按「行自带 uid → 包名」查的（本次把 ${
+                        uidToPkg.size
+                    } 个包名解析成了 uid：${uidResolved.joinToString(",")}），pid→包名表只是兜底；" +
+                        "行里 uid 为 -1 的（hdr<24 的帧、续行）认不出包名，会被当成不命中。\n"
                 }
             }
+            val procNote = if (!needsProcKey) "" else {
+                "注意：`process:` / `proc:` 只按 pid→包名表匹配" +
+                    "（当前表里 ${procMap.size} 条，其中非本应用 $foreignProcs 个）。" +
+                    "自授权通道下 ps 看不全别人的进程，所以它查别人常常 0 命中，不说明对方没打日志；" +
+                    "按应用筛请改用 `package:`，按进程筛可用行首括号里的 `pid:`。\n"
+            }
+            val hintBlock = pkgNote + procNote
+
             // 写了冒号但一个字段都没认出来：解析器会把整串当普通关键词去匹配正文，
             // 于是「乱写:::」这种回的是「没有命中」，读起来像「查过但没有」，
             // 实际是「这句话根本没被当成条件」。
@@ -1386,7 +1398,7 @@ object McpTools {
             } else ""
             return fieldHint + pidHint + evtHint +
                 "窗口 ${window.size} 行 + 崩溃保留区 ${kept.size} 行 + events 保留区 ${evtKept.size} 行里没有命中 `$raw`。\n" +
-                noteText + evtNote + procNote + tail
+                noteText + evtNote + hintBlock + tail
         }
 
         val page = hits.drop(offset).take(limit)
