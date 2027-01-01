@@ -32,7 +32,7 @@ class Prefs(context: Context) {
 
     /** AI 通过 MCP 操作时，界面是否跟着跳到对应页面 */
     var aiFollow: Boolean
-        get() = sp.getBoolean(KEY_AI_FOLLOW, true)
+        get() = sp.getBoolean(KEY_AI_FOLLOW, false)
         set(value) = sp.edit().putBoolean(KEY_AI_FOLLOW, value).apply()
 
     /** 崩溃行高亮 */

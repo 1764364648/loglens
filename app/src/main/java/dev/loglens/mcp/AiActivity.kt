@@ -8,84 +8,111 @@ import kotlinx.coroutines.flow.MutableStateFlow
  *
  * 之前 MCP 纯粹是个后台口子：AI 在那边换应用、开采集、搜日志，手机上除了采集状态
  * 什么都不动——用户只看到「空闲」和一个不是 AI 选的那个应用，根本不知道 AI 干了什么。
- * 这个对象就是那条线：每一次工具调用都先 announce（现在在干什么、动的是谁），
- * 结束后再登记结果，并按操作性质发一次「该给人看哪一页」的跳转意图。
+ *
+ * 这里记四样东西，正好回答「AI 现在在干嘛、动了谁、用了什么参数、结果怎么样」：
+ *   now       正在跑的那一步（同一时刻只有一个：MCP 调用串行排队）
+ *   recent    刚跑完的几步，新的在前
+ *   targetPkg 最近被 AI 碰过的应用——主页那张「目标应用」卡片要跟着它变
+ *   nav       跳转意图（用户可以选择不跳，看板照样看得到）
  *
  * 只存内存，不落盘：它表达的是「此刻正在发生」，重启后没有意义。
  */
 object AiActivity {
 
     /** 该跳哪一页。和 MainActivity 的 Screen 一一对应，别在这里引 UI 类型。 */
-    enum class Where { Logs, Diag, Logs_Then_Diag, None }
+    enum class Where { Logs, Diag, None }
 
     data class Step(
         val at: Long,
         val tool: String,
         val pkg: String,
+        /** 参数摘要，例如 `query="level:e", limit=50` */
+        val args: String,
         /** 一句话：这步在干什么（进行中时是「正在…」，结束后是结果摘要） */
         val text: String,
-        val running: Boolean
+        /** 耗时毫秒；进行中为 0 */
+        val costMs: Long,
+        val running: Boolean,
+        val failed: Boolean
     )
 
-    const val KEEP = 20
+    const val KEEP = 40
 
-    /** 正在跑的那一步（同一时刻只有一个：MCP 调用是串行排队的） */
     val now = MutableStateFlow<Step?>(null)
 
-    /** 刚跑完的几步，新的在前 */
     val recent = MutableStateFlow<List<Step>>(emptyList())
 
-    /** 跳转意图。没有 Activity 在前台时自然没人收，别积压：extraBufferCapacity 小一点 */
+    /** 最近被 AI 碰过的包名；空串表示还没动过。主页卡片按它切。 */
+    val targetPkg = MutableStateFlow("")
+
+    /** 上一次碰应用的时间：界面上只在「还新鲜」的时候把它当成 AI 当前目标 */
+    val targetAt = MutableStateFlow(0L)
+
+    /** 跳转意图。没有 Activity 在前台时自然没人收，别积压。 */
     val nav = MutableSharedFlow<Where>(extraBufferCapacity = 4)
 
     /**
-     * 是否跟着 AI 跳页。默认开：用户要的就是「AI 在动，我能看见」。
-     * 关掉之后看板还在，只是不再抢屏。
+     * 是否跟着 AI 跳页。**默认关**：跳页是打扰，看板才是主菜；
+     * 想要「自己跳过去看」的人在面板上打开就行。
      */
     @Volatile
-    var follow: Boolean = true
+    var follow: Boolean = false
 
-    fun begin(tool: String, pkg: String) {
-        now.value = Step(System.currentTimeMillis(), tool, pkg, "正在" + actionOf(tool), true)
+    private var startedAt: Long = 0L
+
+    fun begin(tool: String, pkg: String, args: String) {
+        startedAt = System.currentTimeMillis()
+        if (pkg.isNotBlank()) { targetPkg.value = pkg; targetAt.value = System.currentTimeMillis() }
+        now.value = Step(startedAt, tool, pkg, args, "正在" + actionOf(tool), 0L, true, false)
     }
 
-    /**
-     * 结束。summary 是回包正文，这里只留第一句能看懂的话——
-     * 完整回包在 MCP 客户端那边，界面上放全文反而看不清。
-     */
-    fun end(tool: String, pkg: String, summary: String) {
-        val one = summary.lineSequence()
-            .map { it.trim() }
-            .firstOrNull { it.isNotEmpty() && !it.startsWith("注意：") }
-            ?: "完成"
-        val text = if (one.length > 64) one.take(64) + "…" else one
-        val step = Step(System.currentTimeMillis(), tool, pkg, text, false)
+    fun end(tool: String, pkg: String, args: String, summary: String) {
+        val cost = if (startedAt > 0L) System.currentTimeMillis() - startedAt else 0L
+        remember(Step(System.currentTimeMillis(), tool, pkg, args, digestOf(summary), cost, false, false))
+    }
+
+    fun fail(tool: String, pkg: String, args: String, message: String) {
+        val cost = if (startedAt > 0L) System.currentTimeMillis() - startedAt else 0L
+        remember(
+            Step(
+                System.currentTimeMillis(), tool, pkg, args,
+                "失败：" + message.lineSequence().firstOrNull().orEmpty().take(80),
+                cost, false, true
+            )
+        )
+    }
+
+    private fun remember(step: Step) {
         now.value = null
+        startedAt = 0L
         recent.value = (listOf(step) + recent.value).take(KEEP)
+        if (step.pkg.isNotBlank()) { targetPkg.value = step.pkg; targetAt.value = System.currentTimeMillis() }
     }
 
-    fun fail(tool: String, pkg: String, message: String) {
-        val text = "失败：" + (message.take(48))
-        now.value = null
-        recent.value = (listOf(Step(System.currentTimeMillis(), tool, pkg, text, false)) + recent.value)
-            .take(KEEP)
-    }
-
-    /** 按操作性质决定要不要把人拉到对应页面 */
+    /** 按操作性质决定要不要把人拉到对应页面（只在用户开了开关时生效） */
     fun jumpFor(tool: String) {
         if (!follow) return
         val where = when (tool) {
-            // 换了目标 / 开了新会话：直接给日志页，人会看到行在滚
-            "start_capture" -> Where.Logs
-            "search_logs", "get_context" -> Where.Logs
-            // 诊断类：进程表、时间线、binder、资源、崩溃清单，都在诊断页
+            "start_capture", "search_logs", "get_context" -> Where.Logs
             "app_profile", "timeline", "binder_stats", "resource_report",
             "list_crashes", "get_crash" -> Where.Diag
-            // status / list_apps / recheck_channel / control_capture 不抢屏：
-            // 这几个是「问一句」或「收尾」，把人从正在看的页面拽走只会烦
             else -> Where.None
         }
         if (where != Where.None) nav.tryEmit(where)
+    }
+
+    /** 用户自己选了应用：AI 那个目标立刻作废，别让卡片显示的还是 AI 碰过的那个 */
+    fun clearTarget() {
+        targetPkg.value = ""
+        targetAt.value = 0L
+    }
+
+    fun clear() {
+        now.value = null
+        recent.value = emptyList()
+        targetPkg.value = ""
+        targetAt.value = 0L
+        startedAt = 0L
     }
 
     /** 工具名的中文说法：界面上直接给 tool id 像在报错栈 */
@@ -121,5 +148,19 @@ object AiActivity {
         "recheck_channel" -> "复查读取通道"
         "loglens_status" -> "看采集状态"
         else -> "调用 $tool"
+    }
+
+    /**
+     * 回包太长，看板上只留第一句有信息量的。
+     * 跳过「注意：」「口径：」这类前缀行 —— 它们对「刚才干了什么」没帮助。
+     */
+    private fun digestOf(summary: String): String {
+        val skip = listOf("注意：", "口径：", "说明：")
+        val one = summary.lineSequence()
+            .map { it.trim() }
+            .firstOrNull { it.isNotEmpty() && skip.none { p -> it.startsWith(p) } }
+            ?: summary.lineSequence().firstOrNull { it.isNotBlank() }?.trim()
+            ?: "完成"
+        return if (one.length > 80) one.take(80) + "…" else one
     }
 }

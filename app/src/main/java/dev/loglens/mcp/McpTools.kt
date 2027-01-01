@@ -330,7 +330,8 @@ object McpTools {
         val uiPkg = runCatching {
             strArg(a, "package", "").trim().ifBlank { currentTarget()?.packageName.orEmpty() }
         }.getOrDefault("")
-        AiActivity.begin(name, uiPkg)
+        val uiArgs = argsDigest(a)
+        AiActivity.begin(name, uiPkg, uiArgs)
         val out = try {
             when (name) {
                 "loglens_status" -> status()
@@ -349,12 +350,30 @@ object McpTools {
                 else -> throw IllegalArgumentException("未知工具：$name")
             }
         } catch (e: Throwable) {
-            AiActivity.fail(name, uiPkg, e.message ?: e.javaClass.simpleName)
+            AiActivity.fail(name, uiPkg, uiArgs, e.message ?: e.javaClass.simpleName)
             throw e
         }
-        AiActivity.end(name, uiPkg, out)
+        AiActivity.end(name, uiPkg, uiArgs, out)
         AiActivity.jumpFor(name)
         return if (argNote.isEmpty()) out else argNote + out
+    }
+
+    /**
+     * 看板上的参数摘要：只列前 5 个键，值截到 24 字。
+     * 目的是让人一眼认出「这次 AI 传了什么」，不是把整个 JSON 铺在手机上。
+     */
+    private fun argsDigest(a: JSONObject): String {
+        if (a.length() == 0) return "无参数"
+        val parts = ArrayList<String>(4)
+        for (k in a.keys()) {
+            if (k.startsWith("_")) continue
+            val v = a.opt(k)?.toString().orEmpty().replace("\n", " ")
+            parts.add(k + "=" + if (v.length > 24) v.take(24) + "…" else v)
+            if (parts.size >= 5) break
+        }
+        if (parts.isEmpty()) return "无参数"
+        val more = (a.length() - parts.size).let { if (it > 0) " 等 " + a.length() + " 个" else "" }
+        return parts.joinToString(", ") + more
     }
 
     /**

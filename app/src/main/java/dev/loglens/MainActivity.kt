@@ -237,6 +237,7 @@ private fun AppRoot(host: LogApp) {
             onSwitchForeground = { pkg ->
                 runCatching { AppRepository.resolve(context, pkg) }.getOrNull()?.let { app ->
                     selected = app
+                    AiActivity.clearTarget()
                     prefs.lastPackage = app.packageName
                     prefs.lastLabel = app.label
                 }
@@ -250,6 +251,8 @@ private fun AppRoot(host: LogApp) {
                 selected = app
                 prefs.lastPackage = app.packageName
                 prefs.lastLabel = app.label
+                // 人自己选的，优先级最高：AI 那个目标作废
+                AiActivity.clearTarget()
                 screen = Screen.Home
             }
         )

@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -49,6 +50,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -56,6 +58,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -69,6 +73,7 @@ import dev.loglens.mcp.AiActivity
 import dev.loglens.shizuku.ShizukuHelper
 import dev.loglens.ui.mx.Button
 import dev.loglens.ui.mx.ButtonDefaults
+import dev.loglens.ui.mx.AlertDialog
 import dev.loglens.ui.mx.Card
 import dev.loglens.ui.mx.CardDefaults
 import dev.loglens.ui.mx.ExperimentalMaterial3Api
@@ -85,9 +90,7 @@ import dev.loglens.ui.mx.TopAppBarDefaults
 import dev.loglens.ui.theme.LocalLogPalette
 import dev.loglens.data.UiPresence
 import dev.loglens.shizuku.ShellRunner
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.withContext
 
 /**
  * 首页只回答一个问题：现在该做什么。
@@ -404,6 +407,18 @@ private fun HomeContent(
     val aiNow by AiActivity.now.collectAsState()
     val aiRecent by AiActivity.recent.collectAsState()
     var aiFollow by remember { mutableStateOf(AiActivity.follow) }
+    val aiTargetPkg by AiActivity.targetPkg.collectAsState()
+    val aiTargetAt by AiActivity.targetAt.collectAsState()
+    // 只认「15 分钟内 AI 碰过的应用」：昨天的目标不该今天还挂在卡片上
+    val aiFocusPkg = if (aiTargetPkg.isNotBlank() &&
+        System.currentTimeMillis() - aiTargetAt < 15 * 60_000L
+    ) aiTargetPkg else ""
+    val aiFocused by produceState<AppRepository.AppItem?>(null, aiFocusPkg) {
+        value = if (aiFocusPkg.isBlank()) null else withContext(Dispatchers.IO) {
+            runCatching { AppRepository.resolve(context, aiFocusPkg) }.getOrNull()
+        }
+    }
+    val aiPkgLabel = aiFocused?.label ?: aiFocusPkg
 
     Column(
         modifier = Modifier
@@ -518,15 +533,26 @@ private fun HomeContent(
 
         // ── 1.5 AI 正在操作（MCP 看板）─────────────────────────
         // 原来 MCP 是个纯后台口子：AI 在那边换应用、开采集、搜日志，这页一动不动，
-        // 用户只看到一个「空闲」和一个不是 AI 选的那个应用。这条看板就是补上「看得见」。
+        // 用户只看到一个「空闲」和一个不是 AI 选的那个应用。这张卡就是「看得见」：
+        // 进行中给工具名、目标应用、参数、已跑几秒；空闲时给最近几步和「全部记录」。
         if (aiNow != null || aiRecent.isNotEmpty()) {
             val pulse = rememberInfiniteTransition(label = "ai")
             val dotAlpha by pulse.animateFloat(
                 initialValue = 1f,
-                targetValue = 0.25f,
+                targetValue = 0.22f,
                 animationSpec = infiniteRepeatable(tween(700), RepeatMode.Reverse),
                 label = "dot"
             )
+            // 进行中时给一个活的计时器：「卡住没卡住」看秒数最直观
+            val liveSec by produceState(0L, aiNow) {
+                value = 0L
+                while (aiNow != null) {
+                    value = (System.currentTimeMillis() - (aiNow?.at ?: System.currentTimeMillis())) / 1000
+                    kotlinx.coroutines.delay(500)
+                }
+            }
+            var showAll by remember { mutableStateOf(false) }
+            val aiColor = LocalLogPalette.current
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(16.dp),
@@ -542,7 +568,7 @@ private fun HomeContent(
                                 modifier = Modifier
                                     .size(8.dp)
                                     .alpha(dotAlpha)
-                                    .background(palette.info, CircleShape)
+                                    .background(aiColor.info, CircleShape)
                             )
                             Spacer(Modifier.width(8.dp))
                         }
@@ -554,18 +580,36 @@ private fun HomeContent(
                             modifier = Modifier.weight(1f)
                         )
                         if (aiNow != null) {
-                            Text("进行中", style = AppType.labelSmall, color = palette.info)
+                            Text(
+                                text = "运行中 ${liveSec}s",
+                                style = AppType.labelSmall,
+                                color = aiColor.info
+                            )
                         }
                     }
-                    aiNow?.let { step ->
+
+                    val focus = aiNow ?: aiRecent.firstOrNull()
+                    if (focus != null) {
+                        // 目标应用 + 它到底在干什么
                         Text(
-                            text = (step.pkg.ifBlank { "未指定应用（用当前目标）" }) + " · " + step.text,
+                            text = (aiPkgLabel.ifBlank { focus.pkg.ifBlank { "未指定应用（用当前采集目标）" } }) +
+                                "  ·  " + (aiNow?.text ?: focus.text),
                             style = AppType.bodySmall,
-                            color = colors.onSurfaceSecondary
+                            color = colors.onSurface
                         )
+                        if (focus.args.isNotBlank() && focus.args != "无参数") {
+                            Text(
+                                text = "参数：" + focus.args,
+                                style = AppType.labelSmall,
+                                color = colors.onSurfaceSecondary,
+                                fontFamily = FontFamily.Monospace
+                            )
+                        }
                     }
+
                     if (aiNow == null) {
-                        aiRecent.take(3).forEach { step ->
+                        // 最近几步：时间 · 干了什么 · 耗时
+                        aiRecent.take(4).forEach { step ->
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(
                                     text = hhmmOf(step.at),
@@ -578,23 +622,34 @@ private fun HomeContent(
                                     text = AiActivity.titleOf(step.tool) +
                                         (if (step.pkg.isNotBlank()) " · " + step.pkg.substringAfterLast('.') else ""),
                                     style = AppType.labelSmall,
-                                    color = colors.onSurface,
+                                    color = if (step.failed) aiColor.warn else colors.onSurface,
                                     modifier = Modifier.weight(1f),
                                     maxLines = 1
                                 )
+                                if (step.costMs > 0) {
+                                    Text(
+                                        text = step.costMs.toString() + " ms",
+                                        style = AppType.labelSmall,
+                                        color = colors.onSurfaceSecondary
+                                    )
+                                }
                             }
                             Text(
                                 text = step.text,
                                 style = AppType.labelSmall,
-                                color = colors.onSurfaceSecondary,
-                                maxLines = 1
+                                color = if (step.failed) aiColor.warn else colors.onSurfaceSecondary,
+                                maxLines = 2
                             )
                         }
+                        if (aiRecent.size > 1) {
+                            TextButton(onClick = { showAll = true }) { Text("全部 ${aiRecent.size} 条") }
+                        }
                     }
+
                     HorizontalDivider(color = colors.dividerLine)
                     SettingRow(
-                        title = "跟随 AI 跳页",
-                        subtitle = "AI 换应用 / 搜日志 / 看诊断时，自动切到对应页面（不跳的话也能在这张卡上看到）",
+                        title = "AI 操作时自动跳页",
+                        subtitle = "打开后 AI 换应用 / 搜日志 / 看诊断会自动切过去；关着也能在这张卡上看到每一步",
                         checked = aiFollow,
                         onCheckedChange = {
                             aiFollow = it
@@ -603,11 +658,22 @@ private fun HomeContent(
                                 .edit().putBoolean("ai_follow", it).apply()
                         }
                     )
+                    if (aiRecent.isNotEmpty()) {
+                        TextButton(onClick = { AiActivity.clear() }) { Text("清空记录") }
+                    }
                 }
+            }
+
+            if (showAll) {
+                AiActivityDialog(steps = aiRecent, onClose = { showAll = false })
             }
         }
 
         // ── 2. 目标应用 ────────────────────────────────────────
+        // AI 一旦碰了别的应用，这张卡必须跟着变：原来它只认手动选的那个，
+        // 于是「不管 AI 选什么，主页永远显示同一个应用」。
+        // 现在的优先级：AI 正在处理的 > AI 最近处理过的 > 你手动选的。
+        val shownApp = aiFocused ?: selected
         Card(
             modifier = Modifier
                 .fillMaxWidth()
@@ -621,20 +687,20 @@ private fun HomeContent(
                 modifier = Modifier.padding(16.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                if (selected != null) {
-                    AppIcon(selected.packageName, size = 44, corner = 12)
+                if (shownApp != null) {
+                    AppIcon(shownApp.packageName, size = 44, corner = 12)
                 } else {
                     IconBadge(Icons.Rounded.BugReport, colors.onSurfaceSecondary)
                 }
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
                     Text(
-                        text = selected?.label ?: "选择应用",
+                        text = shownApp?.label ?: "选择应用",
                         style = AppType.titleMedium,
                         color = colors.onSurface
                     )
                     Spacer(Modifier.height(2.dp))
-                    if (selected == null) {
+                    if (shownApp == null) {
                         Text(
                             text = when {
                                 ready -> "按 uid 过滤，覆盖该应用的全部进程"
@@ -647,7 +713,7 @@ private fun HomeContent(
                         )
                     } else {
                         Text(
-                            text = selected.packageName,
+                            text = shownApp.packageName,
                             style = AppType.bodySmall,
                             color = colors.onSurfaceSecondary,
                             fontFamily = FontFamily.Monospace,
@@ -655,11 +721,24 @@ private fun HomeContent(
                         )
                         Spacer(Modifier.height(1.dp))
                         Text(
-                            text = "uid ${selected.uid} · 按 uid 过滤全部进程",
+                            text = "uid ${shownApp.uid} · 按 uid 过滤全部进程",
                             style = AppType.labelSmall,
                             color = colors.onSurfaceSecondary,
                             maxLines = 1
                         )
+                        val focused = aiFocused
+                        val manual = selected
+                        if (focused != null && manual != null &&
+                            focused.packageName != manual.packageName
+                        ) {
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                text = "AI 正在处理这个应用（你手动选的是 ${manual.label}）",
+                                style = AppType.labelSmall,
+                                color = palette.info,
+                                maxLines = 1
+                            )
+                        }
                     }
                 }
                 Spacer(Modifier.width(8.dp))
@@ -1080,6 +1159,104 @@ private fun HomeActionBar(
             }
         }
     }
+}
+
+
+/**
+ * 「全部 N 条」：把看板上最近的操作摊开。
+ * 卡片上只放得下 4 行和一句话结果，真正要追「AI 到底干了什么」得看这个列表：
+ * 时间 / 工具 / 应用 / 参数 / 耗时 / 结果，全都在。
+ */
+@Composable
+private fun AiActivityDialog(steps: List<AiActivity.Step>, onClose: () -> Unit) {
+    val context = LocalContext.current
+    val colors = MiuixTheme.colorScheme
+    val palette = LocalLogPalette.current
+    AlertDialog(
+        onDismissRequest = onClose,
+        containerColor = colors.surfaceVariant,
+        title = { Text("AI 操作记录（" + steps.size + " 条）", style = AppType.titleSmall) },
+        text = {
+            Column(
+                modifier = Modifier
+                    .heightIn(max = 460.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                steps.forEach { step ->
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = hhmmOf(step.at),
+                                style = AppType.labelSmall,
+                                color = colors.onSurfaceSecondary,
+                                fontFamily = FontFamily.Monospace
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = AiActivity.titleOf(step.tool),
+                                style = AppType.labelSmall,
+                                color = if (step.failed) palette.warn else colors.onSurface
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = step.tool,
+                                style = AppType.labelSmall,
+                                color = colors.onSurfaceSecondary,
+                                fontFamily = FontFamily.Monospace,
+                                modifier = Modifier.weight(1f),
+                                maxLines = 1
+                            )
+                            if (step.costMs > 0) {
+                                Text(
+                                    text = step.costMs.toString() + " ms",
+                                    style = AppType.labelSmall,
+                                    color = colors.onSurfaceSecondary
+                                )
+                            }
+                        }
+                        if (step.pkg.isNotBlank()) {
+                            Text(
+                                text = step.pkg,
+                                style = AppType.labelSmall,
+                                color = colors.onSurfaceSecondary,
+                                fontFamily = FontFamily.Monospace
+                            )
+                        }
+                        if (step.args.isNotBlank() && step.args != "无参数") {
+                            Text(
+                                text = "参数：" + step.args,
+                                style = AppType.labelSmall,
+                                color = colors.onSurfaceSecondary
+                            )
+                        }
+                        Text(
+                            text = step.text,
+                            style = AppType.labelSmall,
+                            color = if (step.failed) palette.warn else colors.onSurface
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onClose) { Text("关闭") }
+        },
+        dismissButton = {
+            TextButton(onClick = {
+                val text = steps.joinToString("\n") { step ->
+                    hhmmOf(step.at) + "  " + step.tool + (if (step.pkg.isNotBlank()) "  " + step.pkg else "") +
+                        "\n  " + step.args + "\n  " + step.text + "  (" + step.costMs + " ms)"
+                }
+                runCatching {
+                    val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
+                        as ClipboardManager
+                    cm.setPrimaryClip(ClipData.newPlainText("AI 操作记录", text))
+                }
+                Toast.makeText(context, "已复制", Toast.LENGTH_SHORT).show()
+            }) { Text("复制全部") }
+        }
+    )
 }
 
 /** AI 看板用的时间戳：只到分钟，别把这一行撑满 */
