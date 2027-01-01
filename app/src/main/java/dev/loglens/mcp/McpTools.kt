@@ -355,7 +355,6 @@ object McpTools {
             throw e
         }
         AiActivity.end(name, uiPkg, uiArgs, out)
-        AiActivity.jumpFor(name)
         return if (argNote.isEmpty()) out else argNote + out
     }
 

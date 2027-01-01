@@ -166,27 +166,6 @@ private fun AppRoot(host: LogApp) {
         }
     }
 
-    // AI 通过 MCP 动了手，就把人带到对应的页面去——「AI 在干什么」得让人看得见。
-    // 只在 AI 真操作时跳，用户自己点来点去不受影响。
-    LaunchedEffect(Unit) {
-        AiActivity.nav.collect { where ->
-            when (where) {
-                AiActivity.Where.Logs -> screen = Screen.Logs
-                AiActivity.Where.Diag -> {
-                    // 诊断页的包名是「采集目标 > 当前选择 > 上次选择」，AI 换过应用就得先把选择跟上，
-                    // 否则跳过去看到的是上一个应用，比不跳更让人糊涂
-                    val pkg = prefs.lastPackage
-                    if (pkg.isNotBlank()) {
-                        val app = withContext(Dispatchers.IO) { AppRepository.resolve(context, pkg) }
-                        if (app != null) selected = app
-                    }
-                    screen = Screen.Diag
-                }
-                else -> Unit
-            }
-        }
-    }
-
     // 二级页返回：从诊断/取证回来落回工具箱，其余一律回首页
     BackHandler(enabled = screen != Screen.Home) {
         screen = when (screen) {

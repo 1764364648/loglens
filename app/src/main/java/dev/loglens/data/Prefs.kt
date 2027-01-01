@@ -35,11 +35,6 @@ class Prefs(context: Context) {
         get() = sp.getBoolean(KEY_NATIVE_OFF, false)
         set(value) = sp.edit().putBoolean(KEY_NATIVE_OFF, value).apply()
 
-    /** AI 通过 MCP 操作时，界面是否跟着跳到对应页面 */
-    var aiFollow: Boolean
-        get() = sp.getBoolean(KEY_AI_FOLLOW, false)
-        set(value) = sp.edit().putBoolean(KEY_AI_FOLLOW, value).apply()
-
     /** 崩溃行高亮 */
     var highlightCrash: Boolean
         get() = sp.getBoolean(KEY_HIGHLIGHT, true)
@@ -291,6 +286,5 @@ class Prefs(context: Context) {
         const val KEY_FORENSIC_TAGS = "forensic_tags"
         const val KEY_FORENSIC_CP = "forensic_copy_download"
         const val KEY_LAST_CRASH = "last_crash"
-        const val KEY_AI_FOLLOW = "ai_follow"
     }
 }

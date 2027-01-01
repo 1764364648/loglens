@@ -27,8 +27,6 @@ class LogApp : Application() {
         ShellRunner.init(this)
         Symbolizer.init(this)
         // 熄屏/后台省电：决定日志要不要进内存喂列表，必须在采集之前装好
-        // AI 操作看板是内存对象，跟随开关要在这里灌一次，否则重启后永远是默认值
-        dev.loglens.mcp.AiActivity.follow = prefs.aiFollow
         UiPresence.enabled = prefs.powerSaveQuiet
         dev.loglens.logcat.NativeReadPolicy.disabled = prefs.nativeOff
         UiPresence.install(this)

@@ -406,7 +406,6 @@ private fun HomeContent(
     // AI 通过 MCP 动手时的实时看板：现在在干什么、动了谁、刚才干过什么
     val aiNow by AiActivity.now.collectAsState()
     val aiRecent by AiActivity.recent.collectAsState()
-    var aiFollow by remember { mutableStateOf(AiActivity.follow) }
     val aiTargetPkg by AiActivity.targetPkg.collectAsState()
     val aiTargetAt by AiActivity.targetAt.collectAsState()
     // 只认「15 分钟内 AI 碰过的应用」：昨天的目标不该今天还挂在卡片上
@@ -647,17 +646,9 @@ private fun HomeContent(
                     }
 
                     HorizontalDivider(color = colors.dividerLine)
-                    SettingRow(
-                        title = "AI 操作时自动跳页",
-                        subtitle = "打开后 AI 换应用 / 搜日志 / 看诊断会自动切过去；关着也能在这张卡上看到每一步",
-                        checked = aiFollow,
-                        onCheckedChange = {
-                            aiFollow = it
-                            AiActivity.follow = it
-                            context.getSharedPreferences("shizuku_logger", android.content.Context.MODE_PRIVATE)
-                                .edit().putBoolean("ai_follow", it).apply()
-                        }
-                    )
+                    // 原来这里有个「AI 操作时自动跳页」开关。实测它根本跳不到对应界面
+                    // （跳转要 MainActivity 的 collect 收到 nav 且当前页允许切换），
+                    // 与其留一个打开也不生效的开关，不如删掉：这张卡本身就把每一步写清了。
                     if (aiRecent.isNotEmpty()) {
                         TextButton(onClick = { AiActivity.clear() }) { Text("清空记录") }
                     }

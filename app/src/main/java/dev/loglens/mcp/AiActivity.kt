@@ -1,6 +1,5 @@
 package dev.loglens.mcp
 
-import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 
 /**
@@ -20,8 +19,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 object AiActivity {
 
     /** 该跳哪一页。和 MainActivity 的 Screen 一一对应，别在这里引 UI 类型。 */
-    enum class Where { Logs, Diag, None }
-
     data class Step(
         val at: Long,
         val tool: String,
@@ -47,16 +44,6 @@ object AiActivity {
 
     /** 上一次碰应用的时间：界面上只在「还新鲜」的时候把它当成 AI 当前目标 */
     val targetAt = MutableStateFlow(0L)
-
-    /** 跳转意图。没有 Activity 在前台时自然没人收，别积压。 */
-    val nav = MutableSharedFlow<Where>(extraBufferCapacity = 4)
-
-    /**
-     * 是否跟着 AI 跳页。**默认关**：跳页是打扰，看板才是主菜；
-     * 想要「自己跳过去看」的人在面板上打开就行。
-     */
-    @Volatile
-    var follow: Boolean = false
 
     private var startedAt: Long = 0L
 
@@ -87,18 +74,6 @@ object AiActivity {
         startedAt = 0L
         recent.value = (listOf(step) + recent.value).take(KEEP)
         if (step.pkg.isNotBlank()) { targetPkg.value = step.pkg; targetAt.value = System.currentTimeMillis() }
-    }
-
-    /** 按操作性质决定要不要把人拉到对应页面（只在用户开了开关时生效） */
-    fun jumpFor(tool: String) {
-        if (!follow) return
-        val where = when (tool) {
-            "start_capture", "search_logs", "get_context" -> Where.Logs
-            "app_profile", "timeline", "binder_stats", "resource_report",
-            "list_crashes", "get_crash" -> Where.Diag
-            else -> Where.None
-        }
-        if (where != Where.None) nav.tryEmit(where)
     }
 
     /** 用户自己选了应用：AI 那个目标立刻作废，别让卡片显示的还是 AI 碰过的那个 */
