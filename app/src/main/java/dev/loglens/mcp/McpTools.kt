@@ -1370,9 +1370,15 @@ object McpTools {
         sb.append("\n每行开头的 Lnn 是全局行 id，可直接用于 get_context({id:nn})，")
         sb.append("和手机列表里同一条的编号一致。\n")
         if (spanSec != null) {
-            sb.append("注意：这 ").append(window.size).append(" 行内存窗口只覆盖约 ")
-                .append(String.format(java.util.Locale.US, "%.1f", spanSec))
-                .append(" 秒，窗口每秒都在滚——要取上下文就趁现在，")
+            // 只报「覆盖约 N 秒」会被读成「这是一段连续时间」：真机实测窗口里混进 2 行
+            // events 回放的 14:24 旧事件时，同一句话变成「覆盖约 31713.7 秒」（8.8 小时），
+            // 而实际实时部分只有一分半。把最早/最新两行一起写出来，读的人自己就能看出有没有夹旧行。
+            val oldestText = window.minByOrNull { CrashEpisodes.parseTime(it.time) ?: Long.MAX_VALUE }?.time.orEmpty()
+            val newestText = window.maxByOrNull { CrashEpisodes.parseTime(it.time) ?: 0L }?.time.orEmpty()
+            sb.append("注意：这 ").append(window.size).append(" 行内存窗口里最早一行 ").append(oldestText)
+                .append("、最新一行 ").append(newestText)
+                .append("（相差约 ").append(String.format(java.util.Locale.US, "%.1f", spanSec))
+                .append(" 秒），窗口每秒都在滚——要取上下文就趁现在，")
                 .append("崩溃本体在崩溃保留区里不受影响。")
         }
         return sb.toString()

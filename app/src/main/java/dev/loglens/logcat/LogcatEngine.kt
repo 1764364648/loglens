@@ -3,6 +3,7 @@ package dev.loglens.logcat
 import dev.loglens.data.LogBuffer
 import dev.loglens.data.LogEntry
 import dev.loglens.data.LogLevel
+import dev.loglens.data.CrashEpisodes
 import dev.loglens.data.AppGraph
 import dev.loglens.shizuku.ShellRunner
 import java.io.BufferedReader
@@ -276,6 +277,16 @@ object Diag {
 
     @Volatile
     private var lastDataAt: Long = 0L
+    /**
+     * 本次会话的墙钟起点。用来在 emit 这个唯一入口把「时间早于开始采集」的行统一认成历史回放。
+     *
+     * 为什么必须有这一道：events 流（`logcat -b events` 子进程）会先把缓冲里存着的旧事件
+     * 从头上整段吐出来，那批行不走 emitNative、不经过 liblog 的 tail 逻辑，于是全都当成实时行
+     * 进了内存窗口。真机实测（1.6.106 单应用 systemui）：窗口 560 行里有 2 行是 14:24 的
+     * am_proc_start，window_oldest 被拉到 8 小时前、window_span_sec 报成 31713 秒，
+     * search 的输出也跟着写「这 560 行只覆盖约 31713 秒」。
+     */
+    @Volatile private var sessionStartMs: Long = 0L
 
     @Volatile
     private var lastIdleWarnAt: Long = 0L
@@ -347,6 +358,7 @@ object Diag {
         }
 
         this.packageName = packageName
+        this.sessionStartMs = System.currentTimeMillis()
         this.targetUid = uid ?: 0
         this.buffers = buffers.ifEmpty { LogBuffer.DEFAULT }
         this.includeEvents = includeEvents && LogBuffer.hasEvents(this.buffers)
@@ -1432,10 +1444,19 @@ object Diag {
         }
     }
 
-    private fun emit(entry: LogEntry) {
+    private fun emit(raw: LogEntry) {
         // 闸门关着＝用户按了暂停：读线程照常从管道里取（否则 logcat 会因管道写满而卡死），
         // 但不入库、不落盘、不计命中。这样「继续」是瞬时的，也不需要新建 logd 会话（那个会弹授权框）。
         if (gateClosed) return
+        // 唯一的「是不是回放」判定点：时间早于本次会话起点（留 2 秒容差）的行一律标历史。
+        // 历史行照常落盘、进前因环、进 events/崩溃保留区，只是不进内存主窗口——
+        // 否则窗口的 oldest/newest/span 会被几小时前的旧行带偏，而调用方正是拿这三个数判断采集是否正常。
+        val entry = if (!raw.isHistorical && sessionStartMs > 0L) {
+            val at = CrashEpisodes.parseTime(raw.time)
+            if (at > 0L && at < sessionStartMs - 2000L) raw.copy(isHistorical = true) else raw
+        } else {
+            raw
+        }
         matched.incrementAndGet()
         restartCount.set(0)
         listener.onEntry(entry)
