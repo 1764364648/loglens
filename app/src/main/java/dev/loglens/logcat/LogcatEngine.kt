@@ -603,6 +603,13 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
         // 读到「state=dead + 上一次会话的 why」，那会被误读成本次会话的故障。
         Diag.eventsState = ""
         Diag.eventsWhy = ""
+        // read_diag 同理：真机实测 stop 之后 status 仍然回
+        // 「channel=BIN … cmd=logcat -b main -b system -b crash -B -T … --uid=10482」，
+        // 而当时 engine_running=false——一条已经停掉的命令还在描述「现在的读取方式」，
+        // 而且 channel=BIN 与那条 logcat 子进程命令本身自相矛盾。
+        Diag.readBuffers = ""
+        Diag.cmd = "-"
+        Diag.pidCount = -1
 
         // events buffer 不并入主命令：它的记录由 system_server 写入，pid 永远是 1000 一类系统进程，
         // 与被采集应用无关。混在一起做 pid 过滤会把 am_* / wm_* 事件全部丢光（等于开关失效）。

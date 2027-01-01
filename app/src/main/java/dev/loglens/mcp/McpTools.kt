@@ -867,7 +867,15 @@ object McpTools {
     // ── search_logs ──────────────────────────────────────────
 
     private fun searchLogs(a: JSONObject): String {
-        val raw = a.optString("query", "").trim()
+        // query 传成对象/数组时，JSONObject.optString 会把 JSON 文本原样吐出来，
+        // 于是 `{"a":1}` 被当成普通关键词去匹配正文——回一句「没有命中」，
+        // 读起来像「查过了但没有」，实际是参数类型压根不对。
+        val qv = a.opt("query")
+        if (qv != null && qv !is String) {
+            return "query 必须是字符串：收到的是 ${qv.javaClass.simpleName}。" +
+                "把条件写成一句文本，例如 query:\"level:e\" 或 query:\"tag:AndroidRuntime & level:e\"。"
+        }
+        val raw = (qv as? String)?.trim().orEmpty()
         if (raw.isEmpty()) return "query 不能为空。用 `is:crash`、`tag:AndroidRuntime`、`level:e` 这类表达式。"
 
         val prog = try {
@@ -1031,8 +1039,12 @@ object McpTools {
                 } else {
                     "窗口已满（$cap 行）且轮转很快：旧行被挤出去了"
                 }
-                if (hasSpecific) "这个条件在当前窗口里一条都不成立。$sizeNote。"
-                else "这个条件在当前窗口里一条都不成立。$sizeNote，$hint。"
+                // 负 age / pid:0 / events 没在读这三种已经有专向解释了：再加「再多等几秒」
+                // 或「换个更宽的条件」都是错的建议——等再久、放宽条件也不会命中。
+                if (hasSpecific) {
+                    "这个条件在当前窗口里一条都不成立。" +
+                        (if (window.size >= cap) "窗口已满（$cap 行）且轮转很快：旧行被挤出去了。" else "")
+                } else "这个条件在当前窗口里一条都不成立。$sizeNote，$hint。"
             } else {
                 "窗口里没有包含 `$raw` 的行。想直接看崩溃可以用 `is:crash`，或调 list_crashes 看有哪些崩溃组。"
             }
@@ -1119,11 +1131,15 @@ object McpTools {
         // 窗口覆盖多长时间必须写出来：整机模式下 5000 行只够零点几秒，
         // 实测从 search_logs 拿到 id 到调 get_context 中间隔了 16 秒，那行已经被挤出去了。
         // 只说「可直接用于 get_context」而不给时间预算，等于给了一个会失效的承诺。
+        // 跨度必须只按**内存窗口**算：候选集是 window + 崩溃保留区 + events 保留区，
+        // 后两者的行可能是几十小时前的历史。原来拿合并后的列表算，真机实测
+        // 3162 行的窗口被写成「只覆盖约 259446.3 秒」（≈72 小时），而它实际只有十几秒——
+        // 这个数字是给人判断「拿到 id 后还有多少时间」用的，错了就完全失去意义。
         val spanSec = spanSecondsOf(window)
         sb.append("\n每行开头的 Lnn 是全局行 id，可直接用于 get_context({id:nn})，")
         sb.append("和手机列表里同一条的编号一致。\n")
         if (spanSec != null) {
-            sb.append("注意：这 ").append(window.size).append(" 行窗口只覆盖约 ")
+            sb.append("注意：这 ").append(window.size).append(" 行内存窗口只覆盖约 ")
                 .append(String.format(java.util.Locale.US, "%.1f", spanSec))
                 .append(" 秒，窗口每秒都在滚——要取上下文就趁现在，")
                 .append("崩溃本体在崩溃保留区里不受影响。")
@@ -1336,7 +1352,8 @@ object McpTools {
         if (arg.isNotEmpty()) return arg to ""
         val target = currentTarget()?.packageName
             ?: throw IllegalArgumentException(
-                "没给 package，当前也没有在采集的应用。timeline 不依赖采集会话：直接传 package 就能现 dump 该应用的 events（例如 package:dev.loglens）；先开采集再查只是为了让「数据来源」能和 search_logs 对上是同一份窗口。"
+                "没给 package，当前也没有在采集的应用。这个工具必须点名包名：" +
+                    "先用 list_apps({query:\"关键词\"}) 查到包名，再传 package（例如 package:dev.loglens）。"
             )
         return target to "注意：没传 package，下面说的是**当前采集目标** $target。" +
             "要看别的应用就显式传 package。\n"
@@ -1611,7 +1628,11 @@ object McpTools {
         }
         sb.append("缓冲区：").append(LogBuffer.encode(buffers)).append('\n')
         if (buffersNote.isNotEmpty()) sb.append(buffersNote)
-        sb.append("落盘：").append(if (saveToFile) "开（追加到本地 .log）" else "关（只在内存窗口）").append('\n')
+        // 没传 save_to_file 时是沿用 App 里的开关：真机实测传与不传都回「落盘：开」，
+        // 调用方看不出这是自己点的还是设置里本来就开着。是沿用的就标出来。
+        val fileFromSettings = !a.has("save_to_file")
+        sb.append("落盘：").append(if (saveToFile) "开（追加到本地 .log）" else "关（只在内存窗口）")
+            .append(if (fileFromSettings) "［未传 save_to_file，跟随设置］" else "").append('\n')
         sb.append("\n等 2~3 秒再 loglens_status 看 capturing 和 total_lines_read；" +
             "如果 failed，status 里的 reason 会写清是哪一条通道没就位。")
         return sb.toString()
@@ -1816,6 +1837,14 @@ object McpTools {
     }
 
     private fun timeline(a: JSONObject): String = withDiag {
+        // timeline 跟别的诊断工具不一样：它可以直接现 dump events，不需要先开采集。
+        // 原来共用 requirePkgWithNote 的报错，于是这条特例只能塞进共享文案里，
+        // 反过来让 app_profile / resource_report 也顶着 timeline 的说法——
+        // 真机实测 resource_report({}) 回的是「timeline 不依赖采集会话…」，纯串台。
+        if (a.optString("package", "").trim().isEmpty() && currentTarget() == null) {
+            return@withDiag "没给 package，当前也没有在采集的应用。timeline 不依赖采集会话：直接传 package 就能现 dump 该应用的 events" +
+                "（例如 package:dev.loglens）；先开采集再查只是为了让「数据来源」能和 search_logs 对上是同一份窗口。"
+        }
         val (pkg, pkgNote) = requirePkgWithNote(a)
         val rawLimit = a.optInt("limit", 60)
         val limit = rawLimit.coerceIn(1, 300)
@@ -1916,7 +1945,12 @@ object McpTools {
             }
             sb.append("\n")
         }
-        sb.append(pkg).append(" 与会话相关的 events 共 ").append(marks.size).append(" 条，")
+        // 原来写的是「X 与会话相关的 events 共 N 条」——这句话在两处都是假的：
+        // ① 没有采集会话时是现 dump 的历史数据，谈不上会话；
+        // ② 有会话时 events 回放会把采集开始前的旧事件一起读进来，
+        //    真机实测 02:30、03:02 的 am_kill 被算成 10:04 这次会话的事件。
+        // 改成按「events 里与该应用相关」这个客观口径说，不再替数据编会话归属。
+        sb.append(pkg).append(" 在 events 里相关的共 ").append(marks.size).append(" 条").append("，")
             .append("其中进程级启停与异常（启动/强制停止/ANR/崩溃）").append(core.size).append(" 条")
         if (core.size > keepCore.size) sb.append("，只列最近 ").append(keepCore.size)
         if (keepRest.isNotEmpty()) sb.append("；另附最近 ").append(keepRest.size).append(" 条其他事件")
