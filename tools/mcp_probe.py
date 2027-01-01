@@ -88,52 +88,41 @@ def inject_crash(adb):
     inject_synth(adb)
 
 def inject_synth(adb, pkg="dev.loglens"):
-    """走 debug 包自带的 LogInjectReceiver 把同样 5 行喂进「解析入库」链路。
+    """走 debug 包自带的 LogInjectReceiver 把一段确定的崩溃喂进「解析入库」链路。
 
     为什么必须两条腿一起走：`log` 那条验的是真 logd 通道（设备侧能力），
-    但在模拟器上 logd 给 App 的流稀到 20 秒 30 行，注入的行进不了窗口、
-    进不了崩溃保留区，于是 list_crashes / get_context 长期判不了。
-    这条走 App 内部的 LogRepository.add()，崩溃判定仍用产品自己的
-    LogcatParser.isCrash()，所以验的还是产品代码，只是不再受 logd 抽风影响。
+    但在模拟器上它时通时不通，注入的行有时进窗口、有时进不了保留区，
+    于是 list_crashes / get_context 长期红绿漂移。这条走 App 内部的
+    LogRepository.add()，崩溃判定仍用产品自己的 LogcatParser.isCrash()，
+    所以验的还是产品代码，只是不再受 logd 抽风影响。
 
-    release 包里没有这个 receiver，所以线上不存在这条注入路径。
+    必须一次广播发完整个场景：保留区只在「崩头之后、没被普通行打断」时并入续行，
+    一行一个广播的话，两次之间 logd 的稀日志会插进来把这段收尾掉。
+
+    release 包里没有这个 receiver（merged manifest 里没有），线上没有这条注入路径。
     """
-    lines = [
-        ("F", "FATAL EXCEPTION: main", False),
-        # 崩头之后的全是「续行」：LogRepository 只把崩溃头之后的 isContinuation 行并进
-        # 崩溃保留区，Process/异常类行漏标 cont 的话，那一组就只剩崩头一行——
-        # 上一轮 list_crashes 明明有组却断言不到 IllegalStateException，就是这个漏标。
-        ("F", "Process: com.example.cifake, PID: 4321", True),
-        ("F", "java.lang.IllegalStateException: ci fake crash marker", True),
-        ("F", "\tat com.example.cifake.MainActivity.onCreate(MainActivity.kt:17)", True),
-        ("F", "\tat android.app.Activity.performCreate(Activity.java:8051)", True),
-        # 再补一条普通行：给 get_context 当「崩溃前一行」，也验窗口里非崩溃行照样能进
-        ("I", "ci fake context line before crash", False),
-    ]
-    cmds = []
-    for lvl, text, cont in lines:
-        c = ("am broadcast -a dev.loglens.DEBUG_INJECT "
-             "-n %s/%s.debug.LogInjectReceiver --es level %s --es tag AndroidRuntime --es text \"%s\""
-             % (pkg, pkg, lvl, text))
-        if cont:
-            c += " --ez cont true"
-        cmds.append(c)
-    # 一次 adb shell 里连着发：am 每次都要起一个 app_process，分开调会拖十几秒
-    script = ";".join(cmds)
+    cmd = ("am broadcast -a dev.loglens.DEBUG_INJECT "
+           "-n %s/%s.debug.LogInjectReceiver --es scenario cifake_crash" % (pkg, pkg))
     try:
-        r = subprocess.run([adb, "shell", script], check=False, timeout=120,
+        r = subprocess.run([adb, "shell", cmd], check=False, timeout=90,
                            capture_output=True, text=True)
-        out = r.stdout or ""
-        ok = out.count("Broadcast completed") + out.count("Broadcast queued")
-        print("[probe] 合成注入 6 条 rc=%s 完成回执=%d err=%r"
-              % (r.returncode, ok, (r.stderr or "")[:200]))
-        if ok == 0:
-            print("[probe]   合成注入没有回执，多半是 receiver 没装上（release 包？）或 -n 写错")
+        out = (r.stdout or "") + (r.stderr or "")
+        print("[probe] 场景注入 rc=%s 回执=%r"
+              % (r.returncode, out.strip()[:160]))
+        if "Broadcast completed" not in out and "Broadcast queued" not in out:
+            print("[probe]   没有回执，多半是 receiver 没装上（release 包？）或 -n 写错")
     except Exception as e:
-        print("[probe]   合成注入异常 %s: %s" % (type(e).__name__, e))
-    # 不再在这里「自查」保留区：接收器写的 SelfLog 走的是 App 自己的日志文件，
-    # logcat 里根本看不到，上一版把它当证据打出来等于自己骗自己。
-    # 内容到底进没进保留区，交给紧跟其后的 search_logs / list_crashes 断言去判。
+        print("[probe]   场景注入异常 %s: %s" % (type(e).__name__, e))
+    # App 自己写的账本：读它才知道 receiver 到底跑了、写了几行、保留区几行。
+    # 这不是「logcat 里看着像成功」，是 App 进程内算出来的值。
+    try:
+        q = subprocess.run([adb, "shell", "run-as %s cat files/inject.log" % pkg],
+                           check=False, timeout=40, capture_output=True, text=True)
+        print("[probe]   --- App 侧注入账本 ---")
+        for ln in (q.stdout or "").splitlines()[-6:]:
+            print("[probe]   | " + ln[:200])
+    except Exception as e:
+        print("[probe]   读注入账本异常 %s: %s" % (type(e).__name__, e))
 
 
 # 13 个工具，按 tools/list 的顺序。value 是调用参数；
