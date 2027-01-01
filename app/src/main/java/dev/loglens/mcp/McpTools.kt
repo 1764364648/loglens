@@ -1230,6 +1230,19 @@ object McpTools {
                 // 原来一律说「窗口只有 N 行、还一直在滚」，实测刚启动时给出的是
                 // 「窗口只有 10 行、还一直在滚」——10 行不会「一直滚」，它是在等日志进来。
                 val cap = AppGraph.logs.capacity
+                // 「窗口满了就轮转很快」这句话在旧版本上是纯误导：真机 1.6.103 实测
+                // window 满 5000 行、uid 10081 已经收进来 2.5 万行，但窗口最新一行停在 22:37
+                // （当时 22:40，滞后 167 秒），`age:2m` 命中 0——原因是熄屏/后台静默档把新行拦在
+                // 窗口外，窗口里是「半小时前那一段」，根本不是被新行挤掉了。
+                // 现在先看窗口最新一行落后多少：落后就说落后，别再归因到轮转速度。
+                val newestMs = window.maxOfOrNull { CrashEpisodes.parseTime(it.time) ?: 0L } ?: 0L
+                val lagSec = if (newestMs > 0L) ((System.currentTimeMillis() - newestMs) / 1000).coerceAtLeast(0L) else -1L
+                val newestText = window.maxByOrNull { CrashEpisodes.parseTime(it.time) ?: 0L }?.time.orEmpty()
+                if (lagSec >= 60L) {
+                    return "这个条件在当前窗口里一条都不成立。" +
+                        "注意：窗口里最新一行是 $newestText，比现在落后 $lagSec 秒——这是采集窗口没跟上（旧版本熄屏/后台会停喂窗口），" +
+                        "不是过滤条件的问题，也不是「被新行挤掉了」。先看 loglens_status 的 read_diag（scanned 是否在涨）、quiet_now、historical_rows_skipped。\n"
+                }
                 val sizeNote = if (window.size < cap) {
                     "窗口还没填满（当前 ${window.size} 行 / 容量 $cap 行）：刚启动或日志量很小，再多等几秒"
                 } else {
