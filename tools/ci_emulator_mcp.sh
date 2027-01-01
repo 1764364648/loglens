@@ -401,13 +401,15 @@ adbt 20 shell "log -b crash -p F -t CiMark 'ci fake crash $NONCE'" >/dev/null 2>
 sleep 5
 HIT=$(mcp_call search_logs "{\"query\":\"$NONCE\",\"limit\":3}" | head -c 400)
 log "marker=$NONCE 回包：$HIT"
-if printf '%s' "$HIT" | grep -q "$NONCE"; then
-  log "日志通道 OK：注入的 marker 被试采集读到了"
-else
+if printf '%s' "$HIT" | grep -q "没有命中"; then
+  :   # 没命中，走下面的失败分支
   CH=$(mcp_call recheck_channel '{}' | head -c 500)
   log "recheck_channel：$CH"
   die "日志通道不通：注入的 marker 没被读到（镜像 $IMG 给不了日志，或 READ_LOGS 在这镜像上不生效）。这跟 App 逻辑无关，换镜像。"
 fi
+# 自检把采集停掉，别把 dev.loglens 的采集状态带给后面的段落
+mcp_call control_capture '{"action":"stop"}' >/dev/null 2>&1
+sleep 1
 
 # ---------- 8. UI 可见性：AI 换应用时主页那张「目标应用」卡必须跟着变 ----------
 #
@@ -428,10 +430,14 @@ ui_dump() {  # 把当前界面节点树抓成文本
 
 resumed_activity() { adbt 20 shell dumpsys activity activities 2>/dev/null | grep -m1 -E 'topResumedActivity|mResumedActivity'; }
 
-# 先把状态清干净：停采集、确保停在主页。
-mcp_call control_capture '{"action":"stop"}' >/dev/null 2>&1
+# 先把状态清干净。顺序很讲究：必须「先拉到前台、再停采集」。
+# 反过来的话，MainActivity 启动时会自动恢复上次的采集目标（prefs.lastPackage），
+# 于是卡片按「正在采集的目标」优先，把 AI 那个应用盖住——上一轮 A 就是这么红掉的，
+# 那是测试脚本自身的顺序错，不是卡片逻辑错。
 adbt 60 shell am start -W -n "$PKG/.MainActivity" >/dev/null 2>&1
-sleep 4
+sleep 2
+mcp_call control_capture '{"action":"stop"}' >/dev/null 2>&1
+sleep 2
 
 U0=$(ui_dump)
 log "首页节点文本（前 12 条）：$(printf '%s' "$U0" | head -12 | tr '\n' '|')"

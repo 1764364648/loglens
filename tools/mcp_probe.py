@@ -281,7 +281,9 @@ def main():
             time.sleep(3)
             if args.inject:
                 inject_crash(args.inject)
-                time.sleep(2)
+                # 2 秒不够：日志要从 logd 走到 App 的内存窗口，崩溃解析还要再跑一遍。
+                # 实测 2 秒时 crash_episodes 还是 0，list_crashes 直接判空。
+                time.sleep(6)
                 # start_capture 之后引擎到底起没起、读到几行、reason 写了什么，
                 # 只有这一条能说清。上一轮 search_logs 报「内存窗口是空的」，
                 # 而 logd 里 App 的 logdr 明明连上了（UID=10094 PID=1692），
