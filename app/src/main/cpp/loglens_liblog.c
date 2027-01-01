@@ -15,6 +15,7 @@
 #include <string.h>
 #include <errno.h>
 #include <pthread.h>
+#include <stdio.h>
 
 #define LOG_ID_MAIN 0
 #define LOG_ID_RADIO 1
@@ -36,6 +37,10 @@ static fn_open p_open;
 static fn_read p_read;
 static fn_free p_free;
 static int g_state; // 0 未试过, 1 可用, -1 不可用
+
+// hdr_size 直方图：只用于诊断「这台机器的 log_msg 头到底多长」。
+// 各 ROM 的尾部字段不一样（euid / lid / 两者都有），不看清 hdr 就没法确定 uid 在哪个偏移。
+static uint32_t g_hdr_hist[32];
 
 static int ensure_symbols(void) {
     if (g_state != 0) return g_state > 0;
@@ -83,6 +88,20 @@ static inline uint32_t get_u32(const uint8_t *p) {
     uint32_t v;
     memcpy(&v, p, 4);
     return v;
+}
+
+// 返回形如 "20=0 24=118342 28=0"，让状态里能直接看到真实头长
+JNIEXPORT jstring JNICALL
+Java_dev_loglens_logcat_LiblogReader_nativeHdrHist(JNIEnv *env, jclass clazz) {
+    (void) clazz;
+    char buf[256];
+    int off = 0;
+    off += snprintf(buf + off, sizeof(buf) - off, "hdr ");
+    for (int i = 0; i < 32 && off < (int) sizeof(buf) - 32; i++) {
+        if (g_hdr_hist[i] == 0) continue;
+        off += snprintf(buf + off, sizeof(buf) - off, "%d=%u ", i, g_hdr_hist[i]);
+    }
+    return (*env)->NewStringUTF(env, buf);
 }
 
 JNIEXPORT jint JNICALL
@@ -228,12 +247,29 @@ Java_dev_loglens_logcat_LiblogReader_nativeReadBatch(
             pthread_mutex_unlock(&s->mu);
             return -2;
         }
+        g_hdr_hist[hdr < 32 ? hdr : 31]++;
+        // 头字段按 AOSP log_msg 的真实布局读：pid/tid 都是 int32，后面依次 sec/nsec，
+        // 尾部字段随 hdr_size 变：
+        //   hdr=20  v1：len,hdr,pid,tid,sec,nsec                      —— 没有 euid
+        //   hdr=24  v2:…,euid   /  v3:…,lid                          —— offset 20 一个 u32 含义二选一
+        //   hdr=28  v4:…,lid,uid                                      —— uid 在 offset 24
+        // 1.6.100 当时把 offset 20 一律当 uid，真机上就是取到了 lid（0~5）或者读偏了，
+        // 所以按 uid 筛永远筛不到目标应用——这一点必须先由 hdr 直方图证实再定判据。
         int32_t pid = get_i32(entry + 4);
-        int32_t tid = (int32_t) get_u32(entry + 8);
+        int32_t tid = get_i32(entry + 8);
         uint32_t sec = get_u32(entry + 12);
         uint32_t nsec = get_u32(entry + 16);
-        // logger_entry v2/v3/v4 在 offset 20 起带 euid；v1（hdr=20）没有，给 -1
-        int32_t uid = (hdr >= 24) ? (int32_t) get_u32(entry + 20) : -1;
+        uint32_t trail20 = (hdr >= 24) ? get_u32(entry + 20) : 0xFFFFFFFFu;
+        int32_t uid;
+        if (hdr >= 28) {
+            uid = (int32_t) get_u32(entry + 24);           // v4：uid 明确在 24
+        } else if (hdr == 24) {
+            // v2 的 euid 与 v3 的 lid 共用 offset 20。lid 是缓冲编号（0~5），
+            // 而 euid 至少是某个真实 uid（>=1000，或 system 的 1000）。用值域区分。
+            uid = (trail20 <= 7u) ? -1 : (int32_t) trail20;
+        } else {
+            uid = -1;
+        }
 
         if ((int) hdr + (int) len > got) {
             if (written > 0) break;

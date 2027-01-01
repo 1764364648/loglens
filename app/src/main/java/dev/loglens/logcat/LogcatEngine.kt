@@ -75,6 +75,15 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
         @Volatile var exitWhy: String = ""
         /** 单应用模式下当前锁定的目标进程数；0 = 目标没在运行，窗口必然空 */
         @Volatile var pidCount: Int = -1
+        /**
+         * 直读条目里的 uid 分布（形如 `10081=412 1000=388 -1=90`）。
+         *
+         * 为什么要这个东西：1.6.100 让 native 把 logger_entry 头里的 euid 一起交上来、
+         * 单应用模式按 uid 过滤，真机上 scanned 一秒涨 10 万行，窗口却一条对不上。
+         * 「uid 到底读成了什么」必须能直接看见，否则只能靠猜（猜过头就又是一版错修）。
+         * -1 = 这个帧的 hdr<24，头里没有 euid。
+         */
+        @Volatile var uidDiag: String = "-"
         /** 真正传给 logcat 的 -b 列表。用户点 kernel/radio 时，这里要能看出到底采没采 */
         @Volatile var readBuffers: String = ""
         /**
@@ -92,8 +101,12 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
         @Volatile var eventsRaw: Long = 0
         @Volatile var eventsKept: Long = 0
         @Volatile var eventsBad: Long = 0
+        /** events 原始行里落在 am_/wm_/audit 白名单的数量（不分包名） */
+        @Volatile var eventsWhite: Long = 0
+        /** 白名单行里提到目标包名的数量 */
+        @Volatile var eventsPkg: Long = 0
         fun eventsLine(): String =
-            "state=${eventsState.ifBlank { "-" }} raw=$eventsRaw kept=$eventsKept bad=$eventsBad " +
+            "state=${eventsState.ifBlank { "-" }} raw=$eventsRaw white=$eventsWhite pkg=$eventsPkg kept=$eventsKept bad=$eventsBad " +
                 "why=${eventsWhy.ifBlank { "-" }}"
         fun line(): String =
             "channel=$channel gen=$generation scanned=$scanned empty=$empty " +
@@ -159,6 +172,13 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
     /** 设备 logcat 接受 `--uid=` 时走服务端过滤（客户端仍按 pid 复核，双保险） */
     @Volatile
     private var serverUidFilter: Boolean = false
+    /** 直读条目的 uid 分布（诊断用，容量固定，不做无界增长） */
+    private val uidHist = java.util.concurrent.ConcurrentHashMap<Int, java.util.concurrent.atomic.AtomicInteger>()
+    private fun uidHistLine(): String = uidHist.entries
+        .sortedByDescending { it.value.get() }
+        .take(8)
+        .joinToString(" ") { "${it.key}=${it.value.get()}" }
+
     /** `--uid` 的真实出数能力只实测一次，免得每次看门狗轮转都重启 */
     private var uidFilterChecked: Boolean = false
 
@@ -322,6 +342,8 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
         Diag.eventsRaw = 0
         Diag.eventsKept = 0
         Diag.eventsBad = 0
+        Diag.eventsWhite = 0
+        Diag.eventsPkg = 0
         // 上一次会话的 exitWhy 不能留到下一次：timeline / status 会把它当成本次会话的原因
         Diag.exitWhy = ""
         this.globalMode = globalMode
@@ -650,6 +672,8 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
         Diag.readBuffers = ""
         Diag.cmd = "-"
         Diag.pidCount = -1
+        Diag.uidDiag = "-"
+        uidHist.clear()
 
         // events buffer 不并入主命令：它的记录由 system_server 写入，pid 永远是 1000 一类系统进程，
         // 与被采集应用无关。混在一起做 pid 过滤会把 am_* / wm_* 事件全部丢光（等于开关失效）。
@@ -1058,6 +1082,12 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
         // 真机实测（HONOR AAP-AN00 / Android 17）只有本进程 READ_LOGS 时 `ps` 看不见别的应用，
         // pidSet 恒空，于是直读 2 秒扫了 104 万行、窗口里一条目标行都没有。
         val uidMatch = targetUid > 0 && uid == targetUid
+        // uid 分布采样：只统计、不参与过滤，状态里能直接读出「读到的 uid 长什么样」
+        if (!globalMode) {
+            uidHist[uid]?.incrementAndGet() ?: runCatching { uidHist[uid] = java.util.concurrent.atomic.AtomicInteger(1) }
+            val n = scanned.get()
+            if (n % 2000L == 0L) Diag.uidDiag = uidHistLine()
+        }
         // pid<=0 的条目一律丢：pid 为 0 说明这条要么是内核侧写的、要么解析没拿到 pid，
         // 两种情况下都无法确认它属于目标应用。原来是 `pid > 0 && !contains` 才丢，
         // 于是 pid=0 的条目全部绕过过滤 —— 真机 ver1.6.72 抓未运行的应用时 pids=0、
@@ -1146,6 +1176,8 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
         Diag.eventsRaw = 0
         Diag.eventsKept = 0
         Diag.eventsBad = 0
+        Diag.eventsWhite = 0
+        Diag.eventsPkg = 0
         eventThread = Thread({ readEvents(proc, gen) }, "logcat-events").apply {
             isDaemon = true
             start()
@@ -1174,12 +1206,17 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
                 if (line.isEmpty()) continue
                 Diag.eventsRaw++
                 // events 的 payload 形如 [0,4321,com.tencent.mm,u0a123,activity]，按包名筛即可
-                if (!pkgHit.containsMatchIn(line)) continue
+                val pkgOk = pkgHit.containsMatchIn(line)
+                if (pkgOk) Diag.eventsPkg++
+                // 整机模式就是「把所有系统事件都读出来」，再按包名筛等于把整机模式阉掉；
+                // 单应用模式才要求事件里出现目标包名（包名是唯一可核对的身份线索）。
+                if (!pkgOk && !globalMode) continue
                 // events 里真正有排查价值的只有进程 / 窗口 / 审计这一小类，timeline 也只吃这些。
                 // sysui_multi_action、input_focus、notification_* 都是高频 UI 噪音：
                 // 整机模式下实测窗口 26 行全是 evt/*（I=26），main 里的 E/F 一条都进不来。
                 // 白名单以外的直接丢，别再往内存窗口里灌。
                 if (!(line.contains("am_") || line.contains("wm_") || line.contains("audit"))) continue
+                Diag.eventsWhite++
                 lastDataAt = System.currentTimeMillis()
                 val entry = runCatching {
                     LogcatParser.parse(line, eventsClock) { AppGraph.logs.nextId() }
@@ -1201,7 +1238,8 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
                     Diag.eventsBad > 0 && Diag.eventsKept == 0L ->
                         "读到 ${Diag.eventsRaw} 行，但一行都没解析成日志条目（格式和 threadtime 对不上）"
                     Diag.eventsRaw == 0L -> "logcat 进程一起就退出，stdout 一个字都没有"
-                    else -> "读到 ${Diag.eventsRaw} 行，没有命中目标包名的事件"
+                    else -> "读到 ${Diag.eventsRaw} 行 events，白名单（am_/wm_/audit）命中 ${Diag.eventsWhite} 行、" +
+                        "其中提到目标包名 ${Diag.eventsPkg} 行——没有可用的事件行"
                 }
             }
             if (Diag.eventsState == "running") {
@@ -1482,6 +1520,8 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
         Diag.readBuffers = ""
         Diag.cmd = "-"
         Diag.pidCount = -1
+        Diag.uidDiag = "-"
+        uidHist.clear()
         Diag.channel = "-"
         Diag.generation = -1
         Diag.scanned = -1

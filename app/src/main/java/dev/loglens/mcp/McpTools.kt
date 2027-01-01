@@ -499,6 +499,9 @@ object McpTools {
         o.put("total_lines_read", st.total)
         // 读端取证：区分「读到了被过滤」和「压根没读到」，见 LogcatEngine.Diag
         runCatching { o.put("read_diag", LogcatEngine.Diag.line()) }
+        runCatching { o.put("uid_diag", LogcatEngine.Diag.uidDiag) }
+        // 帧头长度直方图：uid 在头里的偏移随 ROM 变（20/24/28 三种），过滤判据要靠它定位
+        runCatching { o.put("hdr_diag", dev.loglens.logcat.LiblogReader.hdrHist()) }
         // 目标与模式必须无条件给：原来只在 Capturing 分支里写 target_package / mode，
         // 实测 preparing 与 idle 时整段消失，调用方没法核对「到底在采谁、是不是整机」。
         // 会话参数还在（暂停/准备中）就照实报，连 paused 一起给。
@@ -564,13 +567,15 @@ object McpTools {
                 // 与真机数据直接矛盾。
                 o.put(
                     "filter_note",
-                    if (LogcatEngine.Diag.cmd.contains("--uid="))
-                        "ps 看不到目标应用的进程（自授权通道只能看到本应用自己的进程），但过滤是按 uid " +
-                            "${args.app.uid} 交给 logcat 做的，它的日志照样会进来——窗口为空只说明它这一刻没打日志，" +
-                            "不是采集失败。要连系统层一起抓，显式传 global_mode:true。"
+                    if (LogcatEngine.Diag.channel == "NATIVE")
+                        // liblog 直读：过滤在本地做，按条目头里的 uid（1.6.100 起）。pid 名单为空不影响判定。
+                        "ps 看不到目标应用的进程（自授权通道只能看到本应用自己的进程），" +
+                            "但直读模式是按条目 uid=${args.app.uid} 在本地筛的，目标一打日志就会进窗口——" +
+                            "窗口为空说明它这一刻没打日志，不是采集失败。" +
+                            "uid_diag 里能看到实际读到的 uid 分布，可据此核对过滤条件对不对。"
                     else
-                        "目标应用当前没有进程（pids=0），又没走 uid 过滤，窗口会是空的——不是采集失败，" +
-                            "它一启动就会自动锁定并开始输出。要连系统层一起抓，显式传 global_mode:true。"
+                        "目标应用当前没有进程（pids=0），且这条通道没有可用的 uid 过滤，窗口会是空的——" +
+                            "不是采集失败，它一启动就会自动锁定并开始输出。要连系统层一起抓，显式传 global_mode:true。"
                 )
             }
         } ?: o.put("target_note", "当前没有会话（已停止或从未开始）")

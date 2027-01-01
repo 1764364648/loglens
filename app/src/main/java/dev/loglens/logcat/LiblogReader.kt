@@ -46,6 +46,14 @@ object LiblogReader {
     private external fun nativeOpen(mask: Int, tail: Int): Long
     private external fun nativeReadBatch(handle: Long, out: ByteBuffer, capacity: Int, maxEntries: Int): Int
     private external fun nativeClose(handle: Long)
+    private external fun nativeHdrHist(): String
+
+    /** 帧头长度直方图（诊断用）：不同 ROM 的尾部字段不同，uid 偏移跟着 hdr 变 */
+    fun hdrHist(): String = try {
+        if (probe()) nativeHdrHist() else "-"
+    } catch (t: Throwable) {
+        "-"
+    }
 
     /** buffers 位掩码：bit0 main、bit3 system、bit4 crash（和 LOG_ID_* 对齐） */
     fun open(mask: Int, tail: Int = 0): Long = try {
