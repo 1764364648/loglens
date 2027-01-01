@@ -2401,8 +2401,18 @@ object McpTools {
         if (list.isEmpty()) {
             // limitNote 也要带：实测这条 return 把「limit=-3 已按 1 处理」整句丢掉了，
             // 而调用方正是在「没数据」时才最需要知道参数被动过。
-            return@withDiag limitNote + "没拿到 binder 数据。\n" + scope + "\n" +
-                (if (note.isNotBlank()) "说明：${note.take(400)}" else
+            // 更不能一律说「没拿到」：真机 1.6.113（Shizuku 通道）实测 logcat 里 0 行 binder，
+            // 但 dumpsys binder_calls_stats 是能读的（回包里就有 Start time / Per-UID raw data），
+            // 原来那句「没拿到 binder 数据」下面紧跟着贴真实统计，自相矛盾。
+            val hasDump = note.contains("Per-UID raw data") || note.contains("Start time:")
+            val noService = note.contains("Can't find service")
+            return@withDiag limitNote + when {
+                hasDump -> "日志窗口里没有 binder 行（这几百行里没 binder 流量），但本机能读到 " +
+                    "dumpsys binder_calls_stats —— 下面贴的是它的原始回包（真实调用统计，按 uid 聚合），不是日志计数。\n"
+                noService -> "没拿到 binder 数据：这台设备没有 binder_calls_stats 诊断服务（不是权限问题）。\n"
+                else -> "没拿到 binder 数据。\n"
+            } + scope + "\n" +
+                (if (note.isNotBlank()) "说明：${note.take(1200)}" else
                     "多半是 shell 身份拿不到 dumpsys binder 的权限，或这台机器上没有这个服务。")
         }
         val sb = StringBuilder(512)
@@ -2415,8 +2425,8 @@ object McpTools {
         // 必须说清这是「日志里带 Binder 字样的行数」，不是 dumpsys binder_calls_stats 的真实调用量：
         // 实测排第一的 PgedBinderAdapter ×5 是 SDK 自己的 DEBUG 行，跟 IPC 流量毫无关系。
         sb.append("口径：这里是日志里提到 binder 的行按 tag 计数，不是系统的 binder 调用统计；\n")
-        sb.append("`×n` 是这类日志出现了几行，不等于发生了 n 次 IPC。真要看调用量需要 root 读 `binder_calls_stats`，\n")
-        sb.append("当前通道读不到时本工具会直接说「没拿到」。\n")
+        sb.append("`×n` 是这类日志出现了几行，不等于发生了 n 次 IPC。真要调用量看 dumpsys binder_calls_stats；\n")
+        sb.append("本机有没有这个服务、以及本工具到底读没读到，看下面的“样本口径”与实际回包，别自己假设。\n")
         if (scope.isNotBlank()) sb.append(scope).append('\n')
         list.take(limit).forEachIndexed { i, b ->
             sb.append(i + 1).append(". ").append(b.tag)

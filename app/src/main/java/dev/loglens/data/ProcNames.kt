@@ -14,7 +14,10 @@ import dev.loglens.shizuku.ShellRunner
  */
 class ProcNames(
     private val exec: (String, Long) -> ShellRunner.Result = { cmd, timeout ->
-        ShellRunner.exec(cmd, timeout)
+        // 必须用「强制 shell 身份」的那条：普通 exec 先以 App 身份跑 ps，
+        // 成功（退出码 0，只是**只列得出本应用**）就返回，永远退不到 Shizuku。
+        // 那张表里没有一个别的应用，`package:` 过滤就恒为假否定。
+        ShellRunner.execAsShell(cmd, timeout)
     }
 ) {
 

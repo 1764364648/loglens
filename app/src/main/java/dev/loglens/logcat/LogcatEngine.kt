@@ -664,8 +664,14 @@ object Diag {
         // 那同样省掉文本格式化这一层。
         if (!nativeDisabled && !disableNative) {
             val permits = ShellRunner.readLogsGranted()
-            val hasBetter = ShellRunner.rootAvailable() || ShellRunner.shizukuReady()
-            if (permits && !hasBetter) {
+            // 这里原来还有一项 `&& !hasBetter`（有 root 或 Shizuku 就不走直读）。
+            // 它把「有 Shizuku」当成「有更好的读日志通道」，实际换的是**子进程**的身份，
+            // 换不到本进程身上：一旦开了 Shizuku 就降级成 `logcat --uid=…` 文本流，
+            // 而 threadtime 文本**不带 uid 字段**——真机 1.6.113 实测 uid_diag 整条变成 "-"、
+            // target_uid_seen=false、`package:com.android.systemui` 0 命中，
+            // 同一份代码在 Shizuku 关着时 49/49。也就是说「开 Shizuku」本身就会把 uid 采集弄坏。
+            // 本进程只要有 READ_LOGS 权限位，liblog 直读始终是最优：无子进程、能拿到 euid。
+            if (permits) {
                 // 设备 logcat 支持 --uid 时优先走子进程 + 服务端 uid 过滤，放弃 liblog 直读：
                 // native 读的是 logd 原始流，没有任何 uid 过滤能力，只能客户端按 pid 筛；
                 // 而自授权通道下 ps 只看得见本应用，别的应用 pidSet 恒为空 ——
@@ -682,7 +688,7 @@ object Diag {
                     nativeSkipLogged = true
                     diag("本机 liblog 没有导出读日志的符号，改用 logcat 子进程（文本流，按 uid/pid 过滤）")
                 }
-            } else if (!permits && !hasBetter && !nativeSkipLogged) {
+            } else if (!nativeSkipLogged) {
                 nativeSkipLogged = true
                 diag("本进程还没有 READ_LOGS 权限位：先授权一次；这次先用 logcat 读")
             }
@@ -1124,13 +1130,25 @@ object Diag {
         val uidMatch = targetUid > 0 && uid == targetUid
         if (historical) Diag.historicalRows++
         if (uidMatch && !historical) Diag.targetUidSeen = true
+        // 非 liblog 直读（logcat 子进程的 threadtime 文本 / -B 二进制帧解析）拿不到条目自带的 uid，
+        // 每行 uid 都是 -1，于是 uidMatch 恒 false、target_uid_seen 恒 false，
+        // 看起来像「目标应用一次都没出现过」。真机 1.6.113 实测就是这样。
+        // 这种通道下唯一可靠的判据是 pid 归属：pid 在目标 pid 名单里就算见过目标。
+        if (!nativeMode && !uidMatch && !historical && targetUid > 0 && pidSet.contains(pid)) {
+            Diag.targetUidSeen = true
+        }
         // uid 分布采样：只统计、不参与过滤，状态里能直接读出「读到的 uid 长什么样」。
         // 整机模式原来整块跳过，于是 status 的 uid_diag 是「-」，排查时没有任何分布可看
         //（实测整机 20 秒 141924 行、uid_diag 却只有一个横杠）。
+        // 非直读通道没有 uid 可统计，直接写明原因，别让 uid_diag 一直是一个横杠。
         run {
-            uidHist[uid]?.incrementAndGet() ?: runCatching { uidHist[uid] = java.util.concurrent.atomic.AtomicInteger(1) }
-            val n = scanned.get()
-            if (n % 200L == 0L || n == 1L) Diag.uidDiag = uidHistLine()
+            if (nativeMode) {
+                uidHist[uid]?.incrementAndGet() ?: runCatching { uidHist[uid] = java.util.concurrent.atomic.AtomicInteger(1) }
+                val n = scanned.get()
+                if (n % 200L == 0L || n == 1L) Diag.uidDiag = uidHistLine()
+            } else if (Diag.uidDiag == "-") {
+                Diag.uidDiag = "无（logcat 文本/二进制通道不带 uid 字段，按 pid 判归属）"
+            }
         }
 
         // 时间戳值域闸门：sec 落在 2020 之前或比现在还晚一天以上，就是解码错位/别的缓冲结构混进来的行，

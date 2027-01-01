@@ -613,6 +613,15 @@ object ShellRunner {
     }
 
     /**
+     * 强制以 Shizuku 的 shell 身份跑一条命令（没有 Shizuku 就退回 [exec]）。
+     *
+     * 专门给「必须看见别的应用」的命令用：`ps` 在 App 自己身份下只列出本应用的进程，
+     * 于是 pid→包名表里只有自己，`package:` 过滤就只能匹配本应用。
+     */
+    fun execAsShell(command: String, timeoutMs: Long = 10_000L): Result =
+        if (shizukuReady()) shizukuExec(command, timeoutMs) else exec(command, timeoutMs)
+
+    /**
      * 输出里是不是「权限被拒」的错误文本（而不是真实数据）。
      *
      * 与 ResourceRepo 里那份判定同源：dumpsys 被拒时退出码可能是 0，
