@@ -513,7 +513,9 @@ object ShellRunner {
         if (readOk) markSelfGrantEver(true)
         val detail = when {
             readOk && dumpOk -> "READ_LOGS 与 DUMP 都已授予：采集和诊断都不再依赖 Shizuku（" + okPerms.joinToString(" + ") + "）"
-            readOk -> "READ_LOGS 已授予，但 DUMP 没成（" + lastError.ifBlank { "系统拒绝" } + "）：采集已脱钩，诊断页仍需 Shizuku"
+            readOk -> "READ_LOGS 已授予，但 DUMP 没成（" + lastError.ifBlank { "系统拒绝" } +
+                "）：DUMP 是系统签名权限，只在 shell / root 身份手里，pm grant 被拒不奇怪；" +
+                "采集已经脱钩，诊断页、资源分析仍要 Shizuku 或 root 的 shell 身份"
             else -> lastError.ifBlank { "没有可用的提权通道（既没有 root，也没有连上 Shizuku）" }
         }
         return GrantReport(readOk, via, detail)

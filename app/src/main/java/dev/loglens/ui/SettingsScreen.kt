@@ -592,7 +592,9 @@ fun SettingsScreen(
                                     if (readLogsOn && dumpOn)
                                         "READ_LOGS 与 DUMP 都在本包里：不用开着 Shizuku 也能采集和诊断。"
                                     else if (readLogsOn)
-                                        "READ_LOGS 已在本包里（采集不用 Shizuku），DUMP 还没授予，诊断页与资源分析仍走 Shizuku。"
+                                        "READ_LOGS 已在本包里（采集不用 Shizuku）。DUMP 不是「还在授」——它是系统签名权限，" +
+                                            "只有 shell / root 身份持有，普通应用点多少次都拿不到；诊断页、资源分析、" +
+                                            "进程表要的 dumpsys 因此只能借 Shizuku 或 root 的 shell 身份去跑。"
                                     else
                                         "权限位记着 grant，可真读一次被挡住了——采集现在拿不到日志。点下面「重试授权」或改用 Shizuku / root。"
                                 )
@@ -627,7 +629,7 @@ fun SettingsScreen(
                             text = when {
                                 granting -> "正在自授权…"
                                 readLogsOn && dumpOn -> "已自授权 READ_LOGS + DUMP"
-                                readLogsOn -> "已自授权 READ_LOGS；DUMP 未授予（诊断仍要 Shizuku）"
+                                readLogsOn -> "已自授权 READ_LOGS；DUMP 拿不到（系统签名权限，诊断只能走 Shizuku / root）"
                                 dumpOn -> "只授到 DUMP，READ_LOGS 还没到手"
                                 selfHealth == ShellRunner.Health.DEGRADED ->
                                     "权限位在，但真读一次被挡住 —— 等于没授"
@@ -672,6 +674,57 @@ fun SettingsScreen(
                                 Text("重新检测")
                             }
                         }
+                    }
+                    if (readLogsOn && !dumpOn) {
+                        Spacer(Modifier.height(6.dp))
+                        // 这里原来一句话都不给，用户只能在「DUMP 未授予」这行字上反复点「重新检测」——
+                        // 那个按钮只清探针缓存，永远不会把 DUMP 授进来。
+                        val dumpCmd = "adb shell pm grant " + context.packageName + " android.permission.DUMP"
+                        val shizukuInstalled = remember(shellTick) {
+                            runCatching {
+                                context.packageManager.getPackageInfo("moe.shizuku.privileged.api", 0)
+                            }.isSuccess
+                        }
+                        Text(
+                            text = "想让本包也持有 DUMP，只有两条路，都不在 App 里：\n" +
+                                "· 电脑上跑一次（之后不再需要电脑；有些 ROM 会回 not a changeable permission type 直接拒绝，那就是授不了）：",
+                            style = AppType.labelSmall,
+                            color = colors.onSurfaceSecondary
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = dumpCmd,
+                                style = AppType.labelSmall,
+                                fontFamily = FontFamily.Monospace,
+                                color = colors.onSurfaceSecondary,
+                                modifier = Modifier.weight(1f)
+                            )
+                            TextButton(onClick = {
+                                val ok = runCatching {
+                                    val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
+                                        as android.content.ClipboardManager
+                                    cm.setPrimaryClip(android.content.ClipData.newPlainText("adb", dumpCmd))
+                                }.isSuccess
+                                Toast.makeText(
+                                    context,
+                                    if (ok) "命令已复制" else "复制失败，长按上面那行手动选",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }) { Text("复制") }
+                        }
+                        Text(
+                            text = "· 或者走 Shizuku（" +
+                                (if (shizukuInstalled) "你装了，但没在运行：打开它按提示用无线调试启动一次"
+                                else "还没装：手机自己就能激活，开发者选项 → 无线调试 → 配对，不需要电脑") +
+                                "）——Shizuku 在位时诊断直接用 shell 身份跑 dumpsys，根本不需要 DUMP 落进本包。" +
+                                "采集也能免掉 Android 13 那个每次启动的弹窗。",
+                            style = AppType.labelSmall,
+                            color = colors.onSurfaceSecondary
+                        )
                     }
                     if (backend == ShellRunner.Backend.NONE) {
                         val hint = rootHintText
