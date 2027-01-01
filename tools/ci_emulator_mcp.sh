@@ -406,10 +406,14 @@ log "status：$STATUS"
 # 是本进程读不到还是 App 代码读不到），只报不拦，别挡住后面的 UI 断言。
 if printf '%s' "$HIT" | grep -q "没有命中"; then
   log "警告：注入的 marker 没进内存窗口，下面把「权限 vs 代码」拆开查"
-  log "探针1 run-as 本 uid 直接 logcat：$(adbt 25 shell 'run-as dev.loglens logcat -d -t 3' 2>&1 | head -4 | tr '\n' '|')"
+  log "探针0 系统属性：debuggable=$(adbt 15 shell getprop ro.debuggable | tr -d '\r\n') build=$(adbt 15 shell getprop ro.build.type | tr -d '\r\n')"
+  log "探针1 run-as id：$(adbt 20 shell 'run-as dev.loglens id' 2>&1 | tr '\n' '|')"
+  log "探针1b run-as logcat 三行（含 stderr 与退出码）：$(adbt 25 shell 'run-as dev.loglens logcat -d -t 3; echo rc=\$?' 2>&1 | tr '\n' '|' | head -c 600)"
+  log "探针1c 宿主身份 logcat -s CiMark：$(adbt 20 shell "logcat -d -s CiMark -t 3" 2>&1 | tr '\n' '|' | head -c 400)"
   log "探针2 权限位：$(adbt 25 shell dumpsys package dev.loglens 2>/dev/null | grep -A2 'READ_LOGS' | head -6 | tr '\n' '|')"
-  log "探针3 appops：$(adbt 25 shell appops get dev.loglens READ_LOGS 2>&1 | head -3 | tr '\n' '|')"
-  log "探针4 logd socket：$(adbt 25 shell 'cat /proc/net/unix | grep -c logdw' 2>&1 | head -2 | tr '\n' '|')"
+  log "探针4 logd socket：$(adbt 15 shell 'cat /proc/net/unix | grep -c logdw' 2>&1 | tr -d '\r\n')"
+  sleep 15
+  log "探针6 15 秒后关键计数：$(mcp_call loglens_status '{}' | tr ',' '\n' | grep -E 'total_lines_read|scanned|memory_window_lines|\"empty\"' | tr -d '\n')"
   log "探针5 recheck_channel：$(mcp_call recheck_channel '{}' | head -c 900)"
   CHANNEL_OK=""
 else
