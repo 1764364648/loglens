@@ -319,7 +319,13 @@ object McpTools {
 
     fun call(name: String, args: JSONObject?): String {
         val a = args ?: JSONObject()
-        return when (name) {
+        val def = tools.firstOrNull { it.name == name }
+            ?: throw IllegalArgumentException("未知工具：$name")
+        // schema 里写了 additionalProperties=false，但服务端从来不校验：调用方把
+        // `limit` 写成 `limt`、把 `package` 写成 `packge` 时，参数被静默丢掉，
+        // 工具照默认值跑完还回一段像模像样的结果——比报错坏得多。
+        val argNote = argNoteOf(def, a)
+        val out = when (name) {
             "loglens_status" -> status()
             "list_crashes" -> listCrashes(a)
             "get_crash" -> getCrash(a)
@@ -335,6 +341,85 @@ object McpTools {
             "resource_report" -> resourceReport(a)
             else -> throw IllegalArgumentException("未知工具：$name")
         }
+        return if (argNote.isEmpty()) out else argNote + out
+    }
+
+    /**
+     * 参数名对不上时先说一句。
+     *
+     * 不直接抛错：MCP 客户端偶尔会自己塞 `_meta` 之类的键，为它整条调用失败不值当。
+     * 但**必须**说出来——静默忽略拼错的参数，等于让调用方拿着默认值的结果当自己点的那个。
+     */
+    private fun argNoteOf(def: ToolDef, a: JSONObject): String {
+        if (a.length() == 0) return ""
+        val props = def.schema.optJSONObject("properties")
+            ?: return ""
+        val accepted = ArrayList<String>(props.length())
+        props.keys().forEach { accepted.add(it) }
+        val unknown = a.keys().asSequence().filter { k ->
+            !k.startsWith("_") && !props.has(k)
+        }.toList()
+        if (unknown.isEmpty()) return ""
+        return "注意：${def.name} 不认识这些参数：" + unknown.joinToString("、") +
+            "，已按没有它们处理。它接受的是：" + accepted.joinToString("、") + "。\n"
+    }
+
+    /**
+     * 整数参数：类型不对就报错，不要静默变 0。
+     *
+     * 原来一律 `optInt(key, default)`：传 `limit:"5"`（字符串）拿到的是 0，
+     * 再被下限夹成 1，回包还写「limit=0 不是正数」——调用方明明写的是 5。
+     * 传对象/数组同理。这种「参数不是我以为的那个数」必须当场说，不能靠输出猜。
+     */
+    private fun intArg(a: JSONObject, key: String, def: Int): Int {
+        if (!a.has(key) || a.isNull(key)) return def
+        return when (val v = a.opt(key)) {
+            is Int -> v
+            is Long -> if (v in Int.MIN_VALUE.toLong()..Int.MAX_VALUE.toLong()) v.toInt()
+            else throw IllegalArgumentException("$key 超出 int 范围：收到 $v。")
+            is Double -> if (v % 1.0 == 0.0 && v >= Int.MIN_VALUE && v <= Int.MAX_VALUE) v.toInt()
+            else throw IllegalArgumentException("$key 必须是整数：收到小数 $v。")
+            is Number -> v.toInt()
+            is String -> v.trim().toIntOrNull()
+                ?: throw IllegalArgumentException("$key 必须是整数：收到的是字符串 `$v`。写数字，别加引号。")
+            else -> throw IllegalArgumentException(
+                "$key 必须是整数：收到的是 ${v.javaClass.simpleName}。"
+            )
+        }
+    }
+
+    /**
+     * 布尔参数：`"false"` / `"true"` 这类字符串按字面认，认不出就报错。
+     *
+     * optBoolean 对非 boolean 一律回默认值，于是 `redact:"false"`（字符串）实际是
+     * **开着脱敏**跑完的，回包还写着「redact=false 未脱敏」的相反结论。
+     */
+    private fun boolArg(a: JSONObject, key: String, def: Boolean): Boolean {
+        if (!a.has(key) || a.isNull(key)) return def
+        return when (val v = a.opt(key)) {
+            is Boolean -> v
+            is String -> when (v.trim().lowercase()) {
+                "true", "1", "yes", "on" -> true
+                "false", "0", "no", "off" -> false
+                else -> throw IllegalArgumentException(
+                    "$key 必须是布尔值：收到字符串 `$v`。写 true 或 false（不加引号）。"
+                )
+            }
+            is Int -> v != 0
+            else -> throw IllegalArgumentException(
+                "$key 必须是布尔值：收到的是 ${v.javaClass.simpleName}。写 true 或 false。"
+            )
+        }
+    }
+
+    /** 字符串参数：传成对象/数组时报错，别再被 optString 转成一段 JSON 文本拿去匹配 */
+    private fun strArg(a: JSONObject, key: String, def: String): String {
+        if (!a.has(key) || a.isNull(key)) return def
+        val v = a.opt(key)
+        if (v is String) return v
+        throw IllegalArgumentException(
+            "$key 必须是字符串：收到的是 ${v.javaClass.simpleName}。"
+        )
     }
 
     // ── loglens_status ───────────────────────────────────────
@@ -564,6 +649,15 @@ object McpTools {
             // 整机模式下 5000 行往往只覆盖一两秒，是使用者最容易踩的一脚。
             spanSecondsOf(snap)?.let {
                 o.put("window_span_sec", String.format(java.util.Locale.US, "%.1f", it))
+                // 这个数在混了 events 回放历史时是「窗口内最早与最晚的时间差」，
+                // 不是「连续覆盖了这么久」。不标出来会被读成后者（72 小时那种）。
+                if (mixed) {
+                    o.put(
+                        "window_span_note",
+                        "window_span_sec 是窗口里最早与最晚两行的**时间差**，因为混了历史回填，" +
+                            "它不等于「连续覆盖了这么久」——中间大段是空的。"
+                    )
+                }
             }
         } else {
             o.put(
@@ -597,15 +691,23 @@ object McpTools {
 
     // ── list_crashes ─────────────────────────────────────────
 
-    private fun episodesNewestFirst(): List<CrashEpisode> =
-        CrashEpisodes.scan(AppGraph.logs.crashKept()).sortedByDescending { it.from }
+    /**
+     * 崩溃段按发生顺序（最近的在前）。
+     *
+     * 允许传入已经取好的那一次快照：`CrashEpisode.from/to/headIdx` 都是**崩溃保留区的下标**，
+     * 而保留区是活的。原来 get_crash 先 `episodesNewestFirst()` 取一次、再自己
+     * `crashKept()` 取第二次，两次之间只要滚进新行，下标就整体错位，
+     * 切出来的「本体」就不是调用方点名的那一组——序号是对的，内容是别人的。
+     */
+    private fun episodesNewestFirst(rows: List<LogEntry> = AppGraph.logs.crashKept()): List<CrashEpisode> =
+        CrashEpisodes.scan(rows).sortedByDescending { it.from }
 
     private fun listCrashes(a: JSONObject): String {
-        val rawLimit = a.optInt("limit", 20)
+        val rawLimit = intArg(a, "limit", 20)
         val limit = rawLimit.coerceIn(1, 50)
         // limit=0 原来静默给 1 组：调用方传 0 想「不列详情」，拿到 1 组还以为筛过。
         val limitNote = limitNoteOf(rawLimit, 1, 50, limit)
-        val sinceRaw = a.optString("since", "").trim()
+        val sinceRaw = strArg(a, "since", "").trim()
         // since 原来只收「相对时长」。但 get_crash 的 time 收的是绝对时间点，
         // 两个工具口径不一样，实测写 get_crash 里那套 `2026-12-31 00:00:00` 过来必然被拒，
         // 而报错只教了 30s/10m/2h/1d——等于让调用方自己把两种时间写法记住。
@@ -631,9 +733,19 @@ object McpTools {
                 "since 收两种写法：① 相对时长 30s / 10m / 2h / 1d；② 绝对时间 2026-12-31 00:00:00 或 2026-12-31。\n" +
                 "两种情况都是「只看这段时间内发生的」。要精确取某一组崩溃，用 get_crash({time:\"…\"})。"
         }
-        val all = episodesNewestFirst()
+        val keptRowsAll = AppGraph.logs.crashKept()
+        val all = episodesNewestFirst(keptRowsAll)
+        // 时间解析必须和别的工具用同一个（CrashEpisodes.parseTime 会补年份、
+        // 也认纯时间）。原来这里用 LogTime.millisOf，对不带毫秒/不带年份的写法
+        // 直接回 null，而 null 被 `return@filter true` 当成「命中」——
+        // 于是一组几天前的崩溃照样出现在「最近 10 分钟」里，还不留任何痕迹。
+        var unknownTime = 0
         val filtered = if (sinceMs == null) all else all.filter { ep ->
-            val t = LogTime.millisOf(ep.time) ?: return@filter true
+            val t = CrashEpisodes.parseTime(ep.time)
+            if (t <= 0L) {
+                unknownTime++
+                return@filter true
+            }
             System.currentTimeMillis() - t <= sinceMs
         }
         if (filtered.isEmpty()) {
@@ -658,13 +770,17 @@ object McpTools {
         val keep = filtered.take(limit)
         val sb = StringBuilder(256)
         sb.append(limitNote)
+        if (unknownTime > 0) {
+            sb.append("注意：有 ").append(unknownTime)
+                .append(" 组崩溃的时间戳解析不出来，没法判断在不在 since 范围内，已一律留着（不是筛出来的命中）。\n")
+        }
         // 「内存里」不准确：这里的 all 来自崩溃保留区（crashKept），里面既有本次采集的崩溃，
         // 也有采集启动前就从 logcat 环形缓冲读进来的历史崩溃，甚至包括磁盘存档回落的那部分。
         sb.append("崩溃保留区里共 ").append(all.size).append(" 组崩溃")
         if (filtered.size != all.size) sb.append("，其中最近匹配 ").append(filtered.size).append(" 组")
         if (keep.size < filtered.size) sb.append("，下面只列最近 ").append(keep.size).append(" 组")
         sb.append("：\n")
-        val keptRows = AppGraph.logs.crashKept()
+        val keptRows = keptRowsAll
         keep.forEach { ep ->
             // 序号必须是 get_crash({index:N}) 认的那个全局序号。
             // 原来用的是 keep 列表里的下标：带 since 过滤时 [0] 其实是全量第 3 组，
@@ -704,7 +820,7 @@ object McpTools {
             }
         }
         if (a.has("index")) {
-            val probe = a.optInt("index", 0)
+            val probe = intArg(a, "index", 0)
             if (probe < 0) {
                 throw IllegalArgumentException(
                     "index 不能是负数：收到 $probe。序号从 0 开始，0 是最近一组，"
@@ -712,26 +828,31 @@ object McpTools {
                 )
             }
         }
-        val episodes = episodesNewestFirst()
+        // 一次快照贯穿到底：episodes 和后面切段用的 kept 必须是同一份，
+        // 否则下标对不上（见 episodesNewestFirst 的注释）。
+        val kept = AppGraph.logs.crashKept()
+        val episodes = episodesNewestFirst(kept)
         if (episodes.isEmpty()) {
             val sel = when {
                 a.has("signature") -> "signature=`${a.optString("signature").trim()}`"
                 a.has("time") -> "time=`${a.optString("time").trim()}`"
-                a.has("index") -> "index=${a.optInt("index", 0)}"
+                a.has("index") -> "index=${intArg(a, "index", 0)}"
                 else -> "没给选择器"
             }
             return "崩溃保留区里没有崩溃段（本次查询：$sel），先看 loglens_status 确认是否在采集。\n" +
                 "保留区为空时 index / signature / time 都取不到东西——这不是你参数写错。"
         }
-        val sigArg = a.optString("signature", "").trim().takeIf { it.isNotEmpty() }
-        val timeArg = a.optString("time", "").trim().takeIf { it.isNotEmpty() }
+        // 传成对象/数组时别再 optString 成一段 JSON 文本拿去比对：
+        // 那会回「找不到这个签名对应的崩溃」，把类型错误伪装成「查过了没有」。
+        val sigArg = strArg(a, "signature", "").trim().takeIf { it.isNotEmpty() }
+        val timeArg = strArg(a, "time", "").trim().takeIf { it.isNotEmpty() }
         val noSelector = sigArg == null && timeArg == null && !a.has("index")
         // 同时给了多个选择器时，原来按 signature → time → index 的优先级静默取第一个，
         // 实测 get_crash({index:0, signature:"signal 11 (SIGSEGV)"}) 返回的是 SIGSEGV，
         // index=0 那组（FGS 崩溃）被悄悄丢掉，输出里一个字都没提。
         val selectorNote = run {
             val given = ArrayList<String>(3)
-            if (a.has("index")) given.add("index=${a.optInt("index", 0)}")
+            if (a.has("index")) given.add("index=${intArg(a, "index", 0)}")
             if (sigArg != null) given.add("signature=`$sigArg`")
             if (timeArg != null) given.add("time=`$timeArg`")
             if (given.size < 2) ""
@@ -755,7 +876,7 @@ object McpTools {
         } else {
             // 原来越界会 coerceIn 到最后一组，于是 index:99 拿到的是一组真实崩溃，
             // 调用方以为「第 99 组」存在。越界就说越界。
-            val idxRaw = a.optInt("index", 0)
+            val idxRaw = intArg(a, "index", 0)
             if (idxRaw !in 0..episodes.lastIndex) {
                 return "index=" + idxRaw + " 越界：现在一共 " + episodes.size +
                     " 组（有效 0.." + episodes.lastIndex + "）。序号还会随新崩溃滚入而变，" +
@@ -777,7 +898,6 @@ object McpTools {
         // 切到的是 12-29 那一片旧 r8 堆栈，崩溃头也在区间外，`>>` 一行都不出现。
         // 实测「12-30 15:10 的 SIGABRT」下面挂着「12-29 10:00:58 的 at c1.i.m」就是这个。
         // 正确做法：lines 用崩溃列表（坐标系一致），证据池只当 contextPool 补前因。
-        val kept = AppGraph.logs.crashKept()
         if (kept.isEmpty()) return selectorNote + "崩溃保留区里没有崩溃段，先看 loglens_status 确认是否在采集。"
         val pool = AppGraph.logs.analysisPool().ifEmpty { kept }
         val seg = LogSegment.buildEpisodes(
@@ -889,11 +1009,11 @@ object McpTools {
                 "取反用 - 前缀，与用 & 、或用 | 、可用括号。"
         }
 
-        val wantLimit = a.optInt("limit", 50)
+        val wantLimit = intArg(a, "limit", 50)
         val limit = wantLimit.coerceIn(1, MAX_LINES_PER_CALL)
-        val rawOffset = a.optInt("offset", 0)
+        val rawOffset = intArg(a, "offset", 0)
         val offset = rawOffset.coerceAtLeast(0)
-        val redactOn = a.optBoolean("redact", true)
+        val redactOn = boolArg(a, "redact", true)
 
         // 参数被夹掉的说明必须在**每条** return 路径上都出现。
         // 1.6.50 把它们拼在成功分支的 sb 里，于是实测窗口只有 10 行时，
@@ -1117,17 +1237,26 @@ object McpTools {
 
         var total = 0
         var cut = false
+        var shown = 0
         for (e in page) {
             val line = if (redactOn) Redact.redact(format(e)) else format(e)
             val trimmed = if (line.length > MAX_LINE_CHARS) line.take(MAX_LINE_CHARS) + " …[截断]" else line
             sb.append("L").append(e.id).append(" | ").append(trimmed).append('\n')
+            shown++
             total += trimmed.length
             if (total > MAX_TOTAL_CHARS) {
                 cut = true
                 break
             }
         }
-        if (cut) sb.append("…[本次输出已达体积上限，请缩小 limit 或加更严格的过滤条件]")
+        if (cut) {
+            // 开头已经写了「本次返回第 a–b 条」，但体积上限一到就提前 break，
+            // 实际只给了 a..a+shown 那一段。不改口径的话，调用方会以为全都拿到了。
+            sb.append("…[本次输出已达体积上限：实际只给了上面 ").append(shown)
+                .append(" 行（第 ").append(offset + 1).append("–").append(offset + shown)
+                .append(" 条），不是 ").append(page.size)
+                .append(" 行。缩小 limit 或加更严格的过滤条件再翻页]")
+        }
         // 窗口覆盖多长时间必须写出来：整机模式下 5000 行只够零点几秒，
         // 实测从 search_logs 拿到 id 到调 get_context 中间隔了 16 秒，那行已经被挤出去了。
         // 只说「可直接用于 get_context」而不给时间预算，等于给了一个会失效的承诺。
@@ -1169,8 +1298,8 @@ object McpTools {
                 "Lnn（原样带 L 复制也行），或纯数字。"
         }
         // 负数是「给了但写错」，静默夹成 0 会让调用方以为「前后各 0 行是我要的」。
-        val rawBefore = a.optInt("before", 30)
-        val rawAfter = a.optInt("after", 30)
+        val rawBefore = intArg(a, "before", 30)
+        val rawAfter = intArg(a, "after", 30)
         if (rawBefore < 0 || rawAfter < 0) {
             throw IllegalArgumentException(
                 "before / after 不能是负数：收到 before=$rawBefore after=$rawAfter。取几行就写几（0~200）。"
@@ -1179,7 +1308,7 @@ object McpTools {
         val before = rawBefore.coerceIn(0, 200)
         val after = rawAfter.coerceIn(0, 200)
         // 超 200 原来静默夹：传 before=500 只拿到 200 行，调用方会以为「这行前面本来就只有 200 行」。
-        val redactOn = a.optBoolean("redact", true)
+        val redactOn = boolArg(a, "redact", true)
         val rangeNote = buildString {
             if (rawBefore != before) append("注意：before=$rawBefore 超出 0..200，已按 $before 处理。\n")
             if (rawAfter != after) append("注意：after=$rawAfter 超出 0..200，已按 $after 处理。\n")
@@ -1260,6 +1389,32 @@ object McpTools {
                     var line = if (redactOn) Redact.redact(format(e)) else format(e)
                     if (line.length > MAX_LINE_CHARS) line = line.take(MAX_LINE_CHARS) + " …[截断]"
                     sb2.append(if (i == kIdx) ">> L" else "   L").append(e.id).append(" | ")
+                        .append(line).append('\n')
+                }
+                return sb2.toString()
+            }
+            // evt 保留区和崩溃保留区一样是「单独留的一份」：search_logs 会把它们并进候选集
+            // 并把 L 编号返回，但这里原来只查窗口和崩溃保留区，于是 evt 行的 id
+            // 一律被告知「被挤出去了」——是我们自己给的 id，却说自己没有，属于假否定。
+            val evt = AppGraph.logs.evtKept()
+            val eIdx = evt.indexOfFirst { it.id == id }
+            if (eIdx >= 0) {
+                val lo = (eIdx - before).coerceAtLeast(0)
+                val hi = (eIdx + after).coerceAtMost(evt.lastIndex)
+                val sb2 = StringBuilder(512)
+                sb2.append(rangeNote)
+                sb2.append("这一行不在滑动窗口里，但在 events 保留区（第 ")
+                    .append(eIdx + 1).append('/').append(evt.size).append(" 行）。\n")
+                sb2.append("口径：events 保留区是单独留的一份 evt/ 行，和滑动窗口不是同一份数据；")
+                sb2.append("这里的 before/after 按保留区里的相邻行取，所以是「事件意义上的前后」，")
+                sb2.append("不是同一时刻的完整进程日志。要同一时刻的全部行，用 search_logs 按 pid 或 age 收窄后再取。\n")
+                sb2.append("下面是 ").append(evt[lo].time).append(" → ").append(evt[hi].time)
+                    .append(" 的 ").append(hi - lo + 1).append(" 行，命中行前标 `>>`：\n")
+                for (i in lo..hi) {
+                    val e = evt[i]
+                    var line = if (redactOn) Redact.redact(format(e)) else format(e)
+                    if (line.length > MAX_LINE_CHARS) line = line.take(MAX_LINE_CHARS) + " …[截断]"
+                    sb2.append(if (i == eIdx) ">> L" else "   L").append(e.id).append(" | ")
                         .append(line).append('\n')
                 }
                 return sb2.toString()
@@ -1348,7 +1503,7 @@ object McpTools {
      * 回落到当前目标是合理的，但不说明就等于偷换对象。
      */
     private fun requirePkgWithNote(a: JSONObject): Pair<String, String> {
-        val arg = a.optString("package", "").trim()
+        val arg = strArg(a, "package", "").trim()
         if (arg.isNotEmpty()) return arg to ""
         val target = currentTarget()?.packageName
             ?: throw IllegalArgumentException(
@@ -1380,13 +1535,13 @@ object McpTools {
 
     private fun listApps(a: JSONObject): String {
         val ctx = ctx()
-        val query = a.optString("query", "").trim()
-        val rawLimit = a.optInt("limit", 40)
+        val query = strArg(a, "query", "").trim()
+        val rawLimit = intArg(a, "limit", 40)
         val limit = rawLimit.coerceIn(1, 200)
         // 原来夹到 200 不说，尾巴还固定写「缩小 query 或调大 limit」——
         // 实测传 limit=9999，读到的建议是「调大 limit」，而它已经是上限了。
         val limitNote = limitNoteOf(rawLimit, 1, 200, limit)
-        val withSystem = a.optBoolean("include_system", false)
+        val withSystem = boolArg(a, "include_system", false)
 
         val all = runBlocking { AppRepository.loadInstalled(ctx) }
         val scope = if (withSystem) all else all.filterNot { it.isSystem }
@@ -1456,7 +1611,7 @@ object McpTools {
 
     private fun startCapture(a: JSONObject): String {
         val ctx = ctx()
-        val pkg = a.optString("package", "").trim()
+        val pkg = strArg(a, "package", "").trim()
         if (pkg.isEmpty()) {
             throw IllegalArgumentException("package 必填。先用 list_apps 查准包名，别猜。")
         }
@@ -1470,8 +1625,8 @@ object McpTools {
         // 真机实测：用户界面上把整机模式开着，AI 只写 start_capture({package})，
         // 结果 quietly 变成整机 —— 窗口 5000 行只覆盖 0.1 秒，get_context 永远追不上，
         // 调用方还以为自己在看这一个应用。MCP 是程序入口，不传就是「只抓这个包」。
-        val globalMode = a.optBoolean("global_mode", false)
-        val saveToFile = if (a.has("save_to_file")) a.optBoolean("save_to_file") else prefs.saveToFile
+        val globalMode = boolArg(a, "global_mode", false)
+        val saveToFile = boolArg(a, "save_to_file", prefs.saveToFile)
         // buffers 的 schema 是逗号串，但 AI 调用方经常直接塞 JSON 数组（["main","system"]），
         // optString 会把它转成字面量 ["main","system"]，再按逗号切就得到 `["main"` 这种词，
         // 报错还把它原样吐出来。这里先把数组形态归一成逗号串。
@@ -1639,7 +1794,7 @@ object McpTools {
     }
 
     private fun controlCapture(a: JSONObject): String {
-        val actionRaw = a.optString("action", "").trim()
+        val actionRaw = strArg(a, "action", "").trim()
         val action = actionRaw.lowercase()
         if (action.isEmpty()) throw IllegalArgumentException("action 必填：pause / resume / stop")
         // 原来 `PAUSE` 被静默小写化后照样执行：调用方看回包才知道自己写的大小写被改了，
@@ -1670,11 +1825,16 @@ object McpTools {
                 "已继续，接着往同一个窗口里追加。"
             }
             "stop" -> {
-                if (state !is CaptureController.State.Capturing) return "现在没在采集。"
+                // preparing 也算在采（引擎已拉起、目标进程还没锁定）。原来只认 Capturing，
+                // 于是刚 start_capture 完立刻 stop 会回「现在没在采集」并且**什么都不做**——
+                // 会话照样起、日志照样进，调用方以为停掉了。
+                val starting = isStarting(state)
+                if (state !is CaptureController.State.Capturing && !starting) return "现在没在采集。"
                 CaptureController.stop()
                 CaptureService.stop(ctx)
                 CaptureService.cancelSticky(ctx)
-                "已停止采集，通知已撤。内存窗口里已有的行还在，可以继续 search_logs / list_crashes 读；" +
+                (if (starting) "会话还在启动阶段，已直接停掉（不会再有行进来）。" else "已停止采集，通知已撤。") +
+                    "内存窗口里已有的行还在，可以继续 search_logs / list_crashes 读；" +
                     "但环形缓冲不再进新行，而且下一次 start_capture 会把这批行替换掉——要留证据就趁现在取走。"
             }
             else -> throw IllegalArgumentException("action 只能是 pause / resume / stop，收到 `$action`")
@@ -1741,7 +1901,7 @@ object McpTools {
     private fun appProfile(a: JSONObject): String = withDiag {
         val ctx = ctx()
         val (pkg, pkgNote) = requirePkgWithNote(a)
-        val rawExitLimit = a.optInt("exit_limit", 15)
+        val rawExitLimit = intArg(a, "exit_limit", 15)
         val exitLimit = rawExitLimit.coerceIn(1, 60)
         // 原来夹了不说：传 exit_limit=0 想「不要退出记录」，被静默改成 1。
         val exitLimitNote = if (rawExitLimit != exitLimit) {
@@ -1841,12 +2001,12 @@ object McpTools {
         // 原来共用 requirePkgWithNote 的报错，于是这条特例只能塞进共享文案里，
         // 反过来让 app_profile / resource_report 也顶着 timeline 的说法——
         // 真机实测 resource_report({}) 回的是「timeline 不依赖采集会话…」，纯串台。
-        if (a.optString("package", "").trim().isEmpty() && currentTarget() == null) {
+        if (strArg(a, "package", "").trim().isEmpty() && currentTarget() == null) {
             return@withDiag "没给 package，当前也没有在采集的应用。timeline 不依赖采集会话：直接传 package 就能现 dump 该应用的 events" +
                 "（例如 package:dev.loglens）；先开采集再查只是为了让「数据来源」能和 search_logs 对上是同一份窗口。"
         }
         val (pkg, pkgNote) = requirePkgWithNote(a)
-        val rawLimit = a.optInt("limit", 60)
+        val rawLimit = intArg(a, "limit", 60)
         val limit = rawLimit.coerceIn(1, 300)
         val limitNote = limitNoteOf(rawLimit, 1, 300, limit)
         // 优先用会话里已经读到的 evt/ 行。DiagRepo.timeline 每次都重新 dump events 的
@@ -1873,6 +2033,9 @@ object McpTools {
         } else emptyList()
         val marks = if (fromWindow.isNotEmpty()) fromWindow.takeLast(300)
         else DiagRepo.timeline(pkg, limit = 4000)
+        // marks 只是「拿来排的那一段」：会话里读到上万条 evt 行时这里只取最后 300 条。
+        // 报「共 marks.size 条」会把一万多条说成 300 条，属于把抽样当全量。
+        val marksTotal = if (fromWindow.isNotEmpty()) fromWindow.size else marks.size
         if (marks.isEmpty()) {
             // 包名根本不存在时，下面那三条「可能原因」全是假原因。
             // app_profile / resource_report 都会先报「找不到包」，timeline 原来不报：
@@ -1950,7 +2113,9 @@ object McpTools {
         // ② 有会话时 events 回放会把采集开始前的旧事件一起读进来，
         //    真机实测 02:30、03:02 的 am_kill 被算成 10:04 这次会话的事件。
         // 改成按「events 里与该应用相关」这个客观口径说，不再替数据编会话归属。
-        sb.append(pkg).append(" 在 events 里相关的共 ").append(marks.size).append(" 条").append("，")
+        sb.append(pkg).append(" 在 events 里相关的共 ").append(marksTotal).append(" 条")
+        if (marksTotal > marks.size) sb.append("（按时间只取了最近 ").append(marks.size).append(" 条来排）")
+        sb.append("，")
             .append("其中进程级启停与异常（启动/强制停止/ANR/崩溃）").append(core.size).append(" 条")
         if (core.size > keepCore.size) sb.append("，只列最近 ").append(keepCore.size)
         if (keepRest.isNotEmpty()) sb.append("；另附最近 ").append(keepRest.size).append(" 条其他事件")
@@ -1978,15 +2143,21 @@ object McpTools {
     }
 
     private fun binderStats(a: JSONObject): String = withDiag {
-        val rawLimit = a.optInt("limit", 20)
+        val rawLimit = intArg(a, "limit", 20)
         val limit = rawLimit.coerceIn(1, 50)
         val limitNote = limitNoteOf(rawLimit, 1, 50, limit)
-        val (list, note) = DiagRepo.binderStats()
+        // 有采集目标就按目标的 pid 收敛统计，否则「×n 最高」的那组很可能来自别的 App。
+        val targetPid = currentTarget()?.let { t ->
+            runCatching { ShellRunner.pidsFor(t.packageName, t.uid).firstOrNull() }.getOrNull()
+        }
+        val (list, note) = DiagRepo.binderStats(targetPid)
+        val scope = DiagRepo.binderScopeNote
         if (list.isEmpty()) {
             // limitNote 也要带：实测这条 return 把「limit=-3 已按 1 处理」整句丢掉了，
             // 而调用方正是在「没数据」时才最需要知道参数被动过。
-            return@withDiag limitNote + "没拿到 binder 数据。" + if (note.isNotBlank()) "\n说明：${note.take(400)}" else
-                "\n多半是 shell 身份拿不到 dumpsys binder 的权限，或这台机器上没有这个服务。"
+            return@withDiag limitNote + "没拿到 binder 数据。\n" + scope + "\n" +
+                (if (note.isNotBlank()) "说明：${note.take(400)}" else
+                    "多半是 shell 身份拿不到 dumpsys binder 的权限，或这台机器上没有这个服务。")
         }
         val sb = StringBuilder(512)
         sb.append(limitNote)
@@ -2000,6 +2171,7 @@ object McpTools {
         sb.append("口径：这里是日志里提到 binder 的行按 tag 计数，不是系统的 binder 调用统计；\n")
         sb.append("`×n` 是这类日志出现了几行，不等于发生了 n 次 IPC。真要看调用量需要 root 读 `binder_calls_stats`，\n")
         sb.append("当前通道读不到时本工具会直接说「没拿到」。\n")
+        if (scope.isNotBlank()) sb.append(scope).append('\n')
         list.take(limit).forEachIndexed { i, b ->
             sb.append(i + 1).append(". ").append(b.tag)
                 .append("  ×").append(b.count).append('\n')

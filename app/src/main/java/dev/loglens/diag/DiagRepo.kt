@@ -537,6 +537,14 @@ object DiagRepo {
 
     // ───────────────────────── 6. binder 压力 ─────────────────────────
 
+    /**
+     * 上一次 [binderStats] 的样本口径（取了多少行、按哪个 pid 过滤、有没有回退全量）。
+     * 单独给出去，是因为原来那份 Pair 的 second 是 `dumpsys binder_calls_stats` 的原始回包，
+     * 混在一起会把「我只看了最后 300 行」这句话弄丢。
+     */
+    var binderScopeNote: String = ""
+        private set
+
     fun binderStats(onlyPid: Int? = null): Pair<List<Binder>, String> {
         // -t 15000 + 30s 超时在真机上实测不成立：真机（ATD 镜像）上这条命令硬是耗满 30 秒，
         // 工具看起来像卡死。这个工具只按 tag 聚前 12 名，2000 行完全够，超时收到 12 秒。
@@ -567,6 +575,21 @@ object DiagRepo {
         }
         val top = counts.entries.sortedByDescending { it.value }.take(12).map {
             Binder(it.key, it.value, samples[it.key] ?: "")
+        }
+        // 样本口径必须写清楚：这条命令只取 main buffer 最后 300 行，
+        // 在活设备上也就几秒到几十秒的窗口，别让人当成整段会话的统计。
+        binderScopeNote = buildString {
+            append("样本：`logcat -b main -d -t 300`（main buffer 最后 300 行），")
+            append("其中含 binder 字样的 ").append(lines.size).append(" 行；")
+            when {
+                onlyPid == null || onlyPid <= 0 ->
+                    append("这次没指定目标进程，按全量这 ").append(lines.size).append(" 行统计。")
+                scoped.isNotEmpty() ->
+                    append("已按目标 pid ").append(onlyPid).append(" 过滤，命中 ").append(scoped.size).append(" 行。")
+                else ->
+                    append("目标 pid ").append(onlyPid).append(" 在这 ").append(lines.size)
+                        .append(" 行样本里一句 binder 都没出现，已回退成全量统计（下面的数字不代表目标进程）。")
+            }
         }
         // 服务不存在时别真去 dumpsys：那要拉一次 app_process 冷启动，白等 8 秒，
         // 结果还是「Can't find service」。先花几十毫秒问 service list。

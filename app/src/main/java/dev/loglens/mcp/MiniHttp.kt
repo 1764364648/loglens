@@ -87,7 +87,15 @@ class MiniHttp(private val handler: (HttpRequest) -> HttpResponse) {
             val input = BufferedInputStream(socket.getInputStream())
             // 读不出请求（头超 32KB / body 超 4MB / 半截断开）时原来直接 return，
             // 客户端只看到连接被关，像是服务挂了。回一句 400 让它知道是请求本身的问题。
-            val req = readRequest(input) ?: run {
+            // 读不出请求时原来只有一句「请求没读完整」。真正的原因可能是
+            // 「body 用了 chunked」——那是协议层不支持的写法，必须单独说清，
+            // 否则调用方只会以为「我发的东西丢了」，然后原样重试一遍。
+            val req = try {
+                readRequest(input)
+            } catch (e: BadRequest) {
+                runCatching { writeResponse(socket.getOutputStream(), err(400, e.message ?: "请求不合法", code = -32600)) }
+                return
+            } ?: run {
                 runCatching {
                     writeResponse(socket.getOutputStream(),
                         err(400, "请求没读完整：请求头超过 32KB、body 超过 4MB，或者连接中途断了", code = -32600))
@@ -127,8 +135,20 @@ class MiniHttp(private val handler: (HttpRequest) -> HttpResponse) {
             headers[line.substring(0, c).trim().lowercase()] = line.substring(c + 1).trim()
         }
 
+        // chunked 请求体：本服务不做分块解码（见类注释）。但绝不能只说「请求没读完整」——
+        // 很多 HTTP 客户端在 body 较大或流式发送时会自动改成 chunked，
+        // 调用方看到的是「0 响应/400」，而真正要做的是加一个 Content-Length。
+        val te = headers["transfer-encoding"].orEmpty()
+        if (te.contains("chunked", ignoreCase = true)) {
+            throw BadRequest(
+                "本服务不支持 chunked 请求体（Transfer-Encoding: chunked）。" +
+                    "请带 Content-Length 发完整 JSON，例如 curl -H 'Content-Type: application/json' --data-binary @body.json。"
+            )
+        }
         val len = headers["content-length"]?.toIntOrNull() ?: 0
-        if (len > MAX_BODY) return null
+        if (len > MAX_BODY) {
+            throw BadRequest("请求体超过上限：Content-Length=$len，单次最多 ${MAX_BODY / 1024 / 1024} MB。")
+        }
         val body = if (len > 0) readExactly(input, len) else ByteArray(0)
         if (body == null) return null
         return HttpRequest(method, path, query, headers, body)
@@ -197,6 +217,9 @@ class MiniHttp(private val handler: (HttpRequest) -> HttpResponse) {
         500 -> "Internal Server Error"
         else -> "OK"
     }
+
+    /** 读请求阶段的「这不是我们能处理的东西」，带一句能照着改的说明 */
+    private class BadRequest(message: String) : Exception(message)
 
     companion object {
         private const val CR: Byte = 13

@@ -599,8 +599,8 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
         process = null
         runCatching { eventProcess?.destroy() }
         eventProcess = null
-        // 停掉之后 events 状态一律作废：不能让下一次 status / timeline
-        // 读到「state=dead + 上一次会话的 why」，那会被误读成本次会话的故障。
+        // 新一次拉起之前先作废旧读数：不能让 status / timeline 读到
+        // 「state=dead + 上一次会话的 why」，那会被误读成本次会话的故障。
         Diag.eventsState = ""
         Diag.eventsWhy = ""
         // read_diag 同理：真机实测 stop 之后 status 仍然回
@@ -1382,5 +1382,24 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
         errThread = null
         eventThread = null
         eventRestart = 0
+        // 停掉之后，Diag 里那套「这次是怎么读的」必须作废。
+        // 原来这些字段只在 spawn() 里被重置，而 stop() 从来不清：于是真机实测
+        // stop 之后 loglens_status 还回「channel=BIN … cmd=logcat -b main -b system -b crash
+        // -B -T … --uid=10482 …」，同时 engine_running=false——
+        // 一条已经不存在的命令还在描述「现在的读取方式」，而且 channel=BIN
+        //（liblog 直读）跟那条 logcat 子进程命令本身就互斥。
+        Diag.eventsState = ""
+        Diag.eventsWhy = ""
+        Diag.readBuffers = ""
+        Diag.cmd = "-"
+        Diag.pidCount = -1
+        Diag.channel = "-"
+        Diag.generation = -1
+        Diag.scanned = -1
+        Diag.empty = -1
+        Diag.ageMs = -1
+        Diag.nativeHandle = -1
+        Diag.enter = 0
+        Diag.exitWhy = ""
     }
 }

@@ -48,6 +48,14 @@ object McpServer {
     private const val DEFAULT_PROTOCOL = "2025-06-18"
 
     /**
+     * 真的实现了的协议版本。
+     *
+     * 这三个在 tools/list 与 tools/call 的线格式上完全一致，我们只用这两块能力。
+     * 白名单之外的版本一律按基线回——不回声，是因为那等于替自己声明支持。
+     */
+    private val SUPPORTED_PROTOCOLS = setOf("2024-11-05", "2025-03-26", "2025-06-18")
+
+    /**
      * 起服务。已经在跑会先停掉（改端口、换 token 都走这条）。
      *
      * @return 实际监听端口
@@ -166,8 +174,18 @@ object McpServer {
                 "此服务只接受 POST /mcp（Streamable HTTP，无 SSE 流）。客户端传输类型请选 HTTP / Streamable HTTP。"
             )
         }
-        // 会话显式终止
+        // 会话显式终止。
+        // 这条路原来在鉴权之前就 return 204：局域网里任何一台机器（哪怕没有 token）
+        // 都能发一个 DELETE，拿到「已终止」的 204。我们本来就没有服务端会话状态，
+        // 回 204 是礼貌，但不能在没验过身份的情况下假装替谁做了事。
         if (req.method == "DELETE") {
+            if (!tokenMatches(req.header("authorization"))) {
+                return MiniHttp.err(
+                    401,
+                    "缺少或错误的访问令牌。请在请求头加 Authorization: Bearer <App 里显示的那串 token>",
+                    code = -32001
+                )
+            }
             return HttpResponse(204, "text/plain", "")
         }
         if (req.method != "POST") {
@@ -258,7 +276,11 @@ object McpServer {
         // 各版本在 initialize / tools/list / tools/call 三个方法上的线格式完全一致，
         // 硬把版本降级反而会让较新的客户端拒绝连接。
         val requested = params?.optString("protocolVersion", "")?.trim().orEmpty()
-        val version = requested.ifEmpty { DEFAULT_PROTOCOL }
+        // 只能回我们真的实现了的版本。原来是「客户端要什么就回声什么」：
+        // 客户端写一个将来的版本号，服务端照样回同一个号，等于替自己声明支持
+        // 一个根本没实现的协议——客户端据此假定有 SSE / resources 就会一路撞墙。
+        // 不在白名单里就回基线版本，客户端会按规范自行决定接不接受。
+        val version = if (requested in SUPPORTED_PROTOCOLS) requested else DEFAULT_PROTOCOL
 
         val caps = JSONObject().apply {
             put("tools", JSONObject().put("listChanged", false))
