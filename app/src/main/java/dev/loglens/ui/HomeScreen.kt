@@ -670,10 +670,27 @@ private fun HomeContent(
         }
 
         // ── 2. 目标应用 ────────────────────────────────────────
-        // AI 一旦碰了别的应用，这张卡必须跟着变：原来它只认手动选的那个，
-        // 于是「不管 AI 选什么，主页永远显示同一个应用」。
-        // 现在的优先级：AI 正在处理的 > AI 最近处理过的 > 你手动选的。
-        val shownApp = aiFocused ?: selected
+        // 这张卡显示的是「现在到底在跟哪个应用打交道」，优先级不能含糊：
+        //   1) 正在采集的目标（AI 或人开的都算，采集对象就是它）
+        //   2) AI 正在 / 最近 15 分钟处理过的应用
+        //   3) 你自己手动选的
+        // 原来只认第 3 个，于是下面 AI 面板写着「在操作 X」、上面头像还是京东，自相矛盾。
+        val liveTarget = (state as? CaptureController.State.Capturing)?.target
+        val focusPkg = aiFocusPkg
+        val showPkg = liveTarget?.packageName?.takeIf { it.isNotBlank() }
+            ?: focusPkg.takeIf { it.isNotBlank() }
+            ?: selected?.packageName.orEmpty()
+        val showLabel = when {
+            liveTarget != null -> liveTarget.label
+            focusPkg.isNotBlank() -> aiFocused?.label ?: focusPkg
+            else -> selected?.label.orEmpty()
+        }
+        val showUid = when {
+            liveTarget != null -> liveTarget.uid
+            focusPkg.isNotBlank() -> aiFocused?.uid ?: -1
+            else -> selected?.uid ?: -1
+        }
+        val fromAi = liveTarget == null && focusPkg.isNotBlank() && showPkg.isNotBlank()
         Card(
             modifier = Modifier
                 .fillMaxWidth()
@@ -687,20 +704,32 @@ private fun HomeContent(
                 modifier = Modifier.padding(16.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                if (shownApp != null) {
-                    AppIcon(shownApp.packageName, size = 44, corner = 12)
+                if (showPkg.isNotBlank()) {
+                    AppIcon(showPkg, size = 44, corner = 12)
                 } else {
                     IconBadge(Icons.Rounded.BugReport, colors.onSurfaceSecondary)
                 }
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
-                    Text(
-                        text = shownApp?.label ?: "选择应用",
-                        style = AppType.titleMedium,
-                        color = colors.onSurface
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = showLabel.ifBlank { "选择应用" },
+                            style = AppType.titleMedium,
+                            color = colors.onSurface,
+                            modifier = Modifier.weight(1f, fill = false),
+                            maxLines = 1
+                        )
+                        if (fromAi) {
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = if (aiNow != null) "AI 在用" else "AI 用过",
+                                style = AppType.labelSmall,
+                                color = palette.info
+                            )
+                        }
+                    }
                     Spacer(Modifier.height(2.dp))
-                    if (shownApp == null) {
+                    if (showPkg.isBlank()) {
                         Text(
                             text = when {
                                 ready -> "按 uid 过滤，覆盖该应用的全部进程"
@@ -713,7 +742,7 @@ private fun HomeContent(
                         )
                     } else {
                         Text(
-                            text = shownApp.packageName,
+                            text = showPkg,
                             style = AppType.bodySmall,
                             color = colors.onSurfaceSecondary,
                             fontFamily = FontFamily.Monospace,
@@ -721,19 +750,16 @@ private fun HomeContent(
                         )
                         Spacer(Modifier.height(1.dp))
                         Text(
-                            text = "uid ${shownApp.uid} · 按 uid 过滤全部进程",
+                            text = if (showUid > 0) "uid $showUid · 按 uid 过滤全部进程" else "按包名过滤全部进程",
                             style = AppType.labelSmall,
                             color = colors.onSurfaceSecondary,
                             maxLines = 1
                         )
-                        val focused = aiFocused
                         val manual = selected
-                        if (focused != null && manual != null &&
-                            focused.packageName != manual.packageName
-                        ) {
+                        if (fromAi && manual != null && manual.packageName != showPkg) {
                             Spacer(Modifier.height(2.dp))
                             Text(
-                                text = "AI 正在处理这个应用（你手动选的是 ${manual.label}）",
+                                text = "AI 正在处理这个应用 · 你手动选的是 " + manual.label,
                                 style = AppType.labelSmall,
                                 color = palette.info,
                                 maxLines = 1
