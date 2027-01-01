@@ -159,6 +159,9 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
     /** 设备 logcat 接受 `--uid=` 时走服务端过滤（客户端仍按 pid 复核，双保险） */
     @Volatile
     private var serverUidFilter: Boolean = false
+    /** `--uid` 的真实出数能力只实测一次，免得每次看门狗轮转都重启 */
+    private var uidFilterChecked: Boolean = false
+
     /** 当前读端是 liblog 直读：它没有服务端 uid 过滤能力，pidSet 空时不能据此全收 */
     private var nativeMode: Boolean = false
 
@@ -192,11 +195,17 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
     private var nativeSkipLogged: Boolean = false
 
     /**
-     * 子进程用 `logcat -B` 吐二进制条目（省掉文本格式化）；
-     * 一旦某台机器的 logcat 不认 -B 或帧头对不上，就关掉它回退到 `-v threadtime`。
+     * 子进程是否用 `logcat -B` 吐二进制条目。
+     *
+     * 默认改成 false。真机实测（HONOR AAP-AN00 / Android 17 / 自授权 READ_LOGS）：
+     * 单应用模式用 `logcat -b main -b system -b crash -B --uid=10220` 建了进程，
+     * status 里 channel=BIN、engine 在跑，但窗口十几秒只涨自家诊断行，一条目标行都没有；
+     * 同一时刻用 `-v threadtime` 的探针能读到整机 80 行、整机模式 12 秒 96 万行。
+     * 也就是「-B 这条路上一个字节都没拿到」，而它不会报错、也不 EOF，
+     * readBinary 的「零帧回退」于是永远等不到——只能把这条路从默认里摘掉。
      */
     @Volatile
-    private var binaryLogcat: Boolean = true
+    private var binaryLogcat: Boolean = false
 
     /** 历史整段落盘的目标目录；为 null 时不做直通，退回逐条解码 */
     @Volatile
@@ -546,6 +555,22 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
 
                 val now = System.currentTimeMillis()
 
+                // 「收下 --uid 参数」不等于「真按 uid 出数」。开局 8 秒做一次实测：
+                // 单应用模式、开着 --uid，却一行目标日志都没进来（lastDataAt 还停在拉起那一刻），
+                // 那就关掉 --uid，改全量输出 + 客户端按 pid 过滤，并把原因写进窗口。
+                if (!globalMode && serverUidFilter && !uidFilterChecked &&
+                    now - spawnAt > 8_000 && lastDataAt <= spawnAt
+                ) {
+                    uidFilterChecked = true
+                    serverUidFilter = false
+                    diag(
+                        "这台机器的 logcat 收下了 --uid=$targetUid，但 8 秒里一条日志都没吐" +
+                            "（历史落盘同样零字节）。改走全量输出 + 客户端按 pid 过滤。"
+                    )
+                    if (!spawn(gen)) return@Thread
+                    continue
+                }
+
                 // 通路被限制时每 30s 复检：用户在工程菜单开完 AP 日志，本 App 会自动接上
                 if (apBlocked && now - lastProbeAt > 30_000) {
                     lastProbeAt = now
@@ -709,6 +734,16 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
                 }
         )
 
+        // 既没有服务端 uid 过滤、又拿不到目标应用 pid（自授权下 ps 只看得见自己）——
+        // 这是一条注定读不到内容的通道。不静默空转，直接说清原因，别让人以为是目标没打日志。
+        if (!globalMode && !serverUidFilter && pidSet.isEmpty()) {
+            diag(
+                "服务端 --uid 过滤不可用，且当前授权下看不到目标应用的进程号：" +
+                    "单应用模式读不到它的日志。改用整机模式（能读到全部日志），" +
+                    "或给到 DUMP / Shizuku 让本应用看见目标进程。"
+            )
+        }
+
         outThread = Thread({
             if (useBin) readBinary(proc, gen, mySpawn) else readStdout(proc, gen, mySpawn)
         }, if (useBin) "logcat-binary" else "logcat-stdout").apply {
@@ -776,9 +811,15 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
         val args = buildList {
             add("logcat")
             add("-d")
-            add("-b")
-            add(sources)
-            add("-B")
+            // 每个缓冲单独一个 -b：toybox 版 logcat（荣耀/部分 ROM）不认 `-b main,system,crash`
+            // 这种逗号串法，会当成一个不存在的缓冲名直接报错退出、输出零字节。
+            // 真机实测：这条历史落盘命令回「没有输出（logcat -d -b main,system,crash -B --uid=10220）」，
+            // 而同一时刻整机模式 12 秒读了 96 万行——零字节是命令行的问题，不是历史没数据。
+            for (b in sources.split(",").map { it.trim() }.filter { it.isNotEmpty() }) {
+                add("-b")
+                add(b)
+            }
+            if (binaryLogcat) add("-B") else { add("-v"); add("threadtime") }
             if (serverUidFilter && targetUid > 0) add("--uid=$targetUid")
         }.toTypedArray()
         val command = args.joinToString(" ")
