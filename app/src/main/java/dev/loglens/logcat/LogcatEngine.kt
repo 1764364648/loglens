@@ -61,7 +61,12 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
      *   scanned 不涨、empty 一直涨 → logd 根本不往这个 socket 推
      * 这三个数直接进 loglens_status，不再靠窗口的行数反推。
      */
-    object Diag {
+    /** 「可能是真的」的时间下界：2020-01-01 00:00:00 UTC，低于它的 sec 一律按解码错位处理 */
+private val MIN_PLAUSIBLE_SEC = 1_577_836_800L
+/** liblog 首读只取 logd 缓冲末尾这么多条；其余历史留在盘里，不进内存窗口 */
+private val NATIVE_TAIL = 200
+
+object Diag {
         @Volatile var scanned: Long = -1
         @Volatile var empty: Long = -1
         @Volatile var ageMs: Long = -1
@@ -109,6 +114,13 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
         @Volatile var targetUidSeen: Boolean = false
         /** 历史回填（开始捕获前的旧行）跳过了多少条：这些不进主窗口，只进前因环与落盘 */
         @Volatile var historicalRows: Long = 0
+        /**
+         * 时间戳落在不可能区间、被直接丢掉的条目数。
+         * 真机实测（1.6.105，整机模式 main+events）窗口里出现过 1970-01-11 04:39:29 和
+         * 2031-11-26 19:42:25 两行，直接把 window_oldest/newest/lag 全算崩
+         * （window_lag_sec 报成 -154644635）。这种行对调用方毫无价值，只会毁掉窗口统计。
+         */
+        @Volatile var timeJunk: Long = 0
         fun eventsLine(): String =
             "state=${eventsState.ifBlank { "-" }} raw=$eventsRaw white=$eventsWhite pkg=$eventsPkg kept=$eventsKept bad=$eventsBad " +
                 "why=${eventsWhy.ifBlank { "-" }}"
@@ -350,6 +362,7 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
         Diag.eventsPkg = 0
         Diag.targetUidSeen = false
         Diag.historicalRows = 0
+        Diag.timeJunk = 0
         // 上一次会话的 exitWhy 不能留到下一次：timeline / status 会把它当成本次会话的原因
         Diag.exitWhy = ""
         this.globalMode = globalMode
@@ -959,7 +972,11 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
             }
             if (mask == 0) mask = 1 shl 0
         }
-        val handle = LiblogReader.open(mask, 0)
+        // tail=0 是「从缓冲区头开始整段读」：logd 里此刻存着的那一小时历史会全部灌进来，
+        // 真机实测 start_capture 后 25 秒 total_lines_read 就 2 万、窗口最早一行是 21:44（当时 22:50），
+        // 5000 行窗口被前 55 分钟的行填死，实时行反而进不来。
+        // 只取末尾 NATIVE_TAIL 条，下面的 readNative 会把这一批标成历史、不进主窗口。
+        val handle = LiblogReader.open(mask, NATIVE_TAIL)
         if (handle == 0L) return false
         nativeHandle = handle
         lastDataAt = System.currentTimeMillis()
@@ -997,6 +1014,7 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
         // 于是任何一次 stop 都会让刚起来的 reader 立刻退出且不回退。
         Diag.enter++
         val spawnAtMs = System.currentTimeMillis()
+        var firstBatch = true
         fun stale() = !running.get() || spawnToken.get() != mySpawn
         try {
             while (true) {
@@ -1035,8 +1053,12 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
                     break
                 }
                 lastDataAt = System.currentTimeMillis()
+                // 首读那一批是「开始采集之前就已经在 logd 缓冲里」的行：可以落盘、可以进前因环，
+                // 但不进主窗口——否则窗口统计（oldest/newest/lag）全被旧行带偏。
+                val first = firstBatch
+                firstBatch = false
                 LiblogReader.decode(buf, n) { prio, pid, tid, nanos, tag, msg, uid ->
-                    emitNative(prio, pid, tid, nanos, tag, msg, uid)
+                    emitNative(prio, pid, tid, nanos, tag, msg, uid, historical = first)
                 }
             }
         } catch (t: Throwable) {
@@ -1090,11 +1112,21 @@ class LogcatEngine(private val listener: Listener) : LogcatSource {
         val uidMatch = targetUid > 0 && uid == targetUid
         if (historical) Diag.historicalRows++
         if (uidMatch && !historical) Diag.targetUidSeen = true
-        // uid 分布采样：只统计、不参与过滤，状态里能直接读出「读到的 uid 长什么样」
-        if (!globalMode) {
+        // uid 分布采样：只统计、不参与过滤，状态里能直接读出「读到的 uid 长什么样」。
+        // 整机模式原来整块跳过，于是 status 的 uid_diag 是「-」，排查时没有任何分布可看
+        //（实测整机 20 秒 141924 行、uid_diag 却只有一个横杠）。
+        run {
             uidHist[uid]?.incrementAndGet() ?: runCatching { uidHist[uid] = java.util.concurrent.atomic.AtomicInteger(1) }
             val n = scanned.get()
             if (n % 2000L == 0L) Diag.uidDiag = uidHistLine()
+        }
+
+        // 时间戳值域闸门：sec 落在 2020 之前或比现在还晚一天以上，就是解码错位/别的缓冲结构混进来的行，
+        // 直接丢。留它们的话窗口统计会变成 1970 / 2031 这种不可能值，调用方据此判断必然错。
+        val sec = nanos / 1_000_000_000L
+        if (sec < MIN_PLAUSIBLE_SEC || sec > System.currentTimeMillis() / 1000L + 86_400L) {
+            Diag.timeJunk++
+            return
         }
         // pid<=0 的条目一律丢：pid 为 0 说明这条要么是内核侧写的、要么解析没拿到 pid，
         // 两种情况下都无法确认它属于目标应用。原来是 `pid > 0 && !contains` 才丢，

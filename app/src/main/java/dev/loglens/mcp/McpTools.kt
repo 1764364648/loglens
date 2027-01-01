@@ -621,6 +621,17 @@ object McpTools {
         // 而真机上最常见的原因其实是目标根本没在跑（实测京东 app_profile 显示 0 个活进程）。
         o.put("target_uid_seen", LogcatEngine.Diag.targetUidSeen)
         o.put("historical_rows_skipped", LogcatEngine.Diag.historicalRows)
+        if (LogcatEngine.Diag.timeJunk > 0L) {
+            o.put(
+                "time_junk_dropped",
+                LogcatEngine.Diag.timeJunk
+            )
+            o.put(
+                "time_junk_note",
+                "有 " + LogcatEngine.Diag.timeJunk + " 条日志的时间戳落在不可能区间（2020 年之前或比现在还晚一天以上），" +
+                    "已丢弃、不进窗口——这类行会把 window_oldest/newest/lag 算成 1970 / 2031 那种值。丢的是坏行，不是丢采集。"
+            )
+        }
         if (LogcatEngine.Diag.historicalRows > 0L) {
             o.put(
                 "historical_note",
@@ -692,7 +703,9 @@ object McpTools {
                 )
             }
             if (newestMs > 0L) {
-                val lagSec = (System.currentTimeMillis() - newestMs) / 1000
+                // 永远不会是负数：1.6.106 起时间戳落在不可能区间的行在入口就被丢了，
+                // 之前实测整机模式窗口里混进 1970 / 2031 的行，lag 被算成 -154644635。
+                val lagSec = ((System.currentTimeMillis() - newestMs) / 1000).coerceAtLeast(0L)
                 o.put("window_lag_sec", lagSec)
                 if (state is CaptureController.State.Capturing && lagSec > 5) {
                     o.put("window_note", "窗口最新一行比现在早 ${lagSec} 秒：采集还在补启动前的历史，" +
@@ -2141,6 +2154,12 @@ object McpTools {
         } else emptyList()
         val marks = if (fromWindow.isNotEmpty()) fromWindow.takeLast(300)
         else DiagRepo.timeline(pkg, limit = 4000)
+        // 时间对不上的事必须自己说出来：真机实测 22:51 刚开的会话，timeline 里给出的是
+        // 「01-01 14:24:49 am_proc_start」——那是 logd events 缓冲尾部八小时前的历史，
+        // 不是这次采集期间发生的。原来照原样列出来，读起来就是「刚启动了一次进程」。
+        val sessionStartMs =
+            (CaptureController.state.value as? CaptureController.State.Capturing)?.startedAt ?: 0L
+        val preSession = if (sessionStartMs > 0L) marks.count { (it.at ?: 0L) in 1L until sessionStartMs } else 0
         // marks 只是「拿来排的那一段」：会话里读到上万条 evt 行时这里只取最后 300 条。
         // 报「共 marks.size 条」会把一万多条说成 300 条，属于把抽样当全量。
         val marksTotal = if (fromWindow.isNotEmpty()) fromWindow.size else marks.size
@@ -2226,6 +2245,10 @@ object McpTools {
         //    真机实测 02:30、03:02 的 am_kill 被算成 10:04 这次会话的事件。
         // 改成按「events 里与该应用相关」这个客观口径说，不再替数据编会话归属。
         sb.append(pkg).append(" 在 events 里相关的共 ").append(marksTotal).append(" 条")
+        if (preSession > 0) {
+            sb.append("（其中 ").append(preSession)
+                .append(" 条发生在本次采集开始之前——来自 logd events 缓冲尾部的历史事件，不是这次采集期间发生的）")
+        }
         if (marksTotal > marks.size) sb.append("（按时间只取了最近 ").append(marks.size).append(" 条来排）")
         sb.append("，")
             .append("其中进程级启停与异常（启动/强制停止/ANR/崩溃）").append(core.size).append(" 条")
