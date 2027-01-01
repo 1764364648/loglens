@@ -397,17 +397,25 @@ mcp_call control_capture '{"action":"stop"}' >/dev/null 2>&1 || true
 mcp_call start_capture '{"package":"dev.loglens","global_mode":true,"save_to_file":false}' >/dev/null 2>&1
 sleep 2
 adbt 20 shell "log -p I -t CiMark '$NONCE'" >/dev/null 2>&1
-adbt 20 shell "log -b crash -p F -t CiMark 'ci fake crash $NONCE'" >/dev/null 2>&1
 sleep 5
 HIT=$(mcp_call search_logs "{\"query\":\"$NONCE\",\"limit\":3}" | head -c 400)
 log "marker=$NONCE 回包：$HIT"
+STATUS=$(mcp_call loglens_status '{}' | head -c 1200)
+log "status：$STATUS"
+# 这段不再 die：镜像这一层的结论要靠下面这组探针说清楚（权限到底生效没生效、
+# 是本进程读不到还是 App 代码读不到），只报不拦，别挡住后面的 UI 断言。
 if printf '%s' "$HIT" | grep -q "没有命中"; then
-  :   # 没命中，走下面的失败分支
-  CH=$(mcp_call recheck_channel '{}' | head -c 500)
-  log "recheck_channel：$CH"
-  die "日志通道不通：注入的 marker 没被读到（镜像 $IMG 给不了日志，或 READ_LOGS 在这镜像上不生效）。这跟 App 逻辑无关，换镜像。"
+  log "警告：注入的 marker 没进内存窗口，下面把「权限 vs 代码」拆开查"
+  log "探针1 run-as 本 uid 直接 logcat：$(adbt 25 shell 'run-as dev.loglens logcat -d -t 3' 2>&1 | head -4 | tr '\n' '|')"
+  log "探针2 权限位：$(adbt 25 shell dumpsys package dev.loglens 2>/dev/null | grep -A2 'READ_LOGS' | head -6 | tr '\n' '|')"
+  log "探针3 appops：$(adbt 25 shell appops get dev.loglens READ_LOGS 2>&1 | head -3 | tr '\n' '|')"
+  log "探针4 logd socket：$(adbt 25 shell 'cat /proc/net/unix | grep -c logdw' 2>&1 | head -2 | tr '\n' '|')"
+  log "探针5 recheck_channel：$(mcp_call recheck_channel '{}' | head -c 900)"
+  CHANNEL_OK=""
+else
+  log "日志通道 OK：注入的 marker 被试采集读到了"
+  CHANNEL_OK=1
 fi
-# 自检把采集停掉，别把 dev.loglens 的采集状态带给后面的段落
 mcp_call control_capture '{"action":"stop"}' >/dev/null 2>&1
 sleep 1
 
