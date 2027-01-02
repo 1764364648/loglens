@@ -663,7 +663,11 @@ fun OutlinedTextField(
         }
         MiuixSurface(
             shape = shape,
-            color = scheme.secondaryContainer,
+            // 输入框底色不能用 secondaryContainer：那是「强调色容器」，浅色主题下是亮青色
+            // （#A8EFF8）。搜索框、AI 追问框、设置里的所有输入框全都读这里，于是满屏蓝色块，
+            // 看着像整片文字被选中。输入区要的是「比卡片更亮一点的中性底 + 一圈描边」，
+            // 所以用 surface：卡片上是白底、弹窗里靠描边分界，深浅主题都不出戏。
+            color = scheme.surface,
             contentColor = scheme.onSurface,
             border = BorderStroke(1.dp, if (isError) scheme.error else scheme.outline)
         ) {

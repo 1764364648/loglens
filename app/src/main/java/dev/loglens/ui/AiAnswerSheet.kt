@@ -276,7 +276,7 @@ private fun FrameLine(line: String) {
         Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(8.dp))
-            .background(colors.secondaryContainer)
+            .background(colors.surfaceVariant)
             .padding(horizontal = 10.dp, vertical = 6.dp)
     ) {
         Text(
