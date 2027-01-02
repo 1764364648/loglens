@@ -69,3 +69,47 @@ class AnswerSectionsTest {
         assertTrue(splitSections("   ").isEmpty())
     }
 }
+
+/**
+ * 正文只能出现一遍。
+ *
+ * 真机上出现过「同一段答案被画两遍」——上半截各段压在同一个位置、下半截正常（1.6.119 截图）。
+ * 现在正文是一个 Text 排出来的，先在这里钉住「文本流里每段只出现一次」，排版层再出错也不会是叠印。
+ */
+class AnswerTextFlowTest {
+
+    private val sample = """
+        现象
+        致命信号来自本进程自己的 native 线程，pid 是 13587。
+        所属进程是 com.follow.clash，L7 显示进程为 32 位 app_process32。
+
+        最可能的根因
+        高：libclash.so 内某处主动触发 abort，在非主线程上执行了 tgkill 自杀。
+        直接原因点是 pc 偏移 0x196d138。
+    """.trimIndent()
+
+    @Test
+    fun `每段只出现一次`() {
+        val blocks = splitSections(sample)
+        val text = answerAnnotated(blocks, androidx.compose.ui.graphics.Color.Black).text
+        assertEquals(1, Regex("app_process32").findAll(text).count())
+        assertEquals(1, Regex("0x196d138").findAll(text).count())
+        assertEquals(1, text.split("现象").count() - 1)
+        assertTrue(text.contains("最可能的根因"))
+    }
+
+    @Test
+    fun `小标题后不重复标题本身`() {
+        val blocks = splitSections(sample)
+        val text = answerAnnotated(blocks, androidx.compose.ui.graphics.Color.Black).text
+        // 「最可能的根因」只作为段首出现，不该再混进正文行里
+        assertEquals(1, Regex("最可能的根因").findAll(text).count())
+    }
+
+    @Test
+    fun `置信度前缀按冒号拆开`() {
+        val blocks = splitSections(sample)
+        val text = answerAnnotated(blocks, androidx.compose.ui.graphics.Color.Black).text
+        assertTrue(text.contains("高: libclash.so"))
+    }
+}

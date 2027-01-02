@@ -1,6 +1,7 @@
 package dev.loglens.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -28,6 +29,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -98,32 +103,40 @@ internal fun AiSheet(
                             .background(colors.onSurfaceSecondary.copy(alpha = 0.35f))
                     )
                 }
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(start = 18.dp, end = 8.dp, top = 8.dp, bottom = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                // 标题独占一行：崩溃标题带 signal/ABI 常很长，一旦和「复制/重跑/✕」挤在一行，
+                // 就会被压成「SIG…」。操作按钮下移到副标题行，横向空间全让给标题。
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 18.dp, end = 6.dp, top = 6.dp, bottom = 8.dp)
                 ) {
-                    Column(Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.Top) {
                         Text(
                             title,
+                            modifier = Modifier.weight(1f).padding(top = 6.dp),
                             fontSize = 16.sp,
                             fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
+                        TextButton(onClick = { if (dismissEnabled) onDismiss() }) {
+                            Text("✕", fontSize = 15.sp, color = colors.onSurfaceSecondary)
+                        }
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
                         if (subtitle.isNotEmpty()) {
-                            Spacer(Modifier.height(2.dp))
                             Text(
                                 subtitle,
+                                modifier = Modifier.weight(1f),
                                 fontSize = 11.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 color = colors.onSurfaceSecondary
                             )
+                        } else {
+                            Spacer(Modifier.weight(1f))
                         }
-                    }
-                    headerActions()
-                    TextButton(onClick = { if (dismissEnabled) onDismiss() }) {
-                        Text("✕", fontSize = 15.sp, color = colors.onSurfaceSecondary)
+                        headerActions()
                     }
                 }
                 HorizontalDivider()
@@ -208,85 +221,94 @@ private fun looksLikeFrame(line: String): Boolean {
         Regex("""\b(0x[0-9a-fA-F]+|lib\w+\.so)\b""").containsMatchIn(t) && t.length < 200
 }
 
+/**
+ * 结论正文：**一个 Text**（富文本 span），不再用一堆 Text 拼段落。
+ *
+ * 上一版是「每个小标题一个 Row、每段文字一个 Text」叠在滚动容器里，结果整段答案被画了
+ * 两遍——上面一坨各段压在同一位置，下面才是正常排版（真机截图可见）。多 Composable
+ * 拼长文在滚动 + 选择容器里排版不可控，索性让系统按一个文本流排：单 Text 不可能自己重叠，
+ * 长按选择也是一整段，复制出来不会丢顺序。
+ *
+ * 结构靠 span 表达，不靠布局：
+ *  - 小标题：主色 + 加粗 + 上下各留一空行；
+ *  - 「高：/中：/低：」：置信度本身加粗，正文照常；
+ *  - 栈帧 / 崩溃头 / 0x 地址：等宽 + 淡底，和叙述分开看。
+ */
 @Composable
 internal fun AnswerBody(answer: String) {
+    val colors = MiuixTheme.colorScheme
     val blocks = remember(answer) { splitSections(answer) }
-    val colors = MiuixTheme.colorScheme
-    if (blocks.isEmpty()) {
-        Text(answer, fontSize = 13.sp, lineHeight = 21.sp)
-        return
-    }
-    blocks.forEach { block ->
-        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            if (block.label != null) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(
-                        Modifier
-                            .size(width = 3.dp, height = 13.dp)
-                            .clip(RoundedCornerShape(2.dp))
-                            .background(colors.primary)
-                    )
-                    Spacer(Modifier.width(7.dp))
-                    Text(block.label, fontSize = 12.sp, fontWeight = FontWeight.Medium, color = colors.primary)
-                }
-            }
-            block.lines.forEach { line ->
-                when {
-                    line.isBlank() -> Spacer(Modifier.height(4.dp))
-                    CONF_RE.find(line.trim()) != null -> ConfidenceLine(line.trim())
-                    looksLikeFrame(line) -> FrameLine(line)
-                    else -> Text(line.trim(), fontSize = 13.sp, lineHeight = 21.sp)
-                }
-            }
-        }
-    }
-}
-
-/** 「高：……」这种带置信度的结论：把置信度做成小徽章，正文另起，一眼能扫出哪几条是硬证据 */
-@Composable
-private fun ConfidenceLine(line: String) {
-    val colors = MiuixTheme.colorScheme
-    val level = line.trim().first().toString()
-    val rest = line.trim().substring(1).trim().trimStart('：', ':').trim()
-    val tint = when (level) {
-        "高" -> colors.primary
-        "中" -> colors.onSurfaceSecondary
-        else -> colors.error.copy(alpha = 0.75f)
-    }
-    Row(verticalAlignment = Alignment.Top) {
-        Box(
-            Modifier
-                .padding(top = 2.dp)
-                .clip(RoundedCornerShape(5.dp))
-                .background(tint.copy(alpha = 0.14f))
-                .padding(horizontal = 6.dp, vertical = 2.dp)
-        ) {
-            Text(level, fontSize = 10.sp, color = tint, fontWeight = FontWeight.Medium)
-        }
-        Spacer(Modifier.width(8.dp))
-        Text(rest, fontSize = 13.sp, lineHeight = 21.sp, modifier = Modifier.weight(1f))
-    }
-}
-
-/** 栈帧 / 崩溃行：等宽 + 淡底，跟叙述文字明确分家 */
-@Composable
-private fun FrameLine(line: String) {
-    val colors = MiuixTheme.colorScheme
-    Box(
-        Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(8.dp))
-            .background(colors.surfaceVariant)
-            .padding(horizontal = 10.dp, vertical = 6.dp)
-    ) {
+    val text = remember(blocks, colors) { answerAnnotated(blocks, colors.primary) }
+    if (text.isEmpty()) return
+    SelectionContainer {
         Text(
-            line.trim(),
-            fontFamily = FontFamily.Monospace,
-            fontSize = 11.sp,
-            lineHeight = 16.sp
+            text,
+            fontSize = 13.5.sp,
+            lineHeight = 22.sp,
+            color = colors.onSurface
         )
     }
 }
+
+/** 把分段结果拼成一条带样式的文本；空行负责分段呼吸，span 负责结构 */
+internal fun answerAnnotated(
+    blocks: List<AnswerBlock>,
+    colors: androidx.compose.ui.graphics.Color
+): AnnotatedString = buildAnnotatedString {
+    fun line(s: String) {
+        append(s)
+        append('\n')
+    }
+    blocks.forEachIndexed { i, block ->
+        if (block.label != null) {
+            // 段与段之间空一行，标题自带一条向上的空白，读起来是「一块一块」而不是一整片
+            if (i > 0) line("")
+            withStyle(
+                SpanStyle(
+                    color = colors,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                    letterSpacing = 0.4.sp
+                )
+            ) { append(block.label) }
+            append('\n')
+        }
+        var lastBlank = false
+        block.lines.forEach { raw ->
+            val t = raw.trim()
+            when {
+                t.isEmpty() -> {
+                    if (!lastBlank) { line(""); lastBlank = true }
+                }
+                CONF_RE.find(t) != null -> {
+                    lastBlank = false
+                    withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) {
+                        append(t.substring(0, 1))
+                    }
+                    line(t.substring(1).trim().trimStart('：', ':').trim().let { ": $it" })
+                }
+                looksLikeFrame(t) -> {
+                    lastBlank = false
+                    withStyle(
+                        SpanStyle(
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 11.5.sp,
+                            background = FRAME_BG
+                        )
+                    ) { append(" $t ") }
+                    append('\n')
+                }
+                else -> {
+                    lastBlank = false
+                    line(t)
+                }
+            }
+        }
+    }
+}
+
+/** 栈帧那一小块的底色：中性灰，不抢主色 */
+private val FRAME_BG = androidx.compose.ui.graphics.Color(0x14000000)
 
 /** 结论里引用的行：点一下跳回原日志 */
 @Composable

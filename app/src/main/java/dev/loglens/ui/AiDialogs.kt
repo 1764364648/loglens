@@ -530,7 +530,7 @@ fun AiAnalyzeDialog(
 
     AiSheet(
         title = sheetTitle,
-        subtitle = "${segment.lines.size} 行 · 约 ${segment.estTokens} token · 发往 ${hostOf(cfg.baseUrl)}",
+        subtitle = "${segment.lines.size} 行 · ${segment.estTokens} token · ${hostOf(cfg.baseUrl)}",
         onDismiss = onDismiss,
         // 发送中不让点空白关掉：请求还在跑，关了只会让人以为没发
         dismissEnabled = !busy,
