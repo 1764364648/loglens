@@ -9,11 +9,13 @@
 - 无联网权限，无统计 SDK，日志不出本机
 
 <p align="center">
-  <img src="docs/app-icon-512.png" width="88" alt="LogLens"><br>
-  <img src="docs/screenshots/t_home.png" width="205" alt="首页：选目标应用">
-  <img src="docs/screenshots/t_log.png" width="205" alt="日志页：实时抓、按级别分色、搜索与崩溃计数">
-  <img src="docs/screenshots/t_net_global.png" width="205" alt="网络快照">
-  <img src="docs/screenshots/t_tools.png" width="205" alt="工具箱">
+  <img src="docs/app-icon-512.png" width="88" alt="LogLens"><br><br>
+  <img src="docs/screenshots/t_home.png" width="230" alt="首页：选目标应用">
+  <img src="docs/screenshots/t_log.png" width="230" alt="日志页：实时抓、按级别分色、搜索与崩溃计数">
+  <img src="docs/screenshots/t_net_global.png" width="230" alt="网络快照"><br>
+  <img src="docs/screenshots/t_tools.png" width="230" alt="工具箱">
+  <img src="docs/screenshots/t_ai.png" width="230" alt="AI 分析：崩溃结论按现象 / 最可能的根因 / 证据分段，栈帧等宽，底部追问">
+  <img src="docs/screenshots/t_mcp.png" width="230" alt="MCP 接入：本机端口 + 局域网开关 + Bearer token，电脑上的 AI 客户端直连">
 </p>
 
 ## 和同类工具的区别
@@ -89,11 +91,6 @@
 ## AI 分析与 MCP 接入
 
 铁律是**日志不出本机**，除非你自己按了一次发送。两个出口都遵守这一条：
-
-<p align="center">
-  <img src="docs/screenshots/t_ai.png" width="330" alt="AI 分析：崩溃结论按现象 / 最可能的根因 / 证据分段，栈帧等宽，底部追问不丢上下文">
-  <img src="docs/screenshots/t_mcp.png" width="330" alt="MCP 接入：本机端口 + 局域网开关 + Bearer token，电脑上的 AI 客户端直连">
-</p>
 
 - **AI 分析**：看见崩溃才有「分析」按钮，点下去自动把前置上下文、完整堆栈、命中缓存的行一起带上，不是把几万行塞给模型。结论按固定小标题渲染，栈帧单独等宽显示——只为能一眼找到 `pc` 偏移和 `.so`，不为了好看。接口地址 / 模型 / Key 都是你填，请求直连你填的地址，App 里没有第二个出口。
 - **MCP 接入**：只绑本机与局域网，必须带 `Authorization: Bearer <token>`，token 页上可一键作废重发。工具是「界面上已经有的那套」原样开放，行编号沿用手机屏上的 `L12 |`，AI 说 `L12` 你就能直接翻到那一行。不可逆的三件事（清缓冲、换 token、改端口）不开放。
