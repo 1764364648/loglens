@@ -226,7 +226,8 @@ fun McpScreen(
                     SectionHeader("MCP 服务")
                     Text(
                         "开一个本机端口，让电脑上的 AI 客户端（Claude Code / Cursor / Codex）直接读这份日志。" +
-                            "只读：不能清缓冲、不能改设置、不能启停采集。",
+                            "9 个只读工具随便问；开采集、暂停继续、重检通道这 4 个会改状态，客户端会先跟你确认。" +
+                            "清缓冲、换 token、改端口仍然只能你在手机上点。",
                         style = AppType.bodySmall,
                         color = colors.onSurfaceSecondary,
                         lineHeight = 18.sp
