@@ -10,6 +10,7 @@ import dev.loglens.logcat.LogcatSource
 import dev.loglens.service.CaptureService
 import dev.loglens.shizuku.ShellRunner
 import dev.loglens.shizuku.ShizukuHelper
+import java.io.File
 
 /**
  * 采集会话需要的外部能力：Shizuku 检查、uid/pid 查询、日志源、落盘、前台服务、进程表。
@@ -59,6 +60,11 @@ internal class CaptureDeps(
     val newSink: (() -> LogSink)? = null,
     /** 拉起前台服务；null 时走真实的 [CaptureService.start]（需要 context）。 */
     val startService: (() -> Unit)? = null,
+    /**
+     * 崩溃快照目录；null 时按真实路径解析（外部私有目录，拿不到退回内部 filesDir）。
+     * 单测给一个临时目录，就能把「预录 → 崩溃 → 落盘」整条链跑完，不用真机崩一次。
+     */
+    val crashDir: (() -> File?)? = null,
 ) {
 
     companion object {

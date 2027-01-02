@@ -24,16 +24,20 @@ class NativeBatchDecodeTest {
         sec: Long,
         nsec: Long,
         tag: String,
-        msg: String
+        msg: String,
+        uid: Int = -1
     ): ByteArray {
         val tagBytes = tag.toByteArray(Charsets.UTF_8)
         val msgBytes = msg.toByteArray(Charsets.UTF_8)
-        val buf = ByteBuffer.allocate(21 + tagBytes.size + msgBytes.size).order(ByteOrder.LITTLE_ENDIAN)
+        val buf = ByteBuffer.allocate(25 + tagBytes.size + msgBytes.size).order(ByteOrder.LITTLE_ENDIAN)
         buf.put(prio.toByte())
         buf.putInt(pid)
         buf.putInt(tid)
         buf.putInt(sec.toInt())
         buf.putInt(nsec.toInt())
+        // 1.6.11x 起帧头多了 logged uid（liblog 直读才有，子进程通道是 -1）：
+        // 少了这 4 个字节，短读会让 tagLen 落到 msg 区，整批解不出来
+        buf.putInt(uid)
         buf.putShort(tagBytes.size.toShort())
         buf.put(tagBytes)
         buf.putShort(msgBytes.size.toShort())
@@ -47,7 +51,8 @@ class NativeBatchDecodeTest {
         val buf = ByteBuffer.wrap(bytes).order(ByteOrder.BIG_ENDIAN) // 故意给大端，decode 必须自己纠正
 
         var seen = 0
-        LiblogReader.decode(buf, bytes.size) { prio, pid, tid, nanos, tag, msg ->
+        LiblogReader.decode(buf, bytes.size) { prio, pid, tid, nanos, tag, msg, gotUid ->
+            assertEquals(-1, gotUid)
             seen++
             assertEquals(4, prio)
             assertEquals(1234, pid)
@@ -67,7 +72,7 @@ class NativeBatchDecodeTest {
         val buf = ByteBuffer.wrap(bytes)
 
         val got = mutableListOf<String>()
-        LiblogReader.decode(buf, bytes.size) { _, pid, _, _, tag, msg -> got += "$pid|$tag|$msg" }
+        LiblogReader.decode(buf, bytes.size) { _, pid, _, _, tag, msg, _ -> got += "$pid|$tag|$msg" }
         assertEquals(listOf("10|OkHttp|a", "20|VipSchedProxy|Vip failed: errno=13"), got)
     }
 
@@ -76,7 +81,7 @@ class NativeBatchDecodeTest {
         val bytes = tlv(3, 1, 2, 1_800_000_003L, 0L, "", "")
         val buf = ByteBuffer.wrap(bytes)
         var ok = false
-        LiblogReader.decode(buf, bytes.size) { _, pid, _, _, tag, msg ->
+        LiblogReader.decode(buf, bytes.size) { _, pid, _, _, tag, msg, _ ->
             ok = true
             assertEquals(1, pid)
             assertEquals("", tag)
@@ -91,7 +96,7 @@ class NativeBatchDecodeTest {
         val buf = ByteBuffer.wrap(full)
         var seen = 0
         // 少给 3 字节：正文读不全，这一条必须整体丢弃，不能吐出半截字符串
-        LiblogReader.decode(buf, full.size - 3) { _, _, _, _, _, _ -> seen++ }
+        LiblogReader.decode(buf, full.size - 3) { _, _, _, _, _, _, _ -> seen++ }
         assertEquals(0, seen)
     }
 

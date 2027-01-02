@@ -23,6 +23,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.time.Duration
 import java.util.Locale
 
@@ -87,12 +88,17 @@ class CaptureService : Service() {
             }
 
             else -> {
-                // 系统按 START_STICKY 把服务拉起来时 intent 是 null：此刻没有会话，直接收摊。
+                // 系统按 START_STICKY 把服务拉起来时 intent 是 null：进程刚被重建，内存里的会话没了。
                 // 不能先发一条「等待开始」的通知——那会变成撤不掉的残岛。
                 if (CaptureController.state.value is CaptureController.State.Idle) {
                     // 马上要收摊，但契约不能欠：onCreate 可能没经过（服务已存在时只走 onStartCommand），
                     // 没 startForeground 就返回，5 秒后系统照样杀进程。
                     runCatching { startForegroundCompat(placeholderNotification()) }
+                    // 预录必须在这里接回来：它是「用户开一次就一直有效」的东西，
+                    // 而进程被系统回收后内存里什么都没有，prefs.preRecord 却还是 true。
+                    // 原来这里直接 shutdown，于是开关亮着、实际什么都没在跑——
+                    // 真崩溃时一份快照都没有，用户只会说「这功能没用」。
+                    if (restorePassiveIfNeeded()) return START_STICKY
                     shutdown()
                     return START_NOT_STICKY
                 }
@@ -106,6 +112,35 @@ class CaptureService : Service() {
             }
         }
         return START_STICKY
+    }
+
+    /**
+     * 进程重建后把预录接回来（没开会话、但 prefs 里 preRecord 还是 true 的那种情况）。
+     *
+     * 解析应用要走 PackageManager，几百毫秒起步，所以先同步把前台身份占住（5 秒契约），
+     * 再在协程里解析并拉起；解析失败就正常收摊，别留一条假通知。
+     */
+    private fun restorePassiveIfNeeded(): Boolean {
+        val p = runCatching { dev.loglens.data.Prefs(this) }.getOrNull() ?: return false
+        if (!p.preRecord) return false
+        val pkg = p.lastPackage
+        if (pkg.isBlank()) return false
+        scope.launch {
+            val app = runCatching {
+                withContext(Dispatchers.IO) {
+                    dev.loglens.data.AppRepository.resolve(applicationContext, pkg)
+                }
+            }.getOrNull()
+            if (app != null && CaptureController.state.value is CaptureController.State.Idle) {
+                CaptureController.startPassive(app)
+                observe()
+                SelfLog.i("capture", "进程重建：预录已自动接回 target=$pkg")
+            } else {
+                SelfLog.w("capture", "进程重建：预录接不回（app=$pkg 解析=${app != null}）")
+                shutdown()
+            }
+        }
+        return true
     }
 
     private fun observe() {

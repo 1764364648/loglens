@@ -2,6 +2,7 @@ package dev.loglens.capture
 
 import android.content.Context
 import dev.loglens.data.AppRepository
+import dev.loglens.data.CrashSnapshotFiles
 import dev.loglens.data.LogBuffer
 import dev.loglens.data.LogEntry
 import dev.loglens.data.Prefs
@@ -175,7 +176,16 @@ internal class CaptureSession(private val deps: CaptureDeps) {
      * 用户还没决定要正式录制时，崩溃也能靠快照把「崩溃前发生了什么」留下来。
      */
     fun startPassive(app: AppRepository.AppItem) {
-        if (_state.value is State.Capturing || _state.value is State.Preparing) return
+        // 静默 return 是坑：设置页开关已经亮着、用户以为在预录，实际什么都没跑。
+        // 已经在采集就直接说清「预录被正式采集吃掉」，省得事后猜。
+        if (_state.value is State.Capturing) {
+            if (!passive) _notice.value = "正在正式采集，预录不生效；停止采集后再开"
+            return
+        }
+        if (_state.value is State.Preparing) {
+            _notice.value = "上一次启动还在准备中，这次预录没接上；稍等一下再开一次"
+            return
+        }
         setPassive(true)
         start(
             app = app,
@@ -359,7 +369,6 @@ internal class CaptureSession(private val deps: CaptureDeps) {
                         // GamesAware(28188) 的小时前旧行）。历史仍进滚动前因环与落盘，可回溯。
                         deps.logs().add(entry, uiVisible = !entry.isHistorical)
                         writer?.enqueue(entry)
-                        c ?: return
                         // 历史回放里的崩溃不通知、不写现场快照：那是开始捕获之前的事
                         if (!entry.isLiveCrash) return
                         // 快照要带「崩溃前 200 行」，这一步是内存读取（微秒级），留在读线程；
@@ -374,6 +383,8 @@ internal class CaptureSession(private val deps: CaptureDeps) {
                                     }
                             }
                         }
+                        // 没有 context 只有单测这条路（快照目录是注入的）：通知发不了，别再往下走
+                        if (c == null) return
                         runCatching {
                             CrashNotifier.notifyCrash(
                                 c,
@@ -536,9 +547,12 @@ internal class CaptureSession(private val deps: CaptureDeps) {
      * 崩溃一发生就把「崩溃前 200 行 + 崩溃行」单独存一份。
      * 缓冲区本来会被后来的日志滚掉，这份快照是事后唯一还能翻到现场的东西。
      */
-    private fun beginCrashSnapshot(ctx: Context): CrashSnapshot? {
-        val prefs = runCatching { Prefs(ctx) }.getOrNull() ?: return null
-        if (!prefs.crashSnapshot) return null
+    private fun beginCrashSnapshot(ctx: Context?): CrashSnapshot? {
+        // ctx 为空只出现在单测（Prefs 摸不到 SharedPreferences，快照目录是注入的）；
+        // 生产上 ctx 一定在，仍按偏好走。默认口径本来就是开（Prefs.crashSnapshot 默认 true）。
+        val enabled = if (ctx == null) true else
+            runCatching { Prefs(ctx).crashSnapshot }.getOrDefault(true)
+        if (!enabled) return null
         val now = System.currentTimeMillis()
         // 同一波崩溃（SIGABRT 会连着刷十几行）只存一份；先占位再丢给 IO，
         // 避免同一波的十几个 onEntry 各自排队写一次
@@ -546,12 +560,14 @@ internal class CaptureSession(private val deps: CaptureDeps) {
         lastSnapshotAt = now
 
         // 外部目录可能拿不到（存储已卸载/未挂载）：崩溃快照退回内部目录，别让功能静默失效
-        val base = ctx.getExternalFilesDir(null) ?: ctx.filesDir
-        val stamp = java.text.SimpleDateFormat("yyyyMMdd_HHmmss", java.util.Locale.US)
-            .format(java.util.Date(now))
+        // 注入的目录就是最终目录；生产路径才在私有目录下挂一层 crash/
+        val dir = deps.crashDir?.invoke()
+            ?: ctx?.let { c -> java.io.File(c.getExternalFilesDir(null) ?: c.filesDir, "crash") }
+            ?: return null
+        val stamp = CrashSnapshotFiles.stampAt(now)
         val target = (_state.value as? State.Capturing)?.target?.label ?: "未指定应用"
         return CrashSnapshot(
-            dir = java.io.File(base, "crash"),
+            dir = dir,
             stamp = stamp,
             target = target,
             recent = deps.logs().recent(200),
@@ -560,30 +576,13 @@ internal class CaptureSession(private val deps: CaptureDeps) {
 
     /** 快照的写盘部分：只从 IO 作用域调用，不占 logcat 读线程。 */
     private fun writeCrashSnapshot(s: CrashSnapshot, entry: LogEntry) {
-        s.dir.mkdirs()
-        runCatching {
-            s.dir.listFiles()?.sortedByDescending { it.lastModified() }?.drop(5)?.forEach { it.delete() }
-        }
-        val f = java.io.File(s.dir, "crash_${s.stamp}.log")
-        f.bufferedWriter().use { w ->
-            w.write("===== 崩溃现场快照 ${s.stamp} =====")
-            w.newLine()
-            w.write("目标应用：${s.target}")
-            w.newLine()
-            w.write("崩溃行：${entry.level.letter} ${entry.tag}: ${entry.message.take(200)}")
-            w.newLine()
-            w.write("—— 崩溃前最近 ${s.recent.size} 行 ——")
-            w.newLine()
-            s.recent.forEach { e ->
-                val line = if (e.isContinuation) {
-                    "    ${e.message}"
-                } else {
-                    "${e.time}  ${e.pid}  ${e.tid}  ${e.level.letter} ${e.tag}: ${e.message}"
-                }
-                w.write(line)
-                w.newLine()
-            }
-        }
+        val f = CrashSnapshotFiles.write(
+            dir = s.dir,
+            stamp = s.stamp,
+            target = s.target,
+            crashLine = "${entry.level.letter} ${entry.tag}: ${entry.message.take(200)}",
+            recent = s.recent,
+        )
         _notice.value = "已自动保存崩溃现场：${f.name}"
     }
 }

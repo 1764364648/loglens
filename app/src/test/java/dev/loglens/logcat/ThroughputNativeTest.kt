@@ -23,7 +23,7 @@ class ThroughputNativeTest {
             "Failed to get SystemSuspend service",
             "Reading a NULL string not supported here. "
         )
-        val buf = ByteBuffer.allocate(count * (21 + 24 + 72)).order(ByteOrder.LITTLE_ENDIAN)
+        val buf = ByteBuffer.allocate(count * (25 + 24 + 72)).order(ByteOrder.LITTLE_ENDIAN)
         for (i in 0 until count) {
             val tag = tags[i % tags.size].toByteArray()
             val msg = msgs[i % msgs.size].toByteArray()
@@ -32,6 +32,7 @@ class ThroughputNativeTest {
             buf.putInt(1000 + i % 50)
             buf.putInt(1_800_000_000 + i / 1000)
             buf.putInt((i % 1000) * 1_000_000)
+            buf.putInt(10_000 + i % 200)   // 帧头里的 logged uid
             buf.putShort(tag.size.toShort())
             buf.put(tag)
             buf.putShort(msg.size.toShort())
@@ -59,7 +60,7 @@ class ThroughputNativeTest {
         val buf = ByteBuffer.wrap(bytes)
         var n = 0L
         var sum = 0
-        LiblogReader.decode(buf, bytes.size) { _, _, _, nanos, tag, msg ->
+        LiblogReader.decode(buf, bytes.size) { _, _, _, nanos, tag, msg, _ ->
             sum += tag.length + msg.length + (nanos and 0xFF).toInt()
             n++
         }

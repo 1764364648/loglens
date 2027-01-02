@@ -44,7 +44,17 @@ class McpProtocolTest {
         McpServer.stop()
     }
 
-    /** 造一份像真的窗口：普通行 + 一次崩溃 + 崩溃后的系统收尸 */
+    /**
+     * 造一份像真的窗口：普通行 + 一次崩溃 + 崩溃后的系统收尸
+     *
+     * 时间必须跟着「现在」走。写死 `12-30 19:20` 的时候，跑测试那天只要离它超过几分钟，
+     * 「窗口落后 N 秒」的提示就会盖掉正常输出，一条本来对的功能被这套数据判成失败。
+     */
+    /** 最近一分钟内的时间串，格式与 logcat threadtime 一致（MM-dd HH:mm:ss.SSS） */
+    private fun nowStamp(sec: Int): String =
+        java.text.SimpleDateFormat("MM-dd HH:mm:ss.SSS", java.util.Locale.US)
+            .format(java.util.Date(System.currentTimeMillis() - 60_000L + sec * 1000L))
+
     private fun seed() {
         fun add(
             level: LogLevel, tag: String, msg: String,
@@ -53,7 +63,7 @@ class McpProtocolTest {
             repo.add(
                 LogEntry(
                     id = repo.nextId(),
-                    time = "12-30 19:20:0${repo.statsSnapshot().total.toInt() % 10}.123",
+                    time = nowStamp(repo.statsSnapshot().total.toInt() % 10),
                     pid = 10461,
                     tid = 10462,
                     level = level,
@@ -403,7 +413,7 @@ class McpProtocolTest {
         repo.add(
             LogEntry(
                 id = repo.nextId(),
-                time = "12-30 19:20:09.500",
+                time = nowStamp(9),
                 pid = 10461,
                 tid = 10462,
                 level = LogLevel.INFO,
