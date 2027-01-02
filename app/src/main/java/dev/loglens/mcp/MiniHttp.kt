@@ -193,10 +193,9 @@ class MiniHttp(private val handler: (HttpRequest) -> HttpResponse) {
         sb.append("HTTP/1.1 ").append(resp.status).append(' ').append(statusText(resp.status)).append("\r\n")
         sb.append("Content-Type: ").append(resp.contentType).append("\r\n")
         sb.append("Content-Length: ").append(bytes.size).append("\r\n")
-        sb.append("Access-Control-Allow-Origin: *\r\n")
-        sb.append("Access-Control-Allow-Headers: Content-Type, Authorization, Mcp-Session-Id, MCP-Protocol-Version\r\n")
-        sb.append("Access-Control-Allow-Methods: POST, GET, OPTIONS\r\n")
-        sb.append("Access-Control-Expose-Headers: Mcp-Session-Id\r\n")
+        // 不再无条件回 Access-Control-Allow-Origin: *：
+        // 那等于允许任意网页读这个端点的响应。跨域这条路已经在上层按 Origin 拒掉了，
+        // 这里只在预检响应里由调用方显式给头。
         resp.headers?.forEach { (k, v) -> sb.append(k).append(": ").append(v).append("\r\n") }
         sb.append("Connection: close\r\n\r\n")
         out.write(sb.toString().toByteArray(Charsets.ISO_8859_1))
@@ -210,6 +209,7 @@ class MiniHttp(private val handler: (HttpRequest) -> HttpResponse) {
         204 -> "No Content"
         400 -> "Bad Request"
         401 -> "Unauthorized"
+        403 -> "Forbidden"
         404 -> "Not Found"
         405 -> "Method Not Allowed"
         406 -> "Not Acceptable"
@@ -251,7 +251,8 @@ class MiniHttp(private val handler: (HttpRequest) -> HttpResponse) {
             HttpResponse(
                 httpStatus,
                 "application/json",
-                """{"jsonrpc":"2.0","id":${jsonRpcId ?: "null"},"error":{"code":$code,"message":"${esc(message)}"}}"""
+                """{"jsonrpc":"2.0","id":${jsonRpcId ?: "null"},"error":{"code":$code,"message":"${esc(message)}"}}""",
+                if (httpStatus == 401) mapOf("WWW-Authenticate" to "Bearer realm=\"loglens\", error=\"invalid_token\"") else null
             )
     }
 }

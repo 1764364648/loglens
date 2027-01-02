@@ -150,9 +150,30 @@ object McpServer {
     // ── 路由 ─────────────────────────────────────────────────
 
     private fun handle(req: HttpRequest): HttpResponse {
-        // CORS 预检：浏览器里跑的 MCP 调试页会先发这个
+        // Origin 校验：规范里这是 MUST（Transports §Security Warning）。
+        // 不校验的后果是 DNS rebinding——网页里的脚本把 evil.com 解析到 127.0.0.1，
+        // 用 victim 的浏览器当跳板打这个端口。原来这里一个 Origin 都不看，
+        // 还回了 Access-Control-Allow-Origin: *，等于把响应也递给网页读。
+        // 本地 MCP 客户端（Claude Code / Cursor / Codex / curl）一律不发 Origin，
+        // 所以「有 Origin 就拒」不影响任何真实客户端，只挡浏览器。
+        val origin = req.header("origin").orEmpty()
+        if (origin.isNotEmpty()) {
+            return MiniHttp.err(
+                403,
+                "拒绝跨域请求（Origin: $origin）。这个端点只给本机的 MCP 客户端用：" +
+                    "浏览器页面不能直连，请用 Claude Code / Cursor / Codex / curl（它们不发 Origin）。"
+            )
+        }
+        // CORS 预检：给不发 Origin 的调试工具留一条路（浏览器那条已被上面挡掉）
         if (req.method == "OPTIONS") {
-            return HttpResponse(204, "text/plain", "")
+            return HttpResponse(
+                204, "text/plain", "",
+                HashMap<String, String>(4).apply {
+                    put("Allow", "POST, GET, OPTIONS, DELETE")
+                    put("Access-Control-Allow-Headers", "Content-Type, Authorization, MCP-Protocol-Version")
+                    put("Access-Control-Allow-Methods", "POST, GET, OPTIONS")
+                }
+            )
         }
         // 健康检查：浏览器直接打开这个地址就能确认「服务活着、端口对」
         // 不带 token 也放行，但它只说「活着」，不吐任何日志内容——
@@ -197,6 +218,28 @@ object McpServer {
                 401,
                 "缺少或错误的访问令牌。请在请求头加 Authorization: Bearer <App 里显示的那串 token>",
                 code = -32001
+            )
+        }
+
+        // MCP-Protocol-Version：规范要求后续请求都带，收到不认识的必须 400（Transports §Protocol Version Header）。
+        // 原来完全不看这个头，客户端报一个我们没实现的版本也照样按 2025-06-18 的线格式回，
+        // 等于默许了一次没协商过的交互。
+        val proto = req.header("mcp-protocol-version").orEmpty().trim()
+        if (proto.isNotEmpty() && proto !in SUPPORTED_PROTOCOLS) {
+            return MiniHttp.err(
+                400,
+                "不支持的 MCP-Protocol-Version: $proto。本服务实现的是：${SUPPORTED_PROTOCOLS.joinToString("、")}",
+                code = -32602
+            )
+        }
+        // 会话：initialize 时发过 Mcp-Session-Id，客户端后续请求会带着它。
+        // 规范口径是「服务端终止了会话就必须回 404，让客户端重新 initialize」——
+        // 换 token、改端口、重启服务都会让旧 id 失效，这里就按这条回。
+        val sess = req.header("mcp-session-id").orEmpty().trim()
+        if (sess.isNotEmpty() && sess != sessionId()) {
+            return MiniHttp.err(
+                404,
+                "会话已失效（Mcp-Session-Id 不是当前这一份）。请重新 initialize：换过 token / 端口 / 重启服务都会走到这里。"
             )
         }
 
@@ -263,12 +306,41 @@ object McpServer {
                 "initialize" -> ok(id, initializeResult(msg.optJSONObject("params")))
                 "ping" -> ok(id, JSONObject())
                 "tools/list" -> ok(id, JSONObject().put("tools", McpTools.definitionJson()))
-                "tools/call" -> ok(id, callTool(msg.optJSONObject("params")))
+                "tools/call" -> {
+                    val p = msg.optJSONObject("params")
+                    val name = p?.optString("name", "").orEmpty()
+                    // 规范 Tools §Error Handling：未知工具、参数不合法属于 Protocol Errors（-32602），
+                    // 不是 isError 的业务失败。原来这里回 isError=true，客户端会当成「工具跑了但失败」，
+                    // 于是不再换工具试，而是把错误文本喂给模型。
+                    if (name.isEmpty()) error(id, -32602, "tools/call 缺少 name")
+                    else if (!McpTools.has(name)) error(
+                        id, -32602,
+                        "Unknown tool: $name。可用的是：" + McpTools.tools.joinToString(", ") { it.name }
+                    )
+                    else try {
+                        ok(id, callTool(p))
+                    } catch (e: McpTools.BadArgs) {
+                        // 参数不合法也是 Protocol Error（Tools §Error Handling），
+                        // 回 -32602 客户端才会改参数重试，而不是把一段报错文本喂给模型
+                        error(id, -32602, e.message ?: "参数不合法")
+                    }
+                }
                 else -> error(id, -32601, "不支持的方法：$method")
             }
         } catch (e: Throwable) {
             error(id, -32603, e.message ?: e.javaClass.simpleName)
         }
+    }
+
+    /**
+     * 版本协商的纯函数版本，方便单测钉住口径。
+     *
+     * 规范 Lifecycle §Version Negotiation：支持就回同一个（MUST）；不支持就回一个
+     * 自己**真支持**的版本（MUST）。所以这里只认白名单，不认「看起来像日期」。
+     */
+    internal fun negotiateVersion(requested: String?): String {
+        val v = requested?.trim().orEmpty()
+        return if (v in SUPPORTED_PROTOCOLS) v else DEFAULT_PROTOCOL
     }
 
     private fun initializeResult(params: JSONObject?): JSONObject {
@@ -284,12 +356,11 @@ object McpServer {
         // 不再「不认识就硬降级」——降级会让客户端以为服务端只懂旧协议，
         // 于是把 2026 的新字段全塞掉。真要拒绝新版本，应该让客户端自己决定，
         // 而不是服务端偷偷换成旧的。空串/乱写才回默认值。
-        val looksLikeDate = Regex("""^\d{4}-\d{2}-\d{2}$""").matches(requested)
-        val version = when {
-            requested in SUPPORTED_PROTOCOLS -> requested
-            looksLikeDate -> requested
-            else -> DEFAULT_PROTOCOL
-        }
+        // 协商规则按规范 Lifecycle §Version Negotiation：支持就回同一个，
+        // 不支持就回一个自己真支持的版本（MUST）。原来写的是「看起来像日期就回声」，
+        // 那等于替自己声明实现了 2026 年的协议，客户端据此假定有 SSE / resources，
+        // 一路撞墙——这是明确的 MUST 违背，不是灵活。
+        val version = negotiateVersion(requested)
 
         val caps = JSONObject().apply {
             put("tools", JSONObject().put("listChanged", false))
@@ -324,6 +395,9 @@ object McpServer {
                 }))
                 put("isError", false)
             }
+        } catch (e: McpTools.BadArgs) {
+            // 参数不合法往上抛，由 rpc() 统一按 -32602 回（规范 Tools §Error Handling）
+            throw e
         } catch (e: Throwable) {
             // 工具执行失败走 isError，而不是 JSON-RPC 的 error：
             // 前者模型能读到错误内容并自己改参数，后者整个调用会变成协议错误

@@ -151,13 +151,16 @@ class McpProtocolTest {
     }
 
     @Test
-    fun `客户端给较新版本时也回显它，不硬降级`() {
+    fun `客户端给不认识的版本时回自己支持的基线，不回声`() {
+        // 规范 Lifecycle §Version Negotiation：服务端只回自己真支持的版本。
+        // 原来这里断言「2026-03-01 原样回声」——那等于声明实现了未来协议，
+        // 客户端据此假定有 SSE / resources，一路撞墙。
         val port = startServer()
         val (_, body) = rpc(
             port,
             """{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2026-03-01"}}"""
         )
-        assertEquals("2026-03-01", JSONObject(body).getJSONObject("result").getString("protocolVersion"))
+        assertEquals("2025-06-18", JSONObject(body).getJSONObject("result").getString("protocolVersion"))
     }
 
     @Test
@@ -276,12 +279,19 @@ class McpProtocolTest {
     }
 
     @Test
-    fun `未知工具走 isError 而不是协议错误，模型能读到原因`() {
-        val result = callTool(startServer(), "drop_database")
-        assertTrue(result.getBoolean("isError"))
-        val text = result.getJSONArray("content").getJSONObject(0).getString("text")
-        assertTrue(text, text.contains("没有这个工具"))
-        assertTrue(text, text.contains("search_logs"))
+    fun `未知工具按规范回协议错误 -32602，并列出可用的工具`() {
+        // 规范 Tools §Error Handling：Unknown tools 属于 Protocol Errors，
+        // 走 JSON-RPC error（-32602），不是 isError 的业务失败。
+        val port = startServer()
+        val (_, body) = rpc(
+            port,
+            """{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"drop_database"}}"""
+        )
+        val err = JSONObject(body).getJSONObject("error")
+        assertEquals(-32602, err.getInt("code"))
+        val msg = err.getString("message")
+        assertTrue(msg, msg.contains("Unknown tool"))
+        assertTrue(msg, msg.contains("search_logs"))
     }
 
     // ── 工具输出 ────────────────────────────────────────────
@@ -338,10 +348,15 @@ class McpProtocolTest {
     }
 
     @Test
-    fun `search_logs 空 query 被挡住`() {
-        val text = callTool(startServer(), "search_logs", """{"query":""}""")
-            .getJSONArray("content").getJSONObject(0).getString("text")
-        assertTrue(text, text.contains("不能为空"))
+    fun `search_logs 空 query 按参数不合法挡在协议层`() {
+        val port = startServer()
+        val (_, body) = rpc(
+            port,
+            """{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"search_logs","arguments":{"query":""}}}"""
+        )
+        val err = JSONObject(body).getJSONObject("error")
+        assertEquals(-32602, err.getInt("code"))
+        assertTrue(err.getString("message"), err.getString("message").contains("query"))
     }
 
     @Test

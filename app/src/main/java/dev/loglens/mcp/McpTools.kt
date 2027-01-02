@@ -50,6 +50,9 @@ import java.util.concurrent.locks.ReentrantLock
  */
 object McpTools {
 
+    /** 参数不合法：这类错误走 JSON-RPC -32602，不走 isError（规范 Tools §Error Handling） */
+    class BadArgs(message: String) : IllegalArgumentException(message)
+
     /** 单次返回的硬上限：MCP 响应过大会把客户端整段丢弃，不如自己截断并明说 */
     private const val MAX_LINES_PER_CALL = 200
     private const val MAX_LINE_CHARS = 2000
@@ -325,6 +328,11 @@ object McpTools {
         // schema 里写了 additionalProperties=false，但服务端从来不校验：调用方把
         // `limit` 写成 `limt`、把 `package` 写成 `packge` 时，参数被静默丢掉，
         // 工具照默认值跑完还回一段像模像样的结果——比报错坏得多。
+        // 必填参数按 schema 的 required 逐个核对。
+        // 原来只在工具内部各自取参数：search_logs 不给 query 会当成空查询扫一遍全量，
+        // 回一段像模像样的结果——规范把「参数不合法」列为必须由服务端挡住的输入，
+        // 静默跑默认值是这里最坏的一种处理。
+        requireArgs(def, a)
         val argNote = argNoteOf(def, a)
         // 界面上要看得见 AI 在干什么：先把这一步挂到看板上再干活。
         // 包名取参数里的 package，没传就落到当前采集目标——和工具本身的语义一致。
@@ -350,6 +358,8 @@ object McpTools {
                 "resource_report" -> resourceReport(a)
                 else -> throw IllegalArgumentException("未知工具：$name")
             }
+        } catch (e: BadArgs) {
+            throw e
         } catch (e: Throwable) {
             AiActivity.fail(name, uiPkg, uiArgs, e.message ?: e.javaClass.simpleName)
             throw e
@@ -382,6 +392,24 @@ object McpTools {
      * 不直接抛错：MCP 客户端偶尔会自己塞 `_meta` 之类的键，为它整条调用失败不值当。
      * 但**必须**说出来——静默忽略拼错的参数，等于让调用方拿着默认值的结果当自己点的那个。
      */
+    /** 必填参数缺失就抛给上层（上层按 -32602 回） */
+    private fun requireArgs(def: ToolDef, a: JSONObject) {
+        val required = def.schema.optJSONArray("required") ?: return
+        val missing = ArrayList<String>(2)
+        for (i in 0 until required.length()) {
+            val k = required.optString(i, "")
+            if (k.isEmpty()) continue
+            if (!a.has(k) || a.isNull(k) || (a.opt(k) is String && (a.opt(k) as String).isBlank())) missing.add(k)
+        }
+        if (missing.isEmpty()) return
+        val props = def.schema.optJSONObject("properties")
+        val hint = missing.joinToString("、") { k ->
+            val d = props?.optJSONObject(k)?.optString("description", "").orEmpty()
+            if (d.isEmpty()) k else "$k（$d）"
+        }
+        throw BadArgs("${def.name} 缺少必填参数：$hint")
+    }
+
     private fun argNoteOf(def: ToolDef, a: JSONObject): String {
         if (a.length() == 0) return ""
         val props = def.schema.optJSONObject("properties")
