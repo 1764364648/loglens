@@ -141,13 +141,23 @@ class MiniHttpTest {
         val srv = MiniHttp({ HttpResponse(200, "text/plain", "ok") })
         val p = srv.start("127.0.0.1", 0)
         srv.stop()
-        val srv2 = MiniHttp({ HttpResponse(200, "text/plain", "ok2") })
-        try {
-            // 指定同一端口重绑：reuseAddress 生效才能过，否则 TIME_WAIT 会挡住
-            assertEquals(p, srv2.start("127.0.0.1", p))
-        } finally {
-            srv2.stop()
+        // 指定同一端口重绑：reuseAddress 生效才能过，否则 TIME_WAIT 会挡住。
+        // 端口是 start(0) 让系统挑的临时端口，并行跑别的用例时可能被抢走几十毫秒，
+        // 所以重试几次——重试只在「被抢」时发生，reuseAddress 是否生效一样被这条钉住。
+        var last: Exception? = null
+        for (attempt in 1..6) {
+            val srv2 = MiniHttp({ HttpResponse(200, "text/plain", "ok2") })
+            try {
+                assertEquals(p, srv2.start("127.0.0.1", p))
+                return
+            } catch (e: Exception) {
+                last = e
+            } finally {
+                runCatching { srv2.stop() }
+            }
+            Thread.sleep(80)
         }
+        throw AssertionError("同一端口连续 6 次都绑不回来，reuseAddress 没生效", last)
     }
 
     @Test

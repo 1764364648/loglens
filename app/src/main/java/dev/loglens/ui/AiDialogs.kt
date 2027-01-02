@@ -519,130 +519,188 @@ fun AiAnalyzeDialog(
         }
     }
 
-    Dialog(
-        show = true,
-        title = when {
-            episodes.size == 1 -> episodes[0].title
-            episodes.size > 1 -> "${episodes.size} 种崩溃"
-            auto != null && auto.ids.isNotEmpty() -> "AI 分析 · ${auto.label}"
-            else -> "AI 分析"
-        },
-        summary = "${segment.lines.size} 行 · 约 ${segment.estTokens} token · 发往 ${hostOf(cfg.baseUrl)}",
-        onDismissRequest = { if (!busy) onDismiss() }
-    ) {
-        // 外层给整窗一个高度，内容区 weight 吃掉剩余：这样按钮行始终在内容下面，
-        // 内容再长也只在自己那块里滚，不会像之前那样压到「设置 / 分析中」上
-        Column(Modifier.fillMaxWidth().heightIn(max = 500.dp)) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f, fill = false)
-                .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            // 结果优先：结论永远在最上面。
-            // 之前结论挂在开关和原文预览之后，用户得先滚过一整屏配置才看得到答案——
-            // 那些配置是「发之前要确认的事」，发完了就该让位。
+    // 标题只当标题用：以前把「崩溃: signal 6 (SIGABRT)」这种整句塞进弹窗标题，
+    // 库的标题字号又大，一长就折成两行、把内容区挤掉半屏。现在一律单行省略。
+    val sheetTitle = when {
+        episodes.size == 1 -> episodes[0].title
+        episodes.size > 1 -> "${episodes.size} 种崩溃"
+        auto != null && auto.ids.isNotEmpty() -> "AI 分析 · ${auto.label}"
+        else -> "AI 分析"
+    }
+
+    AiSheet(
+        title = sheetTitle,
+        subtitle = "${segment.lines.size} 行 · 约 ${segment.estTokens} token · 发往 ${hostOf(cfg.baseUrl)}",
+        onDismiss = onDismiss,
+        // 发送中不让点空白关掉：请求还在跑，关了只会让人以为没发
+        dismissEnabled = !busy,
+        headerActions = {
             if (answer != null) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("结论", fontSize = 13.sp)
-                    Spacer(Modifier.weight(1f))
-                    TextButton(onClick = {
-                        clipboard.setText(AnnotatedString(answer ?: ""))
-                        copied = true
-                    }) { Text(if (copied) "已复制" else "复制") }
-                    TextButton(onClick = {
-                        answer = null
-                        error = null
-                        stopped = false
-                        turns = emptyList()
-                        followUp = ""
-                        send()
-                    }) { Text("重跑") }
-                }
-                // 可长按选中：拿到结论总要能带去别处用
-                SelectionContainer {
-                    Text(answer ?: "", fontSize = 12.sp, lineHeight = 18.sp)
-                }
-                if (refs.isNotEmpty()) {
-                    Text(
-                        "结论引用了这些行 · 点一下跳到原日志",
-                        fontSize = 11.sp,
-                        color = colors.onSurfaceSecondary
-                    )
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        refs.forEach { (label, id) ->
-                            Text(
-                                label,
-                                fontSize = 11.sp,
-                                color = colors.primary,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .background(colors.primary.copy(alpha = 0.12f))
-                                    .clickable { if (!onJumpToRow(id)) jumpFailed = true }
-                                    .padding(horizontal = 8.dp, vertical = 4.dp)
-                            )
+                TextButton(onClick = {
+                    clipboard.setText(AnnotatedString(answer ?: ""))
+                    copied = true
+                }) { Text(if (copied) "已复制" else "复制", fontSize = 12.sp) }
+                TextButton(onClick = {
+                    answer = null
+                    error = null
+                    stopped = false
+                    turns = emptyList()
+                    followUp = ""
+                    send()
+                }) { Text("重跑", fontSize = 12.sp) }
+            }
+        },
+        footer = {
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                // 追问输入常驻底部：别家都是把 composer 钉在内容下方，问题随时能敲。
+                // 藏一层「继续追问」再展开，等于每次多两次点击才轮到打字。
+                if (answer != null && round < MAX_ROUNDS) {
+                    val hints = remember(answer, episodes) { suggestFollowUps(episodes.firstOrNull()?.kind) }
+                    if (hints.isNotEmpty()) {
+                        // 建议只提「从这段结论里能接着问的具体事」，不写「再详细一点」这种换了内容也一样的废话
+                        Row(
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            hints.forEach { h ->
+                                Text(
+                                    h,
+                                    fontSize = 11.sp,
+                                    color = colors.primary,
+                                    maxLines = 1,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(colors.primary.copy(alpha = 0.10f))
+                                        .clickable { followUp = h }
+                                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                                )
+                            }
                         }
                     }
-                    if (jumpFailed) {
-                        Text(
-                            "这一行不在当前筛选结果里，先清掉筛选再跳",
-                            fontSize = 11.sp,
-                            color = colors.error
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedTextField(
+                            value = followUp,
+                            onValueChange = { followUp = it },
+                            placeholder = { Text("接着问，比如「哪一行该改」", fontSize = 12.sp) },
+                            singleLine = true,
+                            enabled = !busy,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        OutlinedCancelButton(
+                            onClick = { runSend(followUp.trim()) },
+                            modifier = Modifier.width(56.dp),
+                            label = "问"
                         )
                     }
                 }
-
-                // 建议的下一问：只提「从这段结论里能接着问的具体事」，
-                // 不写「再详细一点」这类废话——那种 chip 换了内容也一样能用，等于没建议。
-                // 点一下只把话填进输入框（不直接发钱），改完自己按发送。
-                val hints = remember(answer, episodes) { suggestFollowUps(episodes.firstOrNull()?.kind) }
-                if (hints.isNotEmpty() && round < MAX_ROUNDS) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = onOpenSettings) { Text("设置", fontSize = 13.sp) }
+                    Spacer(Modifier.weight(1f))
+                    val done = answer != null && !busy
+                    // 生成中主操作位就是「停止」：别家一致做法是把 Stop 放在同一个按钮上，
+                    // 而不是让主按钮变成不可点的「分析中…」再在旁边另开一个停止。
+                    Button(
+                        onClick = {
+                            when {
+                                busy -> stop()
+                                done -> onDismiss()
+                                else -> send()
+                            }
+                        },
+                        enabled = busy || done || segment.lines.isNotEmpty(),
+                        modifier = Modifier.width(140.dp)
                     ) {
-                        hints.forEach { h ->
-                            Text(
-                                h,
-                                fontSize = 11.sp,
-                                color = colors.primary,
-                                maxLines = 1,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .background(colors.primary.copy(alpha = 0.10f))
-                                    .clickable { followUp = h }
-                                    .padding(horizontal = 10.dp, vertical = 6.dp)
-                            )
-                        }
-                    }
-                }
-                if (round >= MAX_ROUNDS) {
-                    // 到上限不等于把人的路堵死：业界做法是「提问停止，但给出明确出口」。
-                    // 这里给的是一个就地出口——同一段日志重开一轮独立分析，不用关弹窗再去找。
-                    Text(
-                        "已追问 $MAX_ROUNDS 轮，这段对话的上下文已经够长了，再往上挂每轮都会重算一遍。" +
-                            "接着分析同一段日志，重开一轮更省。",
-                        fontSize = 11.sp,
-                        lineHeight = 16.sp,
-                        color = colors.onSurfaceSecondary
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    OutlinedButton(
-                        onClick = { runSend("") },
-                        enabled = !busy,
-                        modifier = Modifier.heightIn(min = 32.dp)
-                    ) {
-                        Text("重开一轮（同一段日志）", fontSize = 12.sp)
+                        Text(
+                            when {
+                                busy -> "停止"
+                                done -> "关闭"
+                                segment.lines.isEmpty() -> "没有可发的日志"
+                                stopped -> "重发"
+                                error != null -> "重试"
+                                answer == null && sentOnce -> "重试"
+                                else -> "发送"
+                            },
+                            fontSize = 13.sp
+                        )
                     }
                 }
             }
+        }
+    ) {
+        // 传输状态排在结论之前：等的时候用户第一眼要知道「发出去了没有、等了多久」
+        if (busy) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    if (elapsed < 1) "已发出，正在连接…"
+                    else "已发出，等模型回答 ${elapsed}s（最长 90s）",
+                    fontSize = 12.sp,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+        if (stopped && !busy) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "已停止等待。请求可能已经在服务端跑完，结果会被丢弃。",
+                    fontSize = 11.sp,
+                    lineHeight = 16.sp,
+                    color = colors.onSurfaceSecondary,
+                    modifier = Modifier.weight(1f)
+                )
+                TextButton(onClick = { stopped = false; send() }) { Text("重发", fontSize = 12.sp) }
+            }
+        }
+        error?.let {
+            Text("没成功：$it", fontSize = 12.sp, lineHeight = 17.sp, color = colors.error)
+            val hint = errorHint(it)
+            if (hint.isNotEmpty()) {
+                Text(hint, fontSize = 11.sp, lineHeight = 16.sp, color = colors.onSurfaceSecondary)
+            }
+        }
 
-            // 发送配置只在「还没结论」时展开：脱敏、折叠这些开关改完不重发就没有意义
-            if (answer == null) {
+        if (answer != null) {
+            // 发了什么压成一行，可疑再展开原文
+            Text(
+                buildString {
+                    append("本次发送 ${segment.lines.size} 行 · 约 ${segment.estTokens} token")
+                    if (segment.historyLines > 0) append(" · 磁盘回读 ${segment.historyLines} 行")
+                    if (segment.collapsedLines > 0) append(" · 已折叠 ${segment.collapsedLines} 行")
+                    if (promptTokens > 0) {
+                        append(" · ").append(cacheNote(cacheHit, promptTokens, providerOf(cfg.baseUrl)))
+                    }
+                    if (elapsed > 0) append(" · 用时 ${elapsed}s")
+                },
+                fontSize = 11.sp,
+                color = colors.onSurfaceSecondary
+            )
+            // 结论正文：按「现象 / 最可能的根因 / 证据 / 怎么修」分段渲染，
+            // 不再是糊成一整块的散文；置信度和栈帧各有各的样式
+            SelectionContainer {
+                AnswerBody(answer ?: "")
+            }
+            RefChips(refs, jumpFailed) { id -> if (!onJumpToRow(id)) jumpFailed = true }
+
+            if (round >= MAX_ROUNDS) {
+                // 到上限不等于把人的路堵死：提问停止，但给一个就地出口——同一段日志重开一轮
+                Text(
+                    "已追问 $MAX_ROUNDS 轮，这段对话的上下文已经够长了，再往上挂每轮都会重算一遍。" +
+                        "接着分析同一段日志，重开一轮更省。",
+                    fontSize = 11.sp,
+                    lineHeight = 16.sp,
+                    color = colors.onSurfaceSecondary
+                )
+                OutlinedButton(onClick = { runSend("") }, modifier = Modifier.heightIn(min = 32.dp)) {
+                    Text("重开一轮（同一段日志）", fontSize = 12.sp)
+                }
+            }
+        } else {
+            // 发之前的确认信息：改动（脱敏 / 折叠）不重发就没意义，所以只在没结论时展开
             if (fromArchive && episodes.isNotEmpty()) {
                 Text(
                     "这条崩溃已经滚出当前缓冲（缓冲只留最近几千行），以下取自崩溃存档（一次崩溃一个文件，重启也还在）",
@@ -653,15 +711,13 @@ fun AiAnalyzeDialog(
             }
             if (auto != null) {
                 Text(
-                    "没检测到崩溃，已自动带上${auto.label}" +
-                        "（共 ${auto.total} 条，取最近 ${auto.ids.size} 条）",
+                    "没检测到崩溃，已自动带上${auto.label}（共 ${auto.total} 条，取最近 ${auto.ids.size} 条）",
                     fontSize = 11.sp,
                     lineHeight = 16.sp,
                     color = colors.onSurfaceSecondary
                 )
             }
-            // 补没补上都要说清楚：补到就说补了几行、最早到哪；补不到就直说没有，
-            // 不能让用户以为「带全了」。
+            // 补没补上都要说清楚：补到就说补了几行、最早到哪；补不到就直说没有
             if (needsHistory) {
                 Text(
                     if (history.lines.isEmpty()) {
@@ -722,137 +778,31 @@ fun AiAnalyzeDialog(
                 Spacer(Modifier.width(10.dp))
                 Text("自动发送（关掉后要自己按「发送」）", fontSize = 12.sp)
             }
-            } else {
-            // 结果态：把这次到底发了什么压成一行，可疑就看原文
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth().clickable { showRaw = !showRaw },
+            verticalAlignment = Alignment.CenterVertically
+        ) {
             Text(
-                buildString {
-                    append("本次发送 ${segment.lines.size} 行 · 约 ${segment.estTokens} token")
-                    if (segment.historyLines > 0) append(" · 磁盘回读 ${segment.historyLines} 行")
-                    if (segment.collapsedLines > 0) append(" · 已折叠 ${segment.collapsedLines} 行")
-                    // 缓存那句要说清「为什么命中/没命中」，不能只丢一个 0 让人以为坏了
-                    if (promptTokens > 0) {
-                        append(" · ").append(cacheNote(cacheHit, promptTokens, providerOf(cfg.baseUrl)))
-                    }
-                    if (elapsed > 0) append(" · 用时 ${elapsed}s")
-                },
+                if (showRaw) "收起原文"
+                else "看看发了什么（${segment.lines.size} 行 · 约 ${segment.estTokens} token）",
                 fontSize = 11.sp,
-                color = colors.onSurfaceSecondary
-            )
-            }
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { showRaw = !showRaw },
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    if (showRaw) "收起原文"
-                    else "看看发了什么（${segment.lines.size} 行 · 约 ${segment.estTokens} token）",
-                    fontSize = 11.sp,
-                    color = colors.primary,
-                    modifier = Modifier.weight(1f)
-                )
-                Text(if (showRaw) "▴" else "▾", fontSize = 11.sp, color = colors.primary)
-            }
-            if (showRaw) {
-                Card(modifier = Modifier.fillMaxWidth()) {
-                    Text(
-                        segment.text.ifEmpty { "这屏没有可分析的日志" },
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 10.sp,
-                        lineHeight = 14.sp,
-                        modifier = Modifier.padding(10.dp)
-                    )
-                }
-            }
-
-            // 等待中必须能停：读超时 90 秒，没有出口等于把人锁在这儿
-            if (busy) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        if (elapsed < 1) "已发出，正在连接…"
-                        else "已发出，等模型回答 ${elapsed}s（最长 90s）",
-                        fontSize = 12.sp,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-            }
-            if (stopped && !busy) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        "已停止等待。请求可能已经在服务端跑完，结果会被丢弃。",
-                        fontSize = 11.sp,
-                        lineHeight = 16.sp,
-                        color = colors.onSurfaceSecondary,
-                        modifier = Modifier.weight(1f)
-                    )
-                    TextButton(onClick = { stopped = false; send() }) { Text("重发") }
-                }
-            }
-            error?.let {
-                Text("没成功：$it", fontSize = 12.sp, lineHeight = 17.sp, color = colors.error)
-                val hint = errorHint(it)
-                if (hint.isNotEmpty()) {
-                    Text(hint, fontSize = 11.sp, lineHeight = 16.sp, color = colors.onSurfaceSecondary)
-                }
-            }
-        }
-
-        // 追问输入常驻在底部（不随结论滚走，也不藏进折叠按钮）：
-        // 别家的做法是 composer 钉在内容下方，问题随时能敲；
-        // 藏一层「继续追问」再展开，等于每次多两次点击才轮到打字。
-        if (answer != null && round < MAX_ROUNDS) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                OutlinedTextField(
-                    value = followUp,
-                    onValueChange = { followUp = it },
-                    label = { Text("接着问，比如「哪一行该改」") },
-                    singleLine = true,
-                    enabled = !busy,
-                    modifier = Modifier.weight(1f)
-                )
-                Spacer(Modifier.width(8.dp))
-                OutlinedCancelButton(
-                    onClick = { runSend(followUp.trim()) },
-                    modifier = Modifier.width(56.dp),
-                    label = "问"
-                )
-            }
-        }
-
-        Spacer(Modifier.height(12.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            OutlinedCancelButton(onClick = onOpenSettings, modifier = Modifier.weight(1f), label = "设置")
-            val done = answer != null && !busy
-            // 生成中主操作位就是「停止」：别家一致做法是把 Stop 放在同一个圆盘上，
-            // 而不是让主按钮变成不可点的「分析中…」再在旁边另开一个停止。
-            Button(
-                onClick = {
-                    when {
-                        busy -> stop()
-                        done -> onDismiss()
-                        else -> send()
-                    }
-                },
-                enabled = busy || done || segment.lines.isNotEmpty(),
+                color = colors.primary,
                 modifier = Modifier.weight(1f)
-            ) {
+            )
+            Text(if (showRaw) "▴" else "▾", fontSize = 11.sp, color = colors.primary)
+        }
+        if (showRaw) {
+            Card(modifier = Modifier.fillMaxWidth()) {
                 Text(
-                    when {
-                        busy -> "停止"
-                        done -> "关闭"
-                        segment.lines.isEmpty() -> "没有可发的日志"
-                        stopped -> "重发"
-                        error != null -> "重试"
-                        answer == null && sentOnce -> "重试"
-                        else -> "发送"
-                    }
+                    segment.text.ifEmpty { "这屏没有可分析的日志" },
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 10.sp,
+                    lineHeight = 14.sp,
+                    modifier = Modifier.padding(10.dp)
                 )
             }
-        }
         }
     }
 }
