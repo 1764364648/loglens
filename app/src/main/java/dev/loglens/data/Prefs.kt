@@ -116,12 +116,19 @@ class Prefs(context: Context) {
         get() = sp.getInt(KEY_LOG_KEEP, 3)
         set(value) = sp.edit().putInt(KEY_LOG_KEEP, value.coerceIn(1, 20)).apply()
 
-    /** 崩溃发生时自动保存现场快照（含崩溃前若干行） */
+    /**
+     * 崩溃时把现场快照（含崩溃前 200 行）落成 crash/crash_时间.log，最多留 5 份。
+     * 这个开关**不再在界面上露出**：崩溃现场必须落盘才能事后回看，不是可选项。
+     */
     var crashSnapshot: Boolean
         get() = sp.getBoolean(KEY_CRASH_SNAPSHOT, true)
         set(value) = sp.edit().putBoolean(KEY_CRASH_SNAPSHOT, value).apply()
 
-    /** 崩溃前预录：不落盘，只在内存里滚动保留最近日志（默认关，常驻会多耗一点电） */
+    /**
+     * 崩溃前预录：没有崩溃时日志只在内存里滚动（不写日志文件），
+     * 抓到崩溃则把崩溃前 200 行落成 crash/ 快照——不落盘就事后看不了，所以这一步不留开关。
+     * 默认关（常驻多耗一点电）。
+     */
     var preRecord: Boolean
         get() = sp.getBoolean(KEY_PRE_RECORD, false)
         set(value) = sp.edit().putBoolean(KEY_PRE_RECORD, value).apply()

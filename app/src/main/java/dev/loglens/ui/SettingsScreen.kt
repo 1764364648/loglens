@@ -194,8 +194,10 @@ fun SettingsScreen(
                     }
                     HorizontalDivider(color = colors.dividerLine)
                     SettingRow(
-                        title = "崩溃前预录（不落盘）",
-                        subtitle = "内存里滚动保留最近若干行，崩溃时把上文存成快照",
+                        // 原来写的是「（不落盘）」，但抓崩溃那一刻其实会写 crash/crash_时间.log
+                        //（见 CaptureSession.writeCrashSnapshot，最多留 5 份），说法是半真的。
+                        title = "崩溃前预录（平时不落盘，崩溃落快照）",
+                        subtitle = "平时日志只在内存里滚动保留最近 200 行，不写日志文件；抓到崩溃时落一份 crash/ 快照，事后才看得到",
                         checked = preRecord
                     ) { on ->
                         val running = capturing.value is CaptureController.State.Capturing
@@ -227,7 +229,9 @@ fun SettingsScreen(
                     if (preRecord) {
                         Spacer(Modifier.height(8.dp))
                         Text(
-                            "预录运行中：只进内存不写文件。点「开始捕获」会升级为正式录制并落盘。",
+                            "预录运行中：没有崩溃时，日志只在内存里滚，不写任何文件；" +
+                                "一旦抓到崩溃，就把崩溃前 200 行落成 crash/crash_时间.log（最多留 5 份），" +
+                                "否则事后没法回看现场。点「开始捕获」会升级为正式录制并全程落盘。",
                             color = palette.info,
                             fontSize = 12.sp,
                             lineHeight = 17.sp
